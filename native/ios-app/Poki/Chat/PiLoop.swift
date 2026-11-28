@@ -138,36 +138,54 @@ final class PiLoop {
         }
     }
 
-    /// Keep four to seven recent results intact and one older batch as brief action results.
-    /// Evict earlier call/result pairs together. Batches change only every four results, so
-    /// appending a result does not rewrite the preceding request on every step.
+    /// Keep four to seven results intact, one older batch brief, and the latest image
+    /// known at the batch boundary. Its text stays brief even after it leaves the window.
+    /// Positions distinguish repeated call IDs; call/result pairs are evicted together.
+    /// Batches change every four results so appending a turn keeps the sent prefix stable.
     private nonisolated static func windowedToolResults(_ messages: [PiSwiftAI.Message]) -> [PiSwiftAI.Message] {
-        let results = messages.compactMap { message -> ToolResultMessage? in
-            if case .toolResult(let result) = message { return result }
+        let results = messages.enumerated().compactMap { index, message -> (index: Int, result: ToolResultMessage)? in
+            if case .toolResult(let result) = message { return (index, result) }
             return nil
         }
         let batchSize = 4
         guard results.count >= batchSize * 2 else { return messages }
         let fullStart = ((results.count - batchSize) / batchSize) * batchSize
         let briefStart = max(0, fullStart - batchSize)
-        let evicted = Set(results.prefix(briefStart).map(\.toolCallId))
-        let abbreviated = Set(results[briefStart..<fullStart].map(\.toolCallId))
-        return messages.compactMap { message in
+        var evicted = Set(results.prefix(briefStart).map(\.index))
+        var abbreviated = Set(results[briefStart..<fullStart].map(\.index))
+        let imageIndex = results.prefix(fullStart + batchSize).last(where: { item in
+            item.result.content.contains { if case .image = $0 { return true }; return false }
+        })?.index
+        if let imageIndex, evicted.remove(imageIndex) != nil { abbreviated.insert(imageIndex) }
+
+        var pending: [String: [(message: Int, block: Int)]] = [:]
+        var evictedCalls: [Int: Set<Int>] = [:]
+        for (index, message) in messages.enumerated() {
+            switch message {
+            case .assistant(let assistant):
+                for (blockIndex, block) in assistant.content.enumerated() {
+                    if case .toolCall(let call) = block { pending[call.id, default: []].append((index, blockIndex)) }
+                }
+            case .toolResult(let result):
+                guard let call = pending[result.toolCallId]?.first else { continue }
+                pending[result.toolCallId]?.removeFirst()
+                if evicted.contains(index) { evictedCalls[call.message, default: []].insert(call.block) }
+            default:
+                break
+            }
+        }
+        return messages.enumerated().compactMap { index, message in
             switch message {
             case .assistant(var assistant):
-                let content = assistant.content.filter { block in
-                    if case .toolCall(let call) = block { return !evicted.contains(call.id) }
-                    return true
+                if let removed = evictedCalls[index] {
+                    let content = assistant.content.enumerated().filter { !removed.contains($0.offset) }.map(\.element)
+                    if !content.contains(where: { if case .toolCall = $0 { return true }; return false }) { return nil }
+                    assistant.content = content
                 }
-                if content.count != assistant.content.count,
-                   !content.contains(where: { if case .toolCall = $0 { return true }; return false }) {
-                    return nil
-                }
-                assistant.content = content
                 return .assistant(assistant)
             case .toolResult(var result):
-                if evicted.contains(result.toolCallId) { return nil }
-                if abbreviated.contains(result.toolCallId) {
+                if evicted.contains(index) { return nil }
+                if abbreviated.contains(index) {
                     let text = result.content.compactMap { block -> String? in
                         if case .text(let text) = block { return text.text }
                         return nil
@@ -175,7 +193,9 @@ final class PiLoop {
                     let brief = text.count > 512
                         ? String(text.prefix(384)) + "\n[Older tool output abbreviated]\n" + String(text.suffix(128))
                         : text
-                    result.content = [.text(TextContent(text: brief))]
+                    let images = index == imageIndex
+                        ? result.content.filter { if case .image = $0 { return true }; return false } : []
+                    result.content = [.text(TextContent(text: brief))] + images
                     result.details = nil
                 }
                 return .toolResult(result)
