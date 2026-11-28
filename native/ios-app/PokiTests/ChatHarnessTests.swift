@@ -624,10 +624,14 @@ final class ChatHarnessTests: XCTestCase {
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
         CATransaction.flush()
-        let source = await Task.detached {
+        print("Counted scroll card window: frame=\(window.frame), key=\(window.isKeyWindow), hidden=\(window.isHidden), scene=\(scene.activationState.rawValue), app=\(UIApplication.shared.applicationState.rawValue)")
+        let read = await Task.detached {
             var code: NSString?
-            return PKInProcess.shared().sourceXML(nil, code: &code) ?? ""
+            let source = PKInProcess.shared().sourceXML(nil, code: &code)
+            return (source: source ?? "", code: code as String?)
         }.value
+        let source = read.source
+        print("Counted scroll card accessibility: code=\(read.code ?? "none"), characters=\(source.count)")
         XCTAssertTrue(source.contains("Count older messages"), source)
         for detail in ["2 of 100", "Message 01", "The list stopped moving."] {
             XCTAssertTrue(source.contains(detail), "Task card omitted \(detail)")
