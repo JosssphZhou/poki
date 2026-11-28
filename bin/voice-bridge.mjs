@@ -484,8 +484,10 @@ function classifyMacTool(name, args, raw, state, { targetCondition, afterAction 
             target_confirmed = !parsed.requested_page || normalizeObservationText(parsed.requested_page) === normalizeObservationText(target.page);
           } else if (appMatches(observed.foreground.all, ['com.apple.Preferences'])) {
             const pageKey = normalizeObservationText(target.page).replace(/\s+/g, '_');
-            const expectedTitles = settingsPageAliases[pageKey] ?? [target.page];
-            target_confirmed = expectedTitles.some(title => matchesExpectedText(observed.items, title));
+            const expectedTitles = (settingsPageAliases[pageKey] ?? [target.page]).map(normalizeObservationText);
+            target_confirmed = observed.items.some(item =>
+              /^(?:AX|XCUIElementType)?(?:NavigationBar|Heading)$/i.test(item.role)
+              && item.texts.some(text => expectedTitles.includes(normalizeObservationText(text))));
           }
         }
         break;

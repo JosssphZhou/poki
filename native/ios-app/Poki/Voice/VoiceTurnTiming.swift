@@ -566,8 +566,11 @@ enum VoiceTurnTiming {
         case .settingsPage(let page):
             guard screen.appMatches(["com.apple.Preferences"]) else { return false }
             let key = normalize(page).replacingOccurrences(of: " ", with: "_")
-            let expectedTitles = settingsPageAliases.first(where: { $0.page == key })?.titles ?? [page]
-            return expectedTitles.contains { matchesExpectedText(in: screen, expected: $0) }
+            let expectedTitles = (settingsPageAliases.first(where: { $0.page == key })?.titles ?? [page]).map(normalize)
+            return screen.elements.contains { element in
+                guard element.role.range(of: #"^(?:AX|XCUIElementType)?(?:NavigationBar|Heading)$"#, options: [.regularExpression, .caseInsensitive]) != nil else { return false }
+                return expectedTitles.contains(normalize(element.text))
+            }
         case .screenText(let expected, let app):
             if let app, !app.isEmpty, !screen.appTokens.isEmpty, !screen.appMatches([app]) {
                 return false
@@ -793,7 +796,7 @@ enum VoiceTurnTiming {
         guard !candidates.isEmpty else { return false }
 
         let escaped = NSRegularExpression.escapedPattern(for: normExpected)
-        let numericPattern = "(?:^|[\\s=:：])\(escaped)(?=$|[\\s.,!?;。！？])"
+        let numericPattern = "(?:^|[\\s=:：])\(escaped)(?![.,]\\d)(?=$|[\\s.,!?;。！？])"
         let isASCIIWord = normExpected.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
         let asciiWordPattern = "(?:^|[^a-z0-9])\(escaped)(?:$|[^a-z0-9])"
 
