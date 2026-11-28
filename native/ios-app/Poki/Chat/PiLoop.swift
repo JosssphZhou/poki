@@ -464,6 +464,10 @@ final class PiLoop {
                 let summary = ChatGPTAccount.HTTPFailure(statusCode: status).localizedDescription
                 return AppLocalization.text(LocalizedStringResource("\(provider.name), \(summary)"))
             }
+            if let match = message.firstMatch(of: #/\(URLError (-\d+)\)/#), let code = Int(match.1) {
+                let summary = ChatGPTAccount.NetworkFailure(code: code).localizedDescription
+                return AppLocalization.text(LocalizedStringResource("\(provider.name), \(summary)"))
+            }
             return AppLocalization.text(LocalizedStringResource("\(provider.name), \(AppLocalization.text("the request failed."))"))
         }
         if message.contains("No API key") || message.contains("missingApiKey") || message.isEmpty && !ModelKeys.hasKey(provider) {
