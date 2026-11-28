@@ -163,7 +163,7 @@ final class VoiceLinkAudioTests: XCTestCase {
     }
 
     @MainActor
-    func testClosingTalkReleasesAudioAfterRejectedConfiguration() async {
+    func testRejectedAudioConfigurationStillDeliversInputAndReleasesOnClose() async throws {
         // Warm up one-time WebRTC audio defaults first so injecting an invalid category exercises
         // the fallback branch reliably even when this test runs alone.
         let warmup = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
@@ -178,11 +178,24 @@ final class VoiceLinkAudioTests: XCTestCase {
         let invalidCategory = AVAudioSession.Category(rawValue: "InvalidRecordingCategory")
         XCTAssertThrowsError(try audio.setCategory(invalidCategory))
         configuration.category = invalidCategory.rawValue
-        defer { configuration.category = category }
+        RTCAudioSessionConfiguration.setWebRTC(configuration)
+        defer {
+            configuration.category = category
+            RTCAudioSessionConfiguration.setWebRTC(configuration)
+        }
 
+        let service = LocalVoiceService()
         let link = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
-        defer { link.close() }
-        await connectToUnavailableEndpoint(link)
+        defer {
+            link.close()
+            service.close()
+        }
+        try await link.connectLive(microphone: true, direct: false) { offer in
+            try await service.answer(offer)
+        }
+        await fulfillment(of: [service.receivedAudio], timeout: 5)
+        let packets = await service.receivedAudioPackets()
+        XCTAssertGreaterThan(packets, 0, "Fallback configuration must deliver microphone audio")
         XCTAssertTrue(session.isActive)
         XCTAssertEqual(audio.category, .playAndRecord)
         XCTAssertEqual(audio.mode, .voiceChat)
