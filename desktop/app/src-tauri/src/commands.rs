@@ -1,21 +1,10 @@
 use crate::Shared;
 use poki_setup_core::apple::anisette::Source;
+use poki_setup_core::error::Failure;
 use poki_setup_core::{Progress, Reporter, devbuilds, device, keeper, mcp, pairshare, relay, release, setup, support};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
-/// Errors cross to the page as `{kind, message}`.
-#[derive(Serialize)]
-pub struct Failure {
-    kind: &'static str,
-    message: String,
-}
-impl From<poki_setup_core::Error> for Failure {
-    fn from(e: poki_setup_core::Error) -> Self { Failure { kind: e.kind(), message: e.to_string() } }
-}
-impl From<String> for Failure {
-    fn from(s: String) -> Self { Failure { kind: "message", message: s } }
-}
 type R<T> = Result<T, Failure>;
 
 #[derive(Serialize, Clone)]
@@ -47,7 +36,7 @@ async fn with_signer<T>(state: &Shared, f: impl AsyncFnOnce(&mut setup::Signer) 
         Err(poki_setup_core::Error::NeedsCode(pending)) => {
             let msg = poki_setup_core::Error::NeedsCode(pending.clone()).to_string();
             *state.pending.lock().await = Some(*pending);
-            Err(Failure { kind: "needs_code", message: msg })
+            Err(Failure::new("needs_code", msg))
         }
         Err(e) => Err(e.into()),
     }
@@ -261,6 +250,9 @@ pub fn relay_state() -> R<Option<relay::Deployed>> { Ok(relay::remembered()?) }
 pub async fn relay_worker() -> R<relay::WorkerStatus> { Ok(relay::worker_status().await?) }
 
 #[tauri::command]
+pub fn relay_token_setup_url() -> String { relay::token_setup_url() }
+
+#[tauri::command]
 pub async fn relay_accounts(token: Option<String>) -> R<Vec<relay::Account>> {
     let token = relay::token_or_saved(token)?;
     Ok(relay::Cloudflare::new(&token)?.accounts().await?)
@@ -276,7 +268,7 @@ pub fn relay_forget_token() -> R<()> { Ok(relay::forget_token()?) }
 pub async fn relay_deploy(app: AppHandle, token: Option<String>, account_id: String) -> R<relay::Deployed> {
     let token = relay::token_or_saved(token)?;
     let cf = relay::Cloudflare::new(&token)?;
-    let acct = cf.accounts().await?.into_iter().find(|a| a.id == account_id).ok_or_else(|| poki_setup_core::Error::msg("That account is not visible to this token."))?;
+    let acct = cf.account(&account_id).await?;
     let d = cf.deploy(&acct, &reporter(&app, "relay")).await?;
     relay::remember(&d)?;
     let _ = relay::save_token(&token);
