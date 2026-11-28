@@ -655,25 +655,17 @@ final class ScreenHistoryTests: XCTestCase {
         // constant accessRevision closure would now fail the off/on, clear and relock tests.
         var source = HistoryStore.agentSource
         let read = source.entries
-        let started = ProcessInfo.processInfo.systemUptime
-        let scenario = String(describing: change)
-        print("[DEBUG-history-query-fixture] \(scenario) ready: revision=\(HistoryCapture.accessRevision), allowed=\(HistoryCapture.agentQueryAllowed), unlocked=\(lock.unlocked), running=\(capture.isRunning)")
         source.entries = { start, end in
-            print("[DEBUG-history-query-fixture] \(scenario) entries begin: elapsed=\(ProcessInfo.processInfo.systemUptime - started)")
             let actual = await read(start, end)
-            print("[DEBUG-history-query-fixture] \(scenario) entries loaded: elapsed=\(ProcessInfo.processInfo.systemUptime - started), records=\(actual.count)")
             return await delayedRead.hold(actual)
         }
         let core = PokiCore(config: CoreConfig(screenHistory: source), host: AppCoreHost())
         let query = Task {
-            print("[DEBUG-history-query-fixture] \(scenario) query begin: elapsed=\(ProcessInfo.processInfo.systemUptime - started)")
-            let answer = await core.callTool("screen_history", arguments: #"{"period":"last_hour"}"#)
-            print("[DEBUG-history-query-fixture] \(scenario) query ended: elapsed=\(ProcessInfo.processInfo.systemUptime - started), cancelled=\(Task.isCancelled), error=\(answer.isError)")
-            return answer
+            await delayedRead.queryStarted()
+            return await core.callTool("screen_history", arguments: #"{"period":"last_hour"}"#)
         }
 
         guard let snapshot = await delayedRead.waitForSnapshot() else {
-            print("[DEBUG-history-query-fixture] \(scenario) snapshot wait ended before test cancellation: elapsed=\(ProcessInfo.processInfo.systemUptime - started), revision=\(HistoryCapture.accessRevision), allowed=\(HistoryCapture.agentQueryAllowed), unlocked=\(lock.unlocked), running=\(capture.isRunning)")
             await delayedRead.release()
             query.cancel()
             let answer = await query.value
@@ -727,9 +719,17 @@ private final class HistoryFixtureCounter: @unchecked Sendable {
 /// Holds an actual read at a deterministic boundary, without touching its authorization.
 /// A bounded wait reports an early refusal as a failure rather than hanging the entire suite.
 private actor SuspendedScreenHistoryRead {
+    private var started = false
+    private var startWaiter: CheckedContinuation<Void, Never>?
     private var snapshot: [ScreenHistoryEntry]?
     private var pending: CheckedContinuation<[ScreenHistoryEntry], Never>?
     private var released = false
+
+    func queryStarted() {
+        started = true
+        startWaiter?.resume()
+        startWaiter = nil
+    }
 
     func hold(_ entries: [ScreenHistoryEntry]) async -> [ScreenHistoryEntry] {
         snapshot = entries
@@ -738,6 +738,10 @@ private actor SuspendedScreenHistoryRead {
     }
 
     func waitForSnapshot() async -> [ScreenHistoryEntry]? {
+        // A busy main actor must not consume the read's budget before the query task starts.
+        if !started {
+            await withCheckedContinuation { startWaiter = $0 }
+        }
         for _ in 0..<250 {
             if let snapshot { return snapshot }
             try? await Task.sleep(for: .milliseconds(20))
