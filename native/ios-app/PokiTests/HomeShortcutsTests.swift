@@ -188,6 +188,13 @@ final class HomeShortcutsTests: XCTestCase {
     }
 
     func testTappingHomeShortcutAfterSwitchingLanguageProducesLocalizedPrompt() async throws {
+        let accessibility = try XCTUnwrap(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW))
+        defer { dlclose(accessibility) }
+        let isEnabled = unsafeBitCast(try XCTUnwrap(dlsym(accessibility, "_AXSAutomationEnabled")), to: (@convention(c) () -> Int32).self)
+        let setEnabled = unsafeBitCast(try XCTUnwrap(dlsym(accessibility, "_AXSSetAutomationEnabled")), to: (@convention(c) (Int32) -> Void).self)
+        let previous = isEnabled()
+        setEnabled(1)
+        defer { setEnabled(previous) }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         var picked: [String] = []
         AppLocalization.shared.preference = "zh-Hans"
