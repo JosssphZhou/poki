@@ -5,6 +5,28 @@ import XCTest
 
 final class VoiceLinkAudioTests: XCTestCase {
     @MainActor
+    func testDataChannelCanOpenFifteenSecondsAfterTheAnswer() async {
+        var elapsed: TimeInterval = 0
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let clock = VoiceClock(now: { start.addingTimeInterval(elapsed) }, sleep: { _ in
+            elapsed += 1
+        })
+        var failure: Error?
+        do {
+            try await VoiceConnectionWait(time: clock).untilDataChannelOpens {
+                (
+                    elapsed >= 15 ? .open : .connecting,
+                    elapsed >= 10 ? .connected : .connecting,
+                    elapsed >= 10 ? "connected" : "checking"
+                )
+            }
+        } catch {
+            failure = error
+        }
+        XCTAssertNil(failure, "A data channel opening after 15 seconds must survive the handshake window")
+    }
+
+    @MainActor
     func testSignallingTimeoutNamesTheFailedStage() async {
         let link = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
         defer { link.close() }
