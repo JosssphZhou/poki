@@ -257,6 +257,9 @@ struct ChatView: View {
             }
             .animation(TalkMotion.glow, value: voice.talkState)
         }
+        #if DEBUG
+        .overlay(alignment: .top) { ComposerDraftCleanupControl() }
+        #endif
         // The bear says hi as a talk begins.
         .onChange(of: voice.isOn) { _, on in if on { pokes += 1 } }
         .onChange(of: writing) { _, focused in if focused { model.prepareForTask() } }
@@ -2128,6 +2131,10 @@ struct ComposerInputView: View {
         // A new conversation or another send owns a different draft by then.
         let generation = attachmentDraft.generation
         Task { @MainActor in
+            #if DEBUG
+            await ComposerDraftUITestFixture.cleanup.wait()
+            defer { ComposerDraftUITestFixture.cleanup.finished = true }
+            #endif
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, attachmentDraft.generation == generation else { return }
             if input == text { input = "" }

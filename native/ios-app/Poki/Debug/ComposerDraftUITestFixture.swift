@@ -1,9 +1,25 @@
 #if DEBUG
 import Foundation
+import SwiftUI
 
 /// A local streaming response for the full-app draft regression. Only the named UI test enables it.
 @MainActor
 enum ComposerDraftUITestFixture {
+    @MainActor @Observable final class CleanupGate {
+        var pending = false
+        var finished = false
+        private var continuation: CheckedContinuation<Void, Never>?
+        func wait() async {
+            guard ProcessInfo.processInfo.arguments.contains("-pokiUITestComposerDraft") else { return }
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+                pending = true
+            }
+        }
+        func release() { continuation?.resume(); continuation = nil; pending = false }
+    }
+    static let cleanup = CleanupGate()
+
     static func installIfRequested() {
         guard ProcessInfo.processInfo.arguments.contains("-pokiUITestComposerDraft") else { return }
         let provider = CustomProviders.upsert(CustomProvider(
@@ -13,6 +29,22 @@ enum ComposerDraftUITestFixture {
         ModelKeys.selectedProvider = .custom
         ModelKeys.selectedModel = CustomProviders.choiceID(provider.id, provider.model)
         URLProtocol.registerClass(ComposerDraftModelProtocol.self)
+    }
+}
+
+struct ComposerDraftCleanupControl: View {
+    var body: some View {
+        if ProcessInfo.processInfo.arguments.contains("-pokiUITestComposerDraft") {
+            VStack {
+                if ComposerDraftUITestFixture.cleanup.pending {
+                    Button("Release pending cleanup") { ComposerDraftUITestFixture.cleanup.release() }
+                        .accessibilityIdentifier("composer.cleanup.release")
+                }
+                if ComposerDraftUITestFixture.cleanup.finished {
+                    Text("Cleanup finished").accessibilityIdentifier("composer.cleanup.finished")
+                }
+            }
+        }
     }
 }
 

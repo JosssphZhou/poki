@@ -19,11 +19,16 @@ final class ComposerDraftFlowUITests: XCTestCase {
         let enabled = NSPredicate(format: "enabled == true")
         expectation(for: enabled, evaluatedWith: fresh)
         waitForExpectations(timeout: 20)
+        let release = app.buttons["composer.cleanup.release"]
+        XCTAssertTrue(release.waitForExistence(timeout: 5), "The prior send cleanup must still be pending")
         fresh.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText("31415926")
-        Thread.sleep(forTimeInterval: 2)
+        XCTAssertEqual(field.value as? String, "31415926", "The complete new draft must be present before old cleanup")
+        XCTAssertTrue(release.exists, "New draft must be entered before releasing the old cleanup")
+        release.tap()
+        XCTAssertTrue(app.staticTexts["composer.cleanup.finished"].waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "31415926")
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "Full app new conversation keeps identical draft"
