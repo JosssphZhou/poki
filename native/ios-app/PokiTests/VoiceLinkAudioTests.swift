@@ -5,6 +5,24 @@ import XCTest
 
 final class VoiceLinkAudioTests: XCTestCase {
     @MainActor
+    func testSignallingTimeoutNamesTheFailedStage() async {
+        let link = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
+        defer { link.close() }
+
+        do {
+            try await link.connectLive(microphone: false, direct: false) { _ in
+                throw URLError(.timedOut)
+            }
+            XCTFail("A signalling timeout must not open the voice connection")
+        } catch {
+            XCTAssertEqual(
+                VoiceError.reason(for: error),
+                "Voice signalling timed out before the service returned a session description. Check the network, then try again."
+            )
+        }
+    }
+
+    @MainActor
     func testClosingTalkReleasesAudioAfterRejectedConfiguration() async {
         // Warm up one-time WebRTC audio defaults first so injecting an invalid category exercises
         // the fallback branch reliably even when this test runs alone.
