@@ -123,6 +123,26 @@ final class VoiceLinkAudioTests: XCTestCase {
     }
 
     @MainActor
+    func testDataChannelTimeoutNamesTheStageAfterSignalling() async {
+        var elapsed: TimeInterval = 0
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let clock = VoiceClock(now: { start.addingTimeInterval(elapsed) }, sleep: { _ in
+            elapsed += 1
+        })
+        do {
+            try await VoiceConnectionWait(time: clock).untilDataChannelOpens {
+                (.connecting, .connected, "connected")
+            }
+            XCTFail("A data channel that never opens must time out")
+        } catch {
+            XCTAssertEqual(
+                VoiceError.reason(for: error),
+                "The voice service answered, but its data channel did not open in time. Check the network, then try again."
+            )
+        }
+    }
+
+    @MainActor
     func testDataChannelCanOpenFifteenSecondsAfterTheAnswer() async {
         var elapsed: TimeInterval = 0
         let start = Date(timeIntervalSince1970: 1_000_000)
