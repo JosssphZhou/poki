@@ -220,10 +220,8 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer)) { error in if let error { done.resume(throwing: error) } else { done.resume() } }
         }
-        let deadline = Date().addingTimeInterval(12)
-        while channel?.readyState != .open {
-            if Date() > deadline || peer.connectionState == .failed { throw VoiceError.noPath(Self.describe(peer.iceConnectionState)) }
-            try await Task.sleep(for: .milliseconds(20))
+        try await VoiceConnectionWait().untilDataChannelOpens {
+            (channel?.readyState ?? .closed, peer.connectionState, Self.describe(peer.iceConnectionState))
         }
         lock.withLock { opened = true }
         if microphone { diagnoseCapture() }
