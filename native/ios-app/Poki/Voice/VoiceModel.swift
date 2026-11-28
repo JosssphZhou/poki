@@ -1259,8 +1259,10 @@ final class VoiceModel {
                         trace("phone tool blocked while actions are paused: \(name)")
                         return (VoiceBehaviorNotes.pausedStep, true, nil)
                     }
+                    nextCodexCallNumber += 1
+                    let callID = "codex-\(number)-\(nextCodexCallNumber)"
                     let startMoment = time.moment()
-                    let codexCall = VoiceCall(id: "codex-\(number)-\(clock.actionCount + 1)", name: name, arguments: arguments, session: number)
+                    var codexCall = VoiceCall(id: callID, name: name, arguments: arguments, session: number)
                     let actionIndex = recordActionStart(call: codexCall, actionHost: .phoneLocal, at: startMoment)
                     let turnForCall = clock.turn
                     let hadPriorEffective = clock.firstEffectiveAction != nil
@@ -1290,21 +1292,18 @@ final class VoiceModel {
                         recordResultDelivered(call: codexCall, at: endMoment)
                         return (answer, false, nil)
                     }
-                    nextCodexCallNumber += 1
-                    let callID = "codex-\(number)-\(nextCodexCallNumber)"
                     let binding = goalTracker.resolveBinding(
                         delegationID: nil,
                         responseID: nil,
                         speechItemID: activeCodexPartialItemID,
                         defaultSource: defaultUtteranceSource
                     )
-                    let syntheticCall = VoiceCall(
-                        id: callID, name: name, arguments: arguments, session: number,
-                        speechItem: activeCodexPartialItemID,
-                        goalID: binding.goalID, goalRevision: binding.revision, utteranceSource: binding.source
-                    )
+                    codexCall.speechItem = activeCodexPartialItemID
+                    codexCall.goalID = binding.goalID
+                    codexCall.goalRevision = binding.revision
+                    codexCall.utteranceSource = binding.source
                     let proposal = VoiceToolProposal(
-                        call: syntheticCall,
+                        call: codexCall,
                         goalID: binding.goalID,
                         goalRevision: binding.revision,
                         source: binding.source,
@@ -2884,7 +2883,8 @@ final class VoiceModel {
         case "conversation.item.added":
             if (event["item"] as? [String: Any])?["role"] as? String == "user" { recordHeard(at: time.moment()) }
         case "conversation.item.input_audio_transcription.delta":
-            if appAudio == nil, let delta = event["delta"] as? String, !delta.isEmpty {
+            if appAudio == nil, realtimeTurnDisposition == .normal, let delta = event["delta"] as? String, !delta.isEmpty,
+               VoiceBehaviorClassifier.source(from: event, transcript: delta).isInstructional {
                 let itemID = (event["item_id"] as? String) ?? "realtime-partial-\(number)"
                 goalTracker.ingestPartialUtterance(
                     text: delta,
@@ -3545,32 +3545,6 @@ final class VoiceModel {
             return
         }
         var call = call
-        let proposal = VoiceToolProposal(
-            call: call,
-            goalID: call.goalID,
-            goalRevision: call.goalRevision,
-            source: call.utteranceSource ?? defaultUtteranceSource,
-            awaitingUtteranceTranscript: awaitingUtteranceTranscript
-        )
-        switch goalTracker.admit(proposal, session: session) {
-        case .allow(let goalID, let revision):
-            call.goalID = goalID
-            call.goalRevision = revision
-        case .deny(let reason, let code, let goalID, let revision):
-            log.add("voice", "goal gate denied \(call.name) (\(call.id), goal \(goalID?.rawValue ?? "none") r\(revision ?? 0)): \(code.rawValue)")
-            completeControl(call, state: .failed, output: reason)
-            let waitForTranscript = code == .awaitingUtteranceTranscript
-                || (code == .partialUtteranceRequiresCompletion && awaitingUtteranceTranscript)
-            if waitForTranscript, !usesLive {
-                deferredTranscriptResponse = true
-            }
-            if code != .goalStopped, code != .unauthorizedSource, !waitForTranscript,
-               (!usesLive || !liveSpeechStopped) {
-                wantsResponse = true
-                flush()
-            }
-            return
-        }
         nextCallSequence += 1
         call.sequence = nextCallSequence
         call.receiptGoalID = activeGoalID(for: call)
@@ -3591,6 +3565,33 @@ final class VoiceModel {
             calls.append(call)
             logObservationCorrelation(call, note: "duplicate_blocked")
             deliver(calls.count - 1)
+            return
+        }
+        let proposal = VoiceToolProposal(
+            call: call,
+            goalID: call.goalID,
+            goalRevision: call.goalRevision,
+            source: call.utteranceSource ?? defaultUtteranceSource,
+            awaitingUtteranceTranscript: awaitingUtteranceTranscript
+        )
+        switch goalTracker.admit(proposal, session: session) {
+        case .allow(let goalID, let revision):
+            call.goalID = goalID
+            call.receiptGoalID = goalID.rawValue
+            call.goalRevision = revision
+        case .deny(let reason, let code, let goalID, let revision):
+            log.add("voice", "goal gate denied \(call.name) (\(call.id), goal \(goalID?.rawValue ?? "none") r\(revision ?? 0)): \(code.rawValue)")
+            completeControl(call, state: .failed, output: reason)
+            let waitForTranscript = code == .awaitingUtteranceTranscript
+                || (code == .partialUtteranceRequiresCompletion && awaitingUtteranceTranscript)
+            if waitForTranscript, !usesLive {
+                deferredTranscriptResponse = true
+            }
+            if code != .goalStopped, code != .unauthorizedSource, !waitForTranscript,
+               (!usesLive || !liveSpeechStopped) {
+                wantsResponse = true
+                flush()
+            }
             return
         }
         calls.append(call)
@@ -3920,11 +3921,6 @@ final class VoiceModel {
     }
 
     private static let mediaToolRefusal = "This is a media question. Phone tools are unavailable. Answer the user's question from the media excerpt."
-
-    private func runPhoneTool(_ name: String, arguments: String, cancellation: PhoneOperationCancellation?) async -> PhoneAnswer {
-        let result = await runPhoneToolResult(name, arguments: arguments, cancellation: cancellation)
-        return (result.text, result.failed, result.screen)
-    }
 
     private func runPhoneToolResult(_ name: String, arguments: String, cancellation: PhoneOperationCancellation?) async -> VoicePhoneResult {
         guard appAudio == nil else {
@@ -4344,7 +4340,7 @@ final class VoiceModel {
             || rawToolOutput.contains("touch effect: unconfirmed")
             || rawToolOutput.contains("may have been delivered")
             || rawToolOutput.contains("screenshot omitted:")
-        if hasUnconfirmedEffect {
+        if hasUnconfirmedEffect || VoiceStepOutcome.classify(state: state, output: rawToolOutput) == .unknown {
             return VoiceStepResult.make(goalID: call.receiptGoalID, status: .incomplete, message: summary, evidenceID: nil)
         }
         if observationRequirement == .visualConfirmation {
