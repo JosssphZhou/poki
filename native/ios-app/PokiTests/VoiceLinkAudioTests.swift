@@ -6,6 +6,80 @@ import XCTest
 
 final class VoiceLinkAudioTests: XCTestCase {
     @MainActor
+    func testUnavailableInputDoesNotAnnounceReadinessOrAffectTheNextCall() async throws {
+        let storage = try IsolatedTestStorage(prefix: "voice-ready-input")
+        VoiceDirect.setEnabled(false, in: storage.storage)
+        URLProtocol.registerClass(LocalVoiceBridge.self)
+        let failedService = LocalVoiceService()
+        let workingService = LocalVoiceService()
+        let time = FakeTime()
+        var healthy = false
+        var cues = 0
+        let secondTranscript = expectation(description: "the healthy session delivered its transcript")
+        LocalVoiceBridge.answer = { offer in
+            try await (healthy ? workingService : failedService).answer(offer)
+        }
+        failedService.onOpen = {
+            XCTAssertTrue(failedService.send(["type": "session.started"]))
+        }
+        workingService.onOpen = {
+            XCTAssertTrue(workingService.send(["type": "session.started"]))
+            XCTAssertTrue(workingService.send(["type": "session.input_transcript.delta", "delta": "Hello "]))
+            XCTAssertTrue(workingService.send(["type": "session.input_transcript.delta", "delta": "world"]))
+        }
+        let voice = VoiceModel(
+            clearTap: { _, _, _ in .clear },
+            phoneTool: { _, _, _ in ("", false, nil) },
+            readyCue: { cues += 1 },
+            connection: { onEvent, onClosed in
+                VoiceLink(onEvent: { event in
+                    onEvent(event)
+                    if healthy, event["delta"] as? String == "world" { secondTranscript.fulfill() }
+                }, onClosed: onClosed, captureClock: time.clock, captureSnapshot: { _ in
+                    VoiceCaptureSnapshot(inputChannels: healthy ? 1 : 0, capturedSeconds: healthy ? 1 : 0, sentPackets: healthy ? 10 : 0)
+                })
+            },
+            recentAppAudio: { nil },
+            storage: storage.storage
+        )
+        defer {
+            voice.stop()
+            failedService.close()
+            workingService.close()
+            LocalVoiceBridge.answer = nil
+            URLProtocol.unregisterClass(LocalVoiceBridge.self)
+            try? storage.tearDown()
+        }
+        XCTAssertTrue(voice.setBridge("http://voice-health.test/voice/local-audio-test-fixture"))
+        let first = Task { await voice.start() }
+        await fulfillment(of: [failedService.dataChannelOpened, failedService.receivedAudio], timeout: 5)
+        XCTAssertEqual(voice.phase, .connecting, "An unverified microphone must not appear ready")
+        XCTAssertEqual(cues, 0, "An unavailable microphone must not play the ready cue")
+        await time.advance(3)
+        await time.advance(3)
+        await first.value
+        XCTAssertEqual(voice.phase, .lost(
+            "Voice connected, but no microphone input is available. Check the microphone permission or reconnect your audio device, then try again."
+        ))
+        failedService.close()
+        XCTAssertFalse(voice.isOn)
+        XCTAssertFalse(RTCAudioSession.sharedInstance().isActive)
+
+        cues = 0
+        healthy = true
+        await voice.start()
+        await fulfillment(of: [secondTranscript], timeout: 2)
+        XCTAssertEqual(voice.phase, .listening)
+        XCTAssertEqual(cues, 1, "The healthy retry must announce readiness")
+        XCTAssertEqual(voice.lines.last { $0.role == .you }?.text, "Hello world")
+        voice.stop()
+        workingService.close()
+        await time.advance(3)
+        XCTAssertFalse(voice.isOn)
+        XCTAssertFalse(RTCAudioSession.sharedInstance().isActive)
+    }
+
+    @MainActor
     func testListeningVoiceReportsMicrophoneUnavailableWhenInputStops() async throws {
         URLProtocol.registerClass(LocalVoiceBridge.self)
         defer { URLProtocol.unregisterClass(LocalVoiceBridge.self) }
@@ -379,6 +453,7 @@ private final class ReopenedMicrophoneInput: @unchecked Sendable {
 private final class LocalVoiceService: NSObject, RTCPeerConnectionDelegate, RTCRtpReceiverDelegate, RTCDataChannelDelegate, @unchecked Sendable {
     let dataChannelOpened = XCTestExpectation(description: "the local data channel opened")
     @MainActor private var announcedOpen = false
+    @MainActor var onOpen: (() -> Void)?
     let receivedAudio = XCTestExpectation(description: "the peer received microphone audio")
     private let factory = RTCPeerConnectionFactory()
     @MainActor private var peer: RTCPeerConnection?
@@ -481,6 +556,7 @@ private final class LocalVoiceService: NSObject, RTCPeerConnectionDelegate, RTCR
         guard channel.readyState == .open, !announcedOpen else { return }
         announcedOpen = true
         dataChannelOpened.fulfill()
+        onOpen?()
     }
 
     func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
