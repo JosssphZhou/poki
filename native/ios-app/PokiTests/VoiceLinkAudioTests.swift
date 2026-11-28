@@ -1,9 +1,47 @@
+import AudioToolbox
 import AVFoundation
 import WebRTC
 import XCTest
 @testable import Poki
 
 final class VoiceLinkAudioTests: XCTestCase {
+    @MainActor
+    func testVoiceRecoversWhenReopeningTheMicrophoneRestoresInput() async throws {
+        let service = LocalVoiceService()
+        let input = ReopenedMicrophoneInput()
+        let audio = OpeningVoiceAudio(
+            session: 43,
+            playReadyChime: false,
+            zeroInputRecoveryEnabled: true,
+            sleep: { _ in input.expireInputWait() },
+            isInputMuted: { false },
+            isInBackground: { false },
+            renderAudioUnitInput: { _, generation, _, _, _, frames, buffer in
+                input.render(generation: generation, frames: frames, buffer: buffer)
+            }
+        )
+        input.attach(audio)
+        let link = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
+        defer {
+            link.close()
+            _ = audio.stopCapture(session: 43)
+            service.close()
+        }
+        try audio.startCapture()
+        link.useOpeningCapture(OpeningVoiceCapture(audio: audio))
+
+        var failure: Error?
+        do {
+            try await link.connectLive(microphone: true, direct: false) { offer in
+                try await service.answer(offer)
+            }
+        } catch {
+            failure = error
+        }
+        XCTAssertNil(failure, "A recoverable microphone fault must not end a connected call")
+        XCTAssertTrue(audio.hasObservedNonZeroInput, "Recovery must produce real processed microphone input")
+    }
+
     @MainActor
     func testConnectedVoiceWithFailedCaptureReportsMicrophoneUnavailable() async throws {
         let service = LocalVoiceService()
@@ -165,6 +203,42 @@ final class VoiceLinkAudioTests: XCTestCase {
         } catch {
             XCTAssertEqual((error as? URLError)?.code, .unsupportedURL)
         }
+    }
+}
+
+private final class ReopenedMicrophoneInput: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var audio: OpeningVoiceAudio?
+    private var failedGeneration: UInt64?
+
+    func attach(_ audio: OpeningVoiceAudio) {
+        lock.withLock { self.audio = audio }
+    }
+
+    func render(generation: UInt64, frames: UInt32, buffer: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
+        guard lock.withLock({ failedGeneration.map { generation > $0 } ?? false }) else { return -50 }
+        buffer.pointee.mBuffers.mData?.assumingMemoryBound(to: Int16.self).update(repeating: 1_234, count: Int(frames))
+        return noErr
+    }
+
+    func expireInputWait() {
+        guard let audio = lock.withLock({ audio }), let generation = audio.activeAudioUnitGeneration else { return }
+        let reopened = lock.withLock {
+            guard let failedGeneration else {
+                self.failedGeneration = generation
+                return false
+            }
+            return generation > failedGeneration
+        }
+        guard reopened else { return }
+        var flags: AudioUnitRenderActionFlags = []
+        var timestamp = AudioTimeStamp()
+        _ = audio.handleAudioUnitInput(
+            ioActionFlags: &flags,
+            inTimeStamp: &timestamp,
+            inBusNumber: 1,
+            inNumberFrames: 480
+        )
     }
 }
 
