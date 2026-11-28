@@ -430,6 +430,36 @@ test('Mac bridge rejects unconfirmed touches and wrong Calculator readback, and 
   assert.equal(preActionSkip.target_confirmed, false, 'pre-action read must not confirm an action target');
 });
 
+test('Mac bridge confirms settings pages only from the current page title', async t => {
+  const f = await fixture(t);
+  const { callTool } = await annotatedMacBridge(t, f);
+  const target = { kind: 'settings_page', page: 'battery' };
+  for (const [name, role, title, expected] of [
+    ['settings-entry', 'NavigationBar', 'Settings', false],
+    ['different-page', 'Heading', 'Battery Health', false],
+    ['battery-navigation', 'NavigationBar', 'Battery', true],
+    ['battery-heading', 'Heading', 'Battery', true],
+  ]) {
+    await t.test(name, async () => {
+      await f.set({
+        bundleId: 'com.apple.Preferences', appName: 'Settings',
+        elements: [
+          { role, label: title, frame: { x: 10, y: 10, width: 80, height: 30 } },
+          { role: 'Button', label: 'Battery', frame: { x: 10, y: 80, width: 80, height: 40 } },
+        ],
+      });
+      const read = await callTool({
+        call_id: name, name: 'read_screen', arguments: {},
+        target_condition: target, after_action: true,
+      });
+      t.diagnostic(JSON.stringify({ fixture: name, state: read.state, effective_action: read.effective_action, target_confirmed: read.target_confirmed }));
+      assert.equal(read.state, 'done', JSON.stringify(read));
+      assert.equal(read.effective_action, false);
+      assert.equal(read.target_confirmed, expected, `${name} must reflect the current page title`);
+    });
+  }
+});
+
 test('Mac bridge fails closed without a target condition, preserves ledger privacy, and logs timeline reports', async t => {
   const f = await fixture(t);
   await f.set({ label: 'Send', afterInput: { label: 'Sent' } });

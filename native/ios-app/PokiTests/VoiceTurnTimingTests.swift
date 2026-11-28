@@ -520,6 +520,18 @@ final class VoiceTurnTimingTests: XCTestCase {
                     false,
                     Data("post-still-9".utf8)
                 )
+            case 7, 8:
+                let display = step == 7 ? "7.5" : "7,5"
+                return (
+                    """
+                    app: Calculator (com.apple.calculator)   read: 2026-11-27T01:00:00Z (35 ms)
+                    elements (2):
+                     1 StaticText "\(display)" [10,10,40,40]
+                     2 Button "7" [10,200,40,40]
+                    """,
+                    false,
+                    Data(display.utf8)
+                )
             default:
                 return (
                     """
@@ -574,11 +586,69 @@ final class VoiceTurnTimingTests: XCTestCase {
         XCTAssertNil(voice.clock.targetConfirmed, "post-action read still showing 9 must not confirm target 7")
 
         await runToolCall("c7", "look", "{}")
+        XCTAssertNil(voice.clock.targetConfirmed, "display 7.5 must not confirm target 7")
+        await runToolCall("c8", "look", "{}")
+        XCTAssertNil(voice.clock.targetConfirmed, "display 7,5 must not confirm target 7")
+
+        await runToolCall("c9", "look", "{}")
         let firstConfirmedMS = try XCTUnwrap(voice.clock.ms(.targetConfirmed), "post-action independent read showing display 7 confirms target 7")
         XCTAssertEqual(voice.clock.observationSource, .phoneTreeAndScreenshot)
 
-        await runToolCall("c8", "look", "{}")
+        await runToolCall("c10", "look", "{}")
         XCTAssertEqual(voice.clock.ms(.targetConfirmed), firstConfirmedMS, "follow-up read-only look must preserve the first target_confirmed timestamp")
+        XCTAssertEqual(timingLines().filter { $0.contains("event=target_confirmed") }.count, 1)
+        voice.stop()
+    }
+
+    func testPhoneSettingsEntryDoesNotConfirmBatteryPageUntilItsTitleIsRead() async throws {
+        let time = FakeTime()
+        var step = 0
+        let (voice, getLink) = makeModel(time: time, phoneTool: { _, _ in
+            step += 1
+            await time.clock.sleep(.milliseconds(50))
+            let title = step < 3 ? "Settings" : "Battery"
+            let actionHeader = step == 1 ? "screen_changed: true (the elements changed)" : ""
+            return (
+                """
+                app: Settings (com.apple.Preferences)   read: 2026-11-27T01:00:00Z (35 ms)
+                \(actionHeader)
+                elements (2):
+                 1 Heading "\(title)" [10,10,80,40]
+                 2 Button "Battery" [10,200,80,40]
+                """,
+                false,
+                Data(title.utf8)
+            )
+        })
+        XCTAssertTrue(voice.setBridge(BridgeStub.address))
+        voice.muted = true
+        await voice.start(microphone: false)
+        let link = getLink()
+        link.play(["type": "session.created"])
+        voice.say(pcm24k: Data(repeating: 0, count: 1_200))
+        link.play(["type": "conversation.item.input_audio_transcription.completed", "transcript": "Open battery settings"])
+
+        for (index, name, args) in [
+            (1, "open_app", #"{"page":"battery"}"#),
+            (2, "look", "{}"),
+            (3, "look", "{}"),
+            (4, "look", "{}"),
+        ] {
+            await time.advance(0.05)
+            link.play(
+                ["type": "response.created", "response": ["id": "battery-\(index)"]],
+                ["type": "response.output_item.done", "item": ["type": "function_call", "call_id": "battery-\(index)", "name": name, "arguments": args]],
+                ["type": "response.done", "response": ["id": "battery-\(index)"]]
+            )
+            await time.advance(0.05)
+            XCTAssertNotNil(voice.clock.firstEffectiveAction)
+            if index < 3 {
+                XCTAssertNil(voice.clock.targetConfirmed, "the Battery entry on Settings must not confirm entering Battery")
+            } else {
+                XCTAssertNotNil(voice.clock.targetConfirmed, "the Battery page title confirms the target after the action")
+            }
+        }
+        XCTAssertEqual(timingLines().filter { $0.contains("event=first_effective_action") }.count, 1)
         XCTAssertEqual(timingLines().filter { $0.contains("event=target_confirmed") }.count, 1)
         voice.stop()
     }
