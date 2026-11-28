@@ -80,15 +80,22 @@ final class ChatGPTSignInTests: XCTestCase {
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
         try await withIsolatedServices {
             try await withSharedCodexSignIn("e30.\(payload).fixture") {
-                for (status, expected) in [
-                    (401, "Sign in to ChatGPT again. Open Settings, then Models."),
-                    (403, "ChatGPT, the request failed.")
-                ] {
-                    ModelServerStub.answer = (status, #"{"error":{"message":"Unauthorized"}}"#)
+                for status in [400, 401, 403, 429, 502, 503] {
+                    ModelServerStub.answer = (status, #"{"error":{"message":"private-body Authorization: Bearer test-secret; Cookie: session=test-cookie","access_token":"test-access","refresh_token":"test-refresh"}}"#)
                     ModelServerStub.recordedReset()
                     let outcome = try await runTextRequest()
-                    XCTAssertEqual(ModelServerStub.requests.compactMap(\.url?.path), ["/backend-api/codex/responses"])
-                    XCTAssertEqual(outcome, .failed(expected), "HTTP \(status)")
+                    guard case .failed(let message) = outcome else {
+                        XCTFail("Expected an HTTP \(status) failure, got \(outcome)")
+                        continue
+                    }
+                    if status == 401 {
+                        XCTAssertEqual(message, "Sign in to ChatGPT again. Open Settings, then Models.")
+                    } else {
+                        XCTAssertTrue(message.contains("HTTP \(status)"), message)
+                    }
+                    for secret in ["private-body", "test-secret", "test-cookie", "test-access", "test-refresh"] {
+                        XCTAssertFalse(message.contains(secret), "The server body must stay private")
+                    }
                 }
             }
         }
