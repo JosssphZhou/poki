@@ -971,7 +971,11 @@ final class VoiceModel {
             localTools = Set(token.local_tools)
             if subscription {
                 try await link.connectLive(microphone: microphone, direct: direct) { sdp in
-                    try await codex.start(offer: sdp)
+                    do {
+                        return try await codex.start(offer: sdp)
+                    } catch CodexVoice.Failure.timedOut {
+                        throw VoiceLink.Failure.signallingTimeout
+                    }
                 }
             } else if usesLive {
                 if let key { liveScreenDescription = { try await VoiceDirect.describeLiveScreen($0, apiKey: key) } }
@@ -1012,10 +1016,6 @@ final class VoiceModel {
             if cancelClaimedSessionIfNeeded() { return nil }
             transcript = ("voice-\(UUID().uuidString.prefix(8).lowercased())", Date(), lines.count)
             if microphone { holdingMicrophone = true }
-            if subscription {
-                lastActivity = time.now()
-                watchForStall(session: number)
-            }
             do {
                 let first = openingLink ?? makeLink(attempt: 1, direct: false)
                 try await connect(first, token, direct: false)
@@ -1431,6 +1431,7 @@ final class VoiceModel {
     /// background). A lost event, or an error that names no request, would otherwise leave the microphone on.
     private func watchForStall(session number: Int) {
         stallWatch?.cancel()
+        guard connectionOpen else { return }
         stallWatch = Task { [weak self, time] in
             var wait = self?.stallLeft() ?? .zero
             while true {
