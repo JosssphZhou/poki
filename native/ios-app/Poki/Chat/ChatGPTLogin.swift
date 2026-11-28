@@ -21,7 +21,16 @@ enum ChatGPTAccount {
     }
 
     struct ResponsesClient: ProviderHTTPClient {
-        let transport: DefaultProviderHTTPClient
+        let transport: any ProviderHTTPClient
+        let sleep: @Sendable (TimeInterval) async throws -> Void
+
+        init(transport: any ProviderHTTPClient,
+             sleep: @escaping @Sendable (TimeInterval) async throws -> Void = {
+                 try await Task.sleep(for: .seconds($0))
+             }) {
+            self.transport = transport
+            self.sleep = sleep
+        }
 
         func send(_ request: URLRequest) async throws -> ProviderHTTPResponse {
             try await send(request, timeoutPolicy: .request)
