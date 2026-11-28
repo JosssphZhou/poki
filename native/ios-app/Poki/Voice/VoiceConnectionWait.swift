@@ -12,7 +12,7 @@ struct VoiceConnectionWait {
     func untilDataChannelOpens(
         state: () -> (channel: RTCDataChannelState, peer: RTCPeerConnectionState, ice: String)
     ) async throws {
-        let deadline = time.now().addingTimeInterval(12)
+        let deadline = time.now().addingTimeInterval(30)
         while true {
             let current = state()
             if current.channel == .open { return }
