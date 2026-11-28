@@ -5,6 +5,41 @@ import XCTest
 
 final class VoiceLinkAudioTests: XCTestCase {
     @MainActor
+    func testConnectedVoiceWithFailedCaptureReportsMicrophoneUnavailable() async throws {
+        let service = LocalVoiceService()
+        let audio = OpeningVoiceAudio(
+            session: 42,
+            playReadyChime: false,
+            zeroInputRecoveryEnabled: true,
+            sleep: { _ in },
+            isInputMuted: { false },
+            isInBackground: { false },
+            renderAudioUnitInput: { _, _, _, _, _, _, _ in -50 }
+        )
+        let link = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
+        defer {
+            link.close()
+            _ = audio.stopCapture(session: 42)
+            service.close()
+        }
+        try audio.startCapture()
+        link.useOpeningCapture(OpeningVoiceCapture(audio: audio))
+
+        var failure: Error?
+        do {
+            try await link.connectLive(microphone: true, direct: false) { offer in
+                try await service.answer(offer)
+            }
+        } catch {
+            failure = error
+        }
+        XCTAssertEqual(
+            failure.map { VoiceError.reason(for: $0) },
+            "Voice connected, but no microphone input is available. Check the microphone permission or reconnect your audio device, then try again."
+        )
+    }
+
+    @MainActor
     func testDataChannelCanOpenFifteenSecondsAfterTheAnswer() async {
         var elapsed: TimeInterval = 0
         let start = Date(timeIntervalSince1970: 1_000_000)
@@ -131,4 +166,72 @@ final class VoiceLinkAudioTests: XCTestCase {
             XCTAssertEqual((error as? URLError)?.code, .unsupportedURL)
         }
     }
+}
+
+private final class LocalVoiceService: NSObject, RTCPeerConnectionDelegate, @unchecked Sendable {
+    private let factory = RTCPeerConnectionFactory()
+    @MainActor private var peer: RTCPeerConnection?
+    @MainActor private var channel: RTCDataChannel?
+    @MainActor private var gathering: CheckedContinuation<Void, Never>?
+
+    @MainActor
+    func answer(_ offer: String) async throws -> String {
+        let configuration = RTCConfiguration()
+        configuration.sdpSemantics = .unifiedPlan
+        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        guard let peer = factory.peerConnection(with: configuration, constraints: constraints, delegate: self) else {
+            throw VoiceError.noWebRTC
+        }
+        self.peer = peer
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            peer.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: offer)) { error in
+                if let error { done.resume(throwing: error) } else { done.resume() }
+            }
+        }
+        let answer: RTCSessionDescription = try await withCheckedThrowingContinuation { done in
+            peer.answer(for: constraints) { answer, error in
+                if let answer { done.resume(returning: answer) }
+                else { done.resume(throwing: error ?? VoiceError.noOffer) }
+            }
+        }
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            peer.setLocalDescription(answer) { error in
+                if let error { done.resume(throwing: error) } else { done.resume() }
+            }
+        }
+        if peer.iceGatheringState != .complete {
+            await withCheckedContinuation { gathering = $0 }
+        }
+        return try XCTUnwrap(peer.localDescription).sdp
+    }
+
+    @MainActor
+    func close() {
+        channel?.close()
+        peer?.close()
+        channel = nil
+        peer = nil
+        gathering?.resume()
+        gathering = nil
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
+        guard newState == .complete else { return }
+        Task { @MainActor [weak self] in
+            self?.gathering?.resume()
+            self?.gathering = nil
+        }
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
+        Task { @MainActor [weak self] in self?.channel = dataChannel }
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+    func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
 }
