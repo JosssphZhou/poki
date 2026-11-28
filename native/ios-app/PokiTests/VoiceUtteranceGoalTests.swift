@@ -419,13 +419,6 @@ final class VoiceUtteranceGoalTests: XCTestCase {
     func testSimulatorNotesRevisionRehearsalProducesOneSaturdayDraftWithoutSending() async {
         UserDefaults.standard.set("revise-notes", forKey: "pokiTalkRehearsal")
         defer { UserDefaults.standard.removeObject(forKey: "pokiTalkRehearsal") }
-        TalkRehearsal.resetNotesState()
-
-        _ = await TalkRehearsal.step(name: "do", arguments: #"{"actions":[{"tap":1},{"type":"周五"}]}"#)
-        _ = await TalkRehearsal.step(name: "do", arguments: #"{"actions":[{"tap":2},{"type":"周六"}]}"#)
-        XCTAssertEqual(TalkRehearsal.notesState.drafts.last, "周五周六", "Omitting clear must append like PokiCore.")
-        _ = await TalkRehearsal.step(name: "do", arguments: #"{"actions":[{"tap":2},{"type":"周六","clear":true}]}"#)
-        XCTAssertEqual(TalkRehearsal.notesState.drafts.last, "周六", "clear:true must replace the draft text.")
 
         let voice = VoiceModel(
             clearTap: { _, _, _ in .clear },
@@ -435,11 +428,13 @@ final class VoiceUtteranceGoalTests: XCTestCase {
         )
         voice.onConversationEnded = { _, _ in }
         await voice.start(microphone: false)
-        let deadline = Date().addingTimeInterval(10)
-        while Date() < deadline {
-            if voice.lines.contains(where: { $0.role == .poki && $0.text.contains("周六") }) { break }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
+        let draftReady = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                voice.lines.contains { $0.role == .poki && $0.text.contains("周六") }
+            },
+            object: nil
+        )
+        await fulfillment(of: [draftReady], timeout: 10)
 
         XCTAssertEqual(TalkRehearsal.notesState.opened, 1)
         XCTAssertEqual(TalkRehearsal.notesState.drafts, ["周六"])

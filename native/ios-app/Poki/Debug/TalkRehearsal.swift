@@ -62,11 +62,6 @@ final class TalkRehearsal: VoiceConnection, @unchecked Sendable {
     @MainActor private(set) static var partialPrepState = PartialPrepState()
 
     @MainActor
-    static func resetNotesState() {
-        notesState = NotesDraftState()
-    }
-
-    @MainActor
     static func resetPartialPrepState() {
         partialPrepState = PartialPrepState()
     }
