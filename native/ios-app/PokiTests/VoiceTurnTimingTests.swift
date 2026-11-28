@@ -929,7 +929,7 @@ final class VoiceTurnTimingTests: XCTestCase {
         )
     }
 
-    func testTimingMetadataKeepsToolOutputsAndPromptsByteIdentical() async throws {
+    func testTimingMetadataStaysOutOfToolReceiptAndPrompts() async throws {
         let time = FakeTime()
         let rawOutput = "Settings is open"
         let (voice, getLink) = makeModel(time: time, phoneTool: { _, _ in (rawOutput, false, nil) })
@@ -948,7 +948,10 @@ final class VoiceTurnTimingTests: XCTestCase {
 
         let toolOutputEvent = try XCTUnwrap(link.sent.first { ($0["item"] as? [String: Any])?["type"] as? String == "function_call_output" })
         let sentOutput = try XCTUnwrap((toolOutputEvent["item"] as? [String: Any])?["output"] as? String)
-        XCTAssertEqual(sentOutput, rawOutput)
+        let parts = sentOutput.components(separatedBy: "\n")
+        XCTAssertEqual(parts.first, rawOutput)
+        XCTAssertEqual(parts.count, 2)
+        XCTAssertNotNil(parts.last?.range(of: #"^result: goal=\S+ status=\w+ evidence=\S+$"#, options: .regularExpression))
         let realtimePrompt = try XCTUnwrap(VoiceDirect.session(in: storage.storage)["instructions"] as? String)
         for prompt in [realtimePrompt, VoiceDirect.codexFrontendInstructions, VoiceDirect.codexBackendInstructions] {
             for forbidden in ["voice_host", "action_host", "observation_source", "first_effective_action", "target_confirmed"] {
