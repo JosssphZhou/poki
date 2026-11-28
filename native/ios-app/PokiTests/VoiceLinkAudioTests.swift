@@ -43,6 +43,7 @@ final class VoiceLinkAudioTests: XCTestCase {
             }
             XCTAssertTrue(voice.setBridge("http://voice-health.test/voice/local-audio-test-fixture"))
             await voice.start()
+            await fulfillment(of: [service.dataChannelOpened], timeout: 2)
             XCTAssertTrue(service.send(["type": "session.started"]))
             await fulfillment(of: [ready], timeout: 2)
             XCTAssertEqual(voice.phase, .listening)
@@ -375,7 +376,9 @@ private final class ReopenedMicrophoneInput: @unchecked Sendable {
     }
 }
 
-private final class LocalVoiceService: NSObject, RTCPeerConnectionDelegate, RTCRtpReceiverDelegate, @unchecked Sendable {
+private final class LocalVoiceService: NSObject, RTCPeerConnectionDelegate, RTCRtpReceiverDelegate, RTCDataChannelDelegate, @unchecked Sendable {
+    let dataChannelOpened = XCTestExpectation(description: "the local data channel opened")
+    @MainActor private var announcedOpen = false
     let receivedAudio = XCTestExpectation(description: "the peer received microphone audio")
     private let factory = RTCPeerConnectionFactory()
     @MainActor private var peer: RTCPeerConnection?
@@ -418,6 +421,7 @@ private final class LocalVoiceService: NSObject, RTCPeerConnectionDelegate, RTCR
     func close() {
         receiver?.delegate = nil
         receiver = nil
+        channel?.delegate = nil
         channel?.close()
         peer?.close()
         channel = nil
@@ -466,8 +470,24 @@ private final class LocalVoiceService: NSObject, RTCPeerConnectionDelegate, RTCR
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
-        Task { @MainActor [weak self] in self?.channel = dataChannel }
+        Task { @MainActor [weak self] in
+            self?.channel = dataChannel
+            dataChannel.delegate = self
+            self?.announceOpen(dataChannel)
+        }
     }
+
+    @MainActor private func announceOpen(_ channel: RTCDataChannel) {
+        guard channel.readyState == .open, !announcedOpen else { return }
+        announcedOpen = true
+        dataChannelOpened.fulfill()
+    }
+
+    func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+        Task { @MainActor [weak self] in self?.announceOpen(dataChannel) }
+    }
+
+    func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {}
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
