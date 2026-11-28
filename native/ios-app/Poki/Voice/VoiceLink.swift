@@ -227,7 +227,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
             (channel?.readyState ?? .closed, peer.connectionState, Self.describe(peer.iceConnectionState))
         }
         if microphone, let openingCapture {
-            switch await openingCapture.audio.waitForLiveInput() {
+            switch await openingCapture.audio.ensureLiveInput() {
             case .live, .skippedMuted, .skippedDisabled:
                 break
             case .timedOut:
