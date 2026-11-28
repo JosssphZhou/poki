@@ -16,9 +16,8 @@ struct VoiceConnectionWait {
         while true {
             let current = state()
             if current.channel == .open { return }
-            if time.now() > deadline || current.peer == .failed {
-                throw VoiceError.noPath(current.ice)
-            }
+            if current.peer == .failed { throw VoiceError.noPath(current.ice) }
+            if time.now() > deadline { throw VoiceError.dataChannelTimeout(current.ice) }
             await time.sleep(.milliseconds(20))
             try Task.checkCancellation()
         }

@@ -17025,6 +17025,22 @@
         }
       }
     },
+    "The voice service answered, but its data channel did not open in time. Check the network, then try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音服务已应答，但数据通道未及时打开。请检查网络后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "語音服務已回應，但資料通道未及時開啟。請檢查網路後重試。"
+          }
+        }
+      }
+    },
     "Voice signalling timed out before the service returned a session description. Check the network, then try again." : {
       "localizations" : {
         "zh-Hans" : {

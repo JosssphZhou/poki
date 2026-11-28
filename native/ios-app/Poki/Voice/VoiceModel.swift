@@ -164,6 +164,7 @@ enum VoiceError: LocalizedError {
     case timeout(String)
     /// The connection was set up but no network path to OpenAI opened (the ICE state at the end).
     case noPath(String)
+    case dataChannelTimeout(String)
     /// WebRTC on this iPhone could not make a connection, or could not offer one.
     case noWebRTC, noOffer
 
@@ -177,6 +178,7 @@ enum VoiceError: LocalizedError {
         case .appAudioNeedsKeyOrBridge: "Ask about App Audio isn't available with ChatGPT sign-in alone. Add an API key or voice bridge, or stop listening to app audio to keep using ChatGPT voice."
         case .timeout(let what): "\(what) took too long."
         case .noPath: "The voice connection could not reach OpenAI over this network. Check Wi-Fi or cellular, or a VPN or proxy app that blocks calls, then try again."
+        case .dataChannelTimeout: "The voice service answered, but its data channel did not open in time. Check the network, then try again."
         case .noWebRTC: "WebRTC could not start"
         case .noOffer: "WebRTC made no connection offer."
         }
@@ -193,6 +195,7 @@ enum VoiceError: LocalizedError {
         case .appAudioNeedsKeyOrBridge: AppLocalization.text(LocalizedStringResource("Ask about App Audio isn't available with ChatGPT sign-in alone. Add an API key or voice bridge, or stop listening to app audio to keep using ChatGPT voice."))
         case .timeout(let what): AppLocalization.text(LocalizedStringResource("\(what) took too long."))
         case .noPath: AppLocalization.text(LocalizedStringResource("The voice connection could not reach OpenAI over this network. Check Wi-Fi or cellular, or a VPN or proxy app that blocks calls, then try again."))
+        case .dataChannelTimeout: AppLocalization.text(LocalizedStringResource("The voice service answered, but its data channel did not open in time. Check the network, then try again."))
         case .noWebRTC: AppLocalization.text(LocalizedStringResource("WebRTC could not start"))
         case .noOffer: AppLocalization.text(LocalizedStringResource("WebRTC made no connection offer."))
         }
