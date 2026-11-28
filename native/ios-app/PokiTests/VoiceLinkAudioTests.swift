@@ -6,6 +6,22 @@ import XCTest
 
 final class VoiceLinkAudioTests: XCTestCase {
     @MainActor
+    func testNativeMicrophoneDeliversAudioToTheConnectedPeer() async throws {
+        let service = LocalVoiceService()
+        let link = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
+        defer {
+            link.close()
+            service.close()
+        }
+        try await link.connectLive(microphone: true, direct: false) { offer in
+            try await service.answer(offer)
+        }
+        await fulfillment(of: [service.receivedAudio], timeout: 5)
+        let packets = await service.receivedAudioPackets()
+        XCTAssertGreaterThan(packets, 0, "The connected peer must receive microphone audio")
+    }
+
+    @MainActor
     func testNativeMicrophoneWithNoInputReportsMicrophoneUnavailable() async throws {
         let service = LocalVoiceService()
         let link = VoiceLink(
@@ -271,10 +287,12 @@ private final class ReopenedMicrophoneInput: @unchecked Sendable {
     }
 }
 
-private final class LocalVoiceService: NSObject, RTCPeerConnectionDelegate, @unchecked Sendable {
+private final class LocalVoiceService: NSObject, RTCPeerConnectionDelegate, RTCRtpReceiverDelegate, @unchecked Sendable {
+    let receivedAudio = XCTestExpectation(description: "the peer received microphone audio")
     private let factory = RTCPeerConnectionFactory()
     @MainActor private var peer: RTCPeerConnection?
     @MainActor private var channel: RTCDataChannel?
+    @MainActor private var receiver: RTCRtpReceiver?
     @MainActor private var gathering: CheckedContinuation<Void, Never>?
 
     @MainActor
@@ -310,12 +328,38 @@ private final class LocalVoiceService: NSObject, RTCPeerConnectionDelegate, @unc
 
     @MainActor
     func close() {
+        receiver?.delegate = nil
+        receiver = nil
         channel?.close()
         peer?.close()
         channel = nil
         peer = nil
         gathering?.resume()
         gathering = nil
+    }
+
+    @MainActor
+    func receivedAudioPackets() async -> UInt64 {
+        guard let peer else { return 0 }
+        return await withCheckedContinuation { done in
+            peer.statistics { report in
+                let packets = report.statistics.values.reduce(UInt64(0)) { total, stat in
+                    guard stat.type == "inbound-rtp", (stat.values["kind"] as? String) == "audio" else { return total }
+                    return total + ((stat.values["packetsReceived"] as? NSNumber)?.uint64Value ?? 0)
+                }
+                done.resume(returning: packets)
+            }
+        }
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
+        rtpReceiver.delegate = self
+        (rtpReceiver.track as? RTCAudioTrack)?.source.volume = 0
+        Task { @MainActor [weak self] in self?.receiver = rtpReceiver }
+    }
+
+    func rtpReceiver(_ rtpReceiver: RTCRtpReceiver, didReceiveFirstPacketFor mediaType: RTCRtpMediaType) {
+        if mediaType == .audio { receivedAudio.fulfill() }
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
