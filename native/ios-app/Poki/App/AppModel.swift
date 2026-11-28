@@ -401,7 +401,7 @@ final class AppModel {
         let subscriptionBridge: (any SubscriptionVoice)? = codex ?? (storage == nil ? CodexVoice.shared : nil)
         let runVoicePhoneTool: @MainActor (String, String, PhoneOperationCancellation?) async -> VoicePhoneResult = { name, arguments, cancellation in
             #if DEBUG && targetEnvironment(simulator)
-            if TalkRehearsal.asked { return VoicePhoneResult(await TalkRehearsal.step()) }
+            if TalkRehearsal.asked { return VoicePhoneResult(await TalkRehearsal.step(name: name, arguments: arguments)) }
             #endif
             return await PhoneOperationCancellation.$current.withValue(cancellation) {
                 let tool = { (name: String, arguments: String) async -> VoicePhoneResult in
