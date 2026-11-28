@@ -1,10 +1,101 @@
 import AudioToolbox
 import AVFoundation
+import Security
 import WebRTC
 import XCTest
 @testable import Poki
 
 final class VoiceLinkAudioTests: XCTestCase {
+    @MainActor
+    func testSubscriptionHandshakeTimeoutsKeepTheirStageInForegroundAndBackground() async throws {
+        for background in ["foreground", "background", "during connection"] {
+            for receivesAnswer in [false, true] {
+                let storage = try IsolatedTestStorage(prefix: "voice-subscription-timeout")
+                VoiceDirect.setEnabled(false, in: storage.storage)
+                try storage.seedCodexCredential(accessToken: "fixture-codex-voice-access", account: nil,
+                                                accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+                ModelKeys.setSelectedProvider(.chatgpt, in: storage.storage)
+                let time = FakeTime()
+                let codex = FakeSubscriptionVoice()
+                let services = [LocalVoiceService(), LocalVoiceService()]
+                let requested = (0..<(receivesAnswer ? 2 : 1)).map { XCTestExpectation(description: "subscription offer \($0) sent") }
+                let channelWait = (0..<(receivesAnswer ? 2 : 0)).map { XCTestExpectation(description: "answer \($0) accepted; channel still waiting") }
+                var waiting = [false, false]
+                var connections = 0
+                codex.startAnswer = { offer in
+                    let attempt = codex.startCount - 1
+                    XCTAssertTrue(offer.contains("v=0"), "The subscription service must receive a real SDP offer")
+                    requested[attempt].fulfill()
+                    await time.clock.sleep(.seconds(receivesAnswer ? 5 : 60))
+                    try Task.checkCancellation()
+                    guard receivesAnswer else { throw CodexVoice.Failure.timedOut }
+                    let answer = try await services[attempt].answer(offer)
+                    return answer.components(separatedBy: "\r\n")
+                        .filter { !$0.hasPrefix("a=candidate:") && $0 != "a=end-of-candidates" }
+                        .joined(separator: "\r\n")
+                }
+                let voice = VoiceModel(
+                    clearTap: { _, _, _ in .clear }, phoneTool: { _, _, _ in ("", false, nil) }, readyCue: {},
+                    connection: { onEvent, onClosed in
+                        let attempt = connections
+                        connections += 1
+                        return VoiceLink(onEvent: onEvent, onClosed: onClosed, connectionClock: VoiceClock(
+                            now: time.clock.now,
+                            sleep: { duration in
+                                if !waiting[attempt] {
+                                    waiting[attempt] = true
+                                    channelWait[attempt].fulfill()
+                                }
+                                await time.clock.sleep(duration)
+                            }
+                        ))
+                    },
+                    time: time.clock, recentAppAudio: { nil }, codex: codex, storage: storage.storage
+                )
+                defer {
+                    voice.stop()
+                    services.forEach { $0.close() }
+                    NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+                    try? storage.tearDown()
+                }
+                NotificationCenter.default.post(
+                    name: background == "background" ? UIApplication.didEnterBackgroundNotification : UIApplication.willEnterForegroundNotification,
+                    object: nil
+                )
+                let start = Task { await voice.start() }
+                await fulfillment(of: [requested[0]], timeout: 2)
+                if background == "during connection" {
+                    NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+                }
+                if receivesAnswer {
+                    for attempt in 0..<2 {
+                        if attempt == 1 {
+                            await fulfillment(of: [requested[1]], timeout: 2)
+                            if codex.startCount < 2 { break }
+                        }
+                        await time.advance(5)
+                        await fulfillment(of: [channelWait[attempt]], timeout: 2)
+                        XCTAssertEqual(voice.phase, .connecting)
+                        await time.advance(31)
+                    }
+                } else {
+                    await time.advance(60)
+                }
+                await start.value
+                XCTAssertEqual(voice.phase, .lost(receivesAnswer
+                    ? "The voice service answered, but its data channel did not open in time. Check the network, then try again."
+                    : "Voice signalling timed out before the service returned a session description. Check the network, then try again."
+                ), "The \(background) subscription must retain its failed handshake stage")
+                XCTAssertEqual(codex.startCount, receivesAnswer ? 2 : 1,
+                               "An answered connection allows one complete direct retry")
+                XCTAssertFalse(voice.isOn)
+                services.forEach { $0.close() }
+                XCTAssertFalse(RTCAudioSession.sharedInstance().isActive, "Handshake failure must release recording")
+                await time.advance(100)
+            }
+        }
+    }
+
     @MainActor
     func testUnavailableInputDoesNotAnnounceReadinessOrAffectTheNextCall() async throws {
         let storage = try IsolatedTestStorage(prefix: "voice-ready-input")

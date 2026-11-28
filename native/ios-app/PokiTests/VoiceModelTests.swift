@@ -349,11 +349,12 @@ final class FakeTime {
 }
 
 @MainActor
-private final class FakeSubscriptionVoice: SubscriptionVoice {
+final class FakeSubscriptionVoice: SubscriptionVoice {
     private var onEvent: ((String, [String: Any]) -> Void)?
     private var onTool: ((String, String) async -> PhoneAnswer)?
     private(set) var prepareCount = 0
     private(set) var startCount = 0
+    var startAnswer: (String) async throws -> String = { _ in "fixture-sdp-answer" }
     func prepare(onEvent: @escaping (String, [String: Any]) -> Void, onTool: @escaping (String, String) async -> PhoneAnswer) async throws {
         prepareCount += 1
         self.onEvent = onEvent
@@ -361,7 +362,7 @@ private final class FakeSubscriptionVoice: SubscriptionVoice {
     }
     func start(offer: String) async throws -> String {
         startCount += 1
-        return "fixture-sdp-answer"
+        return try await startAnswer(offer)
     }
     func stop() { onEvent = nil; onTool = nil }
     func notify(_ method: String, _ params: [String: Any]) { onEvent?(method, params) }

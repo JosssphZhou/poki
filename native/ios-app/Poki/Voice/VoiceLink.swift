@@ -78,6 +78,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
 
     private let onEvent: @MainActor ([String: Any]) -> Void
     private let onClosed: @MainActor (String) -> Void
+    private let connectionClock: VoiceClock
     private let captureClock: VoiceClock
     private let captureSnapshot: @MainActor (RTCPeerConnection) async -> VoiceCaptureSnapshot
     private var peer: RTCPeerConnection?
@@ -98,10 +99,12 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     private var pendingEvents: [[String: Any]] = []
 
     init(onEvent: @escaping @MainActor ([String: Any]) -> Void, onClosed: @escaping @MainActor (String) -> Void,
+         connectionClock: VoiceClock = VoiceClock(),
          captureClock: VoiceClock = VoiceClock(),
          captureSnapshot: @escaping @MainActor (RTCPeerConnection) async -> VoiceCaptureSnapshot = { await VoiceCaptureSnapshot.read(from: $0) }) {
         self.onEvent = onEvent
         self.onClosed = onClosed
+        self.connectionClock = connectionClock
         self.captureClock = captureClock
         self.captureSnapshot = captureSnapshot
     }
@@ -238,7 +241,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer)) { error in if let error { done.resume(throwing: error) } else { done.resume() } }
         }
-        try await VoiceConnectionWait().untilDataChannelOpens {
+        try await VoiceConnectionWait(time: connectionClock).untilDataChannelOpens {
             (channel?.readyState ?? .closed, peer.connectionState, Self.describe(peer.iceConnectionState))
         }
         var nativeInput: VoiceCaptureSnapshot?
