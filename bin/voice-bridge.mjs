@@ -363,7 +363,7 @@ function matchesExpectedText(items, expected) {
   const pool = numeric ? nonButtons : items;
   if (!pool.length) return false;
   const escaped = escapeRegExp(normExpected);
-  const numericToken = new RegExp(`(?:^|[\\s=:：])${escaped}(?=$|[\\s.,!?;。！？])`);
+  const numericToken = new RegExp(`(?:^|[\\s=:：])${escaped}(?![.,]\\d)(?=$|[\\s.,!?;。！？])`);
   const asciiWord = /^[a-z0-9]+$/.test(normExpected)
     ? new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`)
     : null;
