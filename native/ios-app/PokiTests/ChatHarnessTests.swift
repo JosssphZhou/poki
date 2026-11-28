@@ -3710,16 +3710,28 @@ final class FakeCompletions: @unchecked Sendable {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] data, _, done, error in
             guard let self else { return }
             let received = received + (data ?? Data())
-            if let parsed = Self.parseHTTP(received) { return self.answer(connection, parsed.headers, parsed.body) }
+            if let parsed = Self.parseHTTP(received) {
+                if parsed.method == "GET", URLComponents(string: parsed.target)?.path.hasSuffix("/models") == true {
+                    let body = #"{"data":[{"id":"fake-model"}]}"#
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+                    print("[ModelFixture] model catalog served independently of conversation replies")
+                    connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in connection.cancel() })
+                    return
+                }
+                return self.answer(connection, parsed.headers, parsed.body)
+            }
             if done || error != nil { return connection.cancel() }
             self.read(connection, received)
         }
     }
 
     /// The request's lower-cased header names (exact values) and full body once all of it is in.
-    private static func parseHTTP(_ data: Data) -> (headers: [String: String], body: Data)? {
+    private static func parseHTTP(_ data: Data) -> (method: String, target: String, headers: [String: String], body: Data)? {
         guard let end = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
         let head = String(decoding: data[..<end.lowerBound], as: UTF8.self)
+        let requestLine = head.split(separator: "\r\n").first?.split(separator: " ") ?? []
+        let method = requestLine.first.map(String.init) ?? ""
+        let target = requestLine.dropFirst().first.map(String.init) ?? ""
         var headers: [String: String] = [:]
         for line in head.split(separator: "\r\n").dropFirst() {
             if let colon = line.firstIndex(of: ":") {
@@ -3730,7 +3742,7 @@ final class FakeCompletions: @unchecked Sendable {
         }
         let length = headers["content-length"].flatMap(Int.init) ?? 0
         let body = data[end.upperBound...]
-        return body.count >= length ? (headers, Data(body.prefix(length))) : nil
+        return body.count >= length ? (method, target, headers, Data(body.prefix(length))) : nil
     }
 
     private static let allowedRoutingHeaders: Set<String> = ["x-opencode-session", "x-opencode-client", "user-agent"]
