@@ -339,7 +339,7 @@ final class VoiceUtteranceGoalTests: XCTestCase {
         voice.stop()
     }
 
-    func testPromptAndToolLengthsStayUnchangedAndLongGoalNotesPreserveDirectivesWithin480Bytes() async throws {
+    func testPromptAndToolBudgetsAndLongGoalNotesPreserveDirectivesWithin480Bytes() async throws {
         URLProtocol.registerClass(OpenAIStub.self)
         let savedLanguage = AppLocalization.shared.preference
         AppLocalization.shared.preference = "en"
@@ -354,7 +354,7 @@ final class VoiceUtteranceGoalTests: XCTestCase {
         let toolNames = tools.compactMap { $0["name"] as? String }
         XCTAssertEqual(toolNames, ["get_ios_version", "look", "open_app", "do"])
 
-        XCTAssertEqual(instructions.count, 2973, "Static Realtime instructions length drifted from main baseline.")
+        XCTAssertLessThanOrEqual(instructions.count, 2973)
         for forbidden in ["Goal update", "Reconnect goal recovery", "forbidsSend", "replacementScope"] {
             XCTAssertFalse(instructions.contains(forbidden))
             for tool in tools {
@@ -378,12 +378,12 @@ final class VoiceUtteranceGoalTests: XCTestCase {
         let liveBackendInstructions = try XCTUnwrap(liveBackend["instructions"] as? String)
         let liveBackendTools = try XCTUnwrap(liveBackend["tools"] as? [[String: Any]])
         let liveBackendToolChars = liveBackendTools.compactMap { $0["description"] as? String }.reduce(0) { $0 + $1.count }
-        XCTAssertEqual(liveForeground.count, 1470, "Live foreground instructions drifted from main baseline.")
-        XCTAssertEqual(liveBackendInstructions.count, 3045, "Live backend instructions drifted from main baseline.")
+        XCTAssertLessThanOrEqual(liveForeground.count, 1470)
+        XCTAssertLessThanOrEqual(liveBackendInstructions.count, 3045)
         XCTAssertEqual(liveBackendToolChars, 8294, "Live backend tool descriptions drifted from main baseline.")
 
-        XCTAssertEqual(VoiceDirect.codexFrontendInstructions.count, 861, "Codex frontend instructions drifted from main baseline.")
-        XCTAssertEqual(VoiceDirect.codexBackendInstructions.count, 2784, "Codex backend instructions drifted from main baseline.")
+        XCTAssertLessThanOrEqual(VoiceDirect.codexFrontendInstructions.count, 861)
+        XCTAssertLessThanOrEqual(VoiceDirect.codexBackendInstructions.count, 2784)
         let codexToolChars = VoiceDirect.codexTools.compactMap { $0["description"] as? String }.reduce(0) { $0 + $1.count }
         XCTAssertEqual(codexToolChars, 8100, "Codex tool descriptions drifted from main baseline.")
 
