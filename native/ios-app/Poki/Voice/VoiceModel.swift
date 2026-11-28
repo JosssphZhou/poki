@@ -1726,12 +1726,14 @@ final class VoiceModel {
             finishLiveClose(reason, confirmed: confirmed)
             return
         }
-        if !confirmed, startOpeningDictation() { return }
+        let inputUnavailable = link?.failure as? VoiceLink.Failure == .microphoneUnavailable
+        let inputMessage = inputUnavailable ? link?.failure?.localizedDescription : nil
+        if !confirmed, !inputUnavailable, startOpeningDictation() { return }
         if usesLive && ready { logLiveClose(reason, confirmed: confirmed) }
         endSession()
         session += 1
-        setLost(lostMessage ?? TalkState.connectionLost, session: number)
-        lines.append(VoiceLine(role: .note, text: note ?? AppLocalization.text(LocalizedStringResource("Connection lost. Nothing is sent again. Talk again to hear how running steps ended."))))
+        setLost(lostMessage ?? inputMessage ?? TalkState.connectionLost, session: number)
+        lines.append(VoiceLine(role: .note, text: note ?? inputMessage ?? AppLocalization.text(LocalizedStringResource("Connection lost. Nothing is sent again. Talk again to hear how running steps ended."))))
         endTranscript()
         log.add("voice", "connection lost: \(reason)")
     }

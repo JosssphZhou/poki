@@ -13,10 +13,12 @@ protocol VoiceConnection: AnyObject, Sendable {
     @discardableResult func send(_ event: [String: Any]) -> Bool
     func setRemoteVolume(_ value: Double)
     @MainActor func diagnose(_ write: @escaping @MainActor (String) -> Void)
+    @MainActor var failure: Error? { get }
     @MainActor func close()
 }
 
 extension VoiceConnection {
+    @MainActor var failure: Error? { nil }
     func connectLive(microphone: Bool, direct: Bool, exchange: (String) async throws -> String) async throws { throw VoiceError.noWebRTC }
     func startOpeningCapture(session: Int) throws -> OpeningVoiceCapture? { nil }
     func useOpeningCapture(_ capture: OpeningVoiceCapture?) {}
@@ -81,6 +83,8 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     private var peer: RTCPeerConnection?
     private var channel: RTCDataChannel?
     @MainActor private var holdsAudioSession = false
+    @MainActor private(set) var failure: Error?
+    @MainActor private var captureWatch: Task<Void, Never>?
     @MainActor private var openingCapture: OpeningVoiceCapture?
     @MainActor private var diagnostics: (@MainActor (String) -> Void)?
     /// WebRTC calls the delegate methods on its own threads and the app calls in from the main actor,
@@ -236,6 +240,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         try await VoiceConnectionWait().untilDataChannelOpens {
             (channel?.readyState ?? .closed, peer.connectionState, Self.describe(peer.iceConnectionState))
         }
+        var nativeInput: VoiceCaptureSnapshot?
         if microphone, let openingCapture {
             switch await openingCapture.audio.ensureLiveInput() {
             case .live, .skippedMuted, .skippedDisabled:
@@ -247,13 +252,17 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
                 throw CancellationError()
             }
         } else if microphone {
-            try await ensureNativeInput(peer)
+            nativeInput = try await ensureNativeInput(peer)
         }
         if microphone, channel?.readyState != .open {
             throw VoiceError.noPath(Self.describe(peer.iceConnectionState))
         }
         lock.withLock { opened = true }
-        if microphone { diagnoseCapture() }
+        if let nativeInput {
+            watchNativeInput(peer, since: nativeInput)
+        } else if microphone {
+            diagnoseCapture()
+        }
     }
 
     func hasRemoteSpeech() async -> Bool {
@@ -292,7 +301,10 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         diagnostics = write
     }
 
-    @MainActor private func ensureNativeInput(_ peer: RTCPeerConnection) async throws {
+    @MainActor private func ensureNativeInput(
+        _ peer: RTCPeerConnection, since previous: VoiceCaptureSnapshot? = nil
+    ) async throws -> VoiceCaptureSnapshot {
+        var previous = previous
         for check in 0..<3 {
             if check > 0 { await captureClock.sleep(.seconds(3)) }
             let snapshot = await captureSnapshot(peer)
@@ -302,7 +314,8 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
                 throw VoiceError.noPath(Self.describe(peer.iceConnectionState))
             }
             diagnostics?("microphone input check \(check + 1): \(snapshot.summary)")
-            if !snapshot.isUnavailable { return }
+            if !snapshot.isUnavailable(since: previous) { return snapshot }
+            previous = snapshot
             if check == 1 {
                 diagnostics?("microphone input unavailable; reconfiguring audio session; \(Self.audioSession())")
                 do {
@@ -315,6 +328,35 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
             }
         }
         throw Failure.microphoneUnavailable
+    }
+
+    @MainActor private func watchNativeInput(_ peer: RTCPeerConnection, since initial: VoiceCaptureSnapshot) {
+        captureWatch?.cancel()
+        captureWatch = Task { @MainActor [weak self, weak peer, captureClock] in
+            var previous = initial
+            while !Task.isCancelled {
+                await captureClock.sleep(.seconds(3))
+                guard !Task.isCancelled, let self, let peer, self.peer === peer,
+                      channel?.readyState == .open else { return }
+                let snapshot = await captureSnapshot(peer)
+                guard !Task.isCancelled, self.peer === peer, channel?.readyState == .open else { return }
+                diagnostics?("microphone input: \(snapshot.summary)")
+                do {
+                    if snapshot.isUnavailable(since: previous) {
+                        previous = try await ensureNativeInput(peer, since: snapshot)
+                    } else {
+                        previous = snapshot
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard self.peer === peer else { return }
+                    failure = error
+                    lost(error.localizedDescription)
+                    return
+                }
+            }
+        }
     }
 
     /// A source with zero totalSamplesDuration has captured nothing, whatever the room sounds like.
@@ -345,6 +387,8 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
 
     @MainActor
     func close() {
+        captureWatch?.cancel()
+        captureWatch = nil
         lock.withLock { closing = true }
         channel?.close()
         peer?.close()

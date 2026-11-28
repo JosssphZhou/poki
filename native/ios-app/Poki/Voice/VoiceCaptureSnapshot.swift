@@ -11,6 +11,12 @@ struct VoiceCaptureSnapshot: Sendable {
         inputChannels == 0 || (capturedSeconds == 0 && sentPackets == 0)
     }
 
+    func isUnavailable(since previous: VoiceCaptureSnapshot?) -> Bool {
+        if isUnavailable { return true }
+        guard let capturedSeconds, let prior = previous?.capturedSeconds else { return false }
+        return capturedSeconds <= prior
+    }
+
     var summary: String {
         let captured = capturedSeconds.map { String($0) } ?? "unknown"
         let packets = sentPackets.map { String($0) } ?? "unknown"
