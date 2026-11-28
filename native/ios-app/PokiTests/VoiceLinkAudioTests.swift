@@ -8,7 +8,9 @@ import XCTest
 final class VoiceLinkAudioTests: XCTestCase {
     @MainActor
     func testSubscriptionHandshakeTimeoutsKeepTheirStageInForegroundAndBackground() async throws {
-        for background in ["foreground", "background", "during connection"] {
+        for (background, endsDuringHandshake) in [
+            ("foreground", false), ("background", false), ("during connection", false), ("during connection", true)
+        ] {
             for receivesAnswer in [false, true] {
                 let storage = try IsolatedTestStorage(prefix: "voice-subscription-timeout")
                 VoiceDirect.setEnabled(false, in: storage.storage)
@@ -76,22 +78,32 @@ final class VoiceLinkAudioTests: XCTestCase {
                         await time.advance(5)
                         await fulfillment(of: [channelWait[attempt]], timeout: 2)
                         XCTAssertEqual(voice.phase, .connecting)
+                        if endsDuringHandshake && attempt == 1 {
+                            voice.stop()
+                            start.cancel()
+                        }
                         await time.advance(31)
                     }
                 } else {
+                    if endsDuringHandshake {
+                        voice.stop()
+                        start.cancel()
+                    }
                     await time.advance(60)
                 }
                 await start.value
-                XCTAssertEqual(voice.phase, .lost(receivesAnswer
+                let expected: VoicePhase = endsDuringHandshake ? .off : .lost(receivesAnswer
                     ? "The voice service answered, but its data channel did not open in time. Check the network, then try again."
                     : "Voice signalling timed out before the service returned a session description. Check the network, then try again."
-                ), "The \(background) subscription must retain its failed handshake stage")
+                )
+                XCTAssertEqual(voice.phase, expected, "The \(background) subscription must retain its failed handshake stage")
                 XCTAssertEqual(codex.startCount, receivesAnswer ? 2 : 1,
                                "An answered connection allows one complete direct retry")
                 XCTAssertFalse(voice.isOn)
                 services.forEach { $0.close() }
                 XCTAssertFalse(RTCAudioSession.sharedInstance().isActive, "Handshake failure must release recording")
                 await time.advance(100)
+                XCTAssertEqual(voice.phase, expected, "Late timeouts must not overwrite an ended subscription")
             }
         }
     }
