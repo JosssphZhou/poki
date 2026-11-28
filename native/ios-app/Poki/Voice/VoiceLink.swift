@@ -27,6 +27,17 @@ extension VoiceConnection {
 /// The microphone and speaker are WebRTC tracks. The `oai-events` data channel carries JSON events.
 /// The SDP exchange is supplied by the selected OpenAI endpoint or the Mac bridge.
 final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTCDataChannelDelegate, @unchecked Sendable {
+    enum Failure: LocalizedError {
+        case signallingTimeout
+
+        var errorDescription: String? {
+            switch self {
+            case .signallingTimeout:
+                AppLocalization.text(LocalizedStringResource("Voice signalling timed out before the service returned a session description. Check the network, then try again."))
+            }
+        }
+    }
+
     private static let configureWebRTCAudioDefaults: Void = {
         // Voice chat: echo cancellation on, so Poki's own voice from the speaker doesn't interrupt it.
         let audio = RTCAudioSessionConfiguration.webRTC()
@@ -196,7 +207,13 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             peer.setLocalDescription(offer) { error in if let error { done.resume(throwing: error) } else { done.resume() } }
         }
-        let answer = try await exchange(offer.sdp)
+        let answer: String
+        do {
+            answer = try await exchange(offer.sdp)
+        } catch let error as URLError where error.code == .timedOut {
+            diagnostics?("signalling timed out before receiving SDP answer")
+            throw Failure.signallingTimeout
+        }
         // The largest event the data channel takes (64 KiB when the answer names none): a screenshot must fit.
         let size = answer.range(of: #"a=max-message-size:\d+"#, options: .regularExpression).map { answer[$0].dropFirst(19) } ?? "none named"
         await MainActor.run { AppLog.shared.add("voice", "data channel max-message-size: \(size)") }

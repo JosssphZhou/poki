@@ -17009,6 +17009,22 @@
         }
       }
     },
+    "Voice signalling timed out before the service returned a session description. Check the network, then try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音服务未及时返回连接应答。请检查网络后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "語音服務未及時回傳連線回應。請檢查網路後重試。"
+          }
+        }
+      }
+    },
     "The voice connection took too long. Check the network, then try again." : {
       "localizations" : {
         "zh-Hans" : {
