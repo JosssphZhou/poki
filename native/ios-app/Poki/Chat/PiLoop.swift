@@ -128,8 +128,60 @@ final class PiLoop {
             return sessionID
         case .custom:
             return URL(string: model.baseUrl)?.host?.lowercased() == "api.openai.com" ? sessionID : nil
-        case .anthropic, .deepseek, .gemini, .openrouter:
+        case .deepseek:
+            // DeepSeek caches matching prefixes automatically, without a session key.
+            // Its Chat Completions API does not document OpenAI's prompt_cache_key.
+            // https://api-docs.deepseek.com/guides/kv_cache/
             return nil
+        case .anthropic, .gemini, .openrouter:
+            return nil
+        }
+    }
+
+    /// Keep four to seven recent results intact and one older batch as brief action results.
+    /// Evict earlier call/result pairs together. Batches change only every four results, so
+    /// appending a result does not rewrite the preceding request on every step.
+    private nonisolated static func windowedToolResults(_ messages: [PiSwiftAI.Message]) -> [PiSwiftAI.Message] {
+        let results = messages.compactMap { message -> ToolResultMessage? in
+            if case .toolResult(let result) = message { return result }
+            return nil
+        }
+        let batchSize = 4
+        guard results.count >= batchSize * 2 else { return messages }
+        let fullStart = ((results.count - batchSize) / batchSize) * batchSize
+        let briefStart = max(0, fullStart - batchSize)
+        let evicted = Set(results.prefix(briefStart).map(\.toolCallId))
+        let abbreviated = Set(results[briefStart..<fullStart].map(\.toolCallId))
+        return messages.compactMap { message in
+            switch message {
+            case .assistant(var assistant):
+                let content = assistant.content.filter { block in
+                    if case .toolCall(let call) = block { return !evicted.contains(call.id) }
+                    return true
+                }
+                if content.count != assistant.content.count,
+                   !content.contains(where: { if case .toolCall = $0 { return true }; return false }) {
+                    return nil
+                }
+                assistant.content = content
+                return .assistant(assistant)
+            case .toolResult(var result):
+                if evicted.contains(result.toolCallId) { return nil }
+                if abbreviated.contains(result.toolCallId) {
+                    let text = result.content.compactMap { block -> String? in
+                        if case .text(let text) = block { return text.text }
+                        return nil
+                    }.joined(separator: "\n")
+                    let brief = text.count > 512
+                        ? String(text.prefix(384)) + "\n[Older tool output abbreviated]\n" + String(text.suffix(128))
+                        : text
+                    result.content = [.text(TextContent(text: brief))]
+                    result.details = nil
+                }
+                return .toolResult(result)
+            default:
+                return message
+            }
         }
     }
 
@@ -217,32 +269,7 @@ final class PiLoop {
                     guard case .toolResult(let result) = message else { return message }
                     return .toolResult(grants.validated(result, revision: revision))
                 }
-                let isPicture: (ContentBlock) -> Bool = { block in
-                    if case .image = block { return true }
-                    return false
-                }
-                var keptObservationPicture = false
-                var keptRetrievedPicture = false
-                for index in messages.indices.reversed() {
-                    guard case .toolResult(var result) = messages[index] else { continue }
-                    let keep: Bool
-                    switch result.toolName {
-                    case "look", "do":
-                        guard result.content.contains(where: isPicture) else { continue }
-                        keep = !keptObservationPicture
-                        keptObservationPicture = true
-                    case "get_screenshot":
-                        guard result.content.contains(where: isPicture) else { continue }
-                        keep = !keptObservationPicture && !keptRetrievedPicture
-                        keptRetrievedPicture = true
-                    default:
-                        continue
-                    }
-                    if !keep {
-                        result.content.removeAll(where: isPicture)
-                        messages[index] = .toolResult(result)
-                    }
-                }
+                messages = Self.windowedToolResults(messages)
                 if let index = messages.indices.first, case .system(var system) = messages[index],
                    case .text(let text) = system.content {
                     system.content = .text(Harness.historyInstructions(text, allowed: allowed))
