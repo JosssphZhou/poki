@@ -29,11 +29,14 @@ extension VoiceConnection {
 final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTCDataChannelDelegate, @unchecked Sendable {
     enum Failure: LocalizedError {
         case signallingTimeout
+        case microphoneUnavailable
 
         var errorDescription: String? {
             switch self {
             case .signallingTimeout:
                 AppLocalization.text(LocalizedStringResource("Voice signalling timed out before the service returned a session description. Check the network, then try again."))
+            case .microphoneUnavailable:
+                AppLocalization.text(LocalizedStringResource("Voice connected, but no microphone input is available. Check the microphone permission or reconnect your audio device, then try again."))
             }
         }
     }
@@ -222,6 +225,17 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         }
         try await VoiceConnectionWait().untilDataChannelOpens {
             (channel?.readyState ?? .closed, peer.connectionState, Self.describe(peer.iceConnectionState))
+        }
+        if microphone, let openingCapture {
+            switch await openingCapture.audio.waitForLiveInput() {
+            case .live, .skippedMuted, .skippedDisabled:
+                break
+            case .timedOut:
+                diagnostics?("microphone unavailable after opening input wait; \(Self.audioSession())")
+                throw Failure.microphoneUnavailable
+            case .stopped, .cancelled:
+                throw CancellationError()
+            }
         }
         lock.withLock { opened = true }
         if microphone { diagnoseCapture() }
