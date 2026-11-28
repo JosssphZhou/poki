@@ -212,11 +212,13 @@ final class HomeShortcutsTests: XCTestCase {
             HomeShortcutStore.shared.refresh(sessions: [], routines: [])
         }
 
-        func settle(until done: @escaping @MainActor () -> Bool) async {
+        func settle(_ phase: String, until done: @escaping @MainActor () -> Bool) async {
+            print("Home shortcut readiness start: \(phase); language=\(AppLocalization.language); keyWindow=\(window.isKeyWindow); hidden=\(window.isHidden); scene=\(scene.activationState.rawValue)")
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 MainActor.assumeIsolated { done() }
             }, object: nil)
             await fulfillment(of: [ready], timeout: 3)
+            print("Home shortcut readiness end: \(phase)")
         }
         func accessibilityElement(in root: NSObject, identifier: String) -> NSObject? {
             var pending = [root]
@@ -239,18 +241,20 @@ final class HomeShortcutsTests: XCTestCase {
         }
 
         AppLocalization.shared.preference = "en"
-        await settle {
+        await settle("English Slack") {
             accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")?.accessibilityLabel?.hasPrefix("Slack") == true
         }
         let slack = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio"))
+        print("Home shortcut English label: \(slack.accessibilityLabel ?? "nil"); store language=\(AppLocalization.language)")
         XCTAssertTrue(slack.accessibilityActivate())
         XCTAssertEqual(picked.last, "Slack Tell the team I’m late")
 
         AppLocalization.shared.preference = "zh-Hant"
-        await settle {
+        await settle("Traditional Chinese Messages") {
             accessibilityElement(in: window, identifier: "home.idea.com.apple.MobileSMS")?.accessibilityLabel?.hasPrefix("訊息") == true
         }
         let messages = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.apple.MobileSMS"))
+        print("Home shortcut Traditional Chinese label: \(messages.accessibilityLabel ?? "nil"); store language=\(AppLocalization.language)")
         XCTAssertTrue(messages.accessibilityActivate())
         XCTAssertTrue(picked.last?.hasPrefix("訊息 ") == true, "Expected Traditional Chinese app name in prompt, got \(picked.last ?? "nil")")
     }
