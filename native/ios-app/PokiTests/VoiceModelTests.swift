@@ -141,6 +141,7 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
     @MainActor var failNetworkPath = false
     var failSend = false
     var shouldSend: (([String: Any]) -> Bool)?
+    var acknowledgesImages = true
     @MainActor var openingCaptureRunning: Bool? = true
     @MainActor private(set) var transportOpened = false
     @MainActor private(set) var attachedOpeningCapture: OpeningVoiceCapture?
@@ -183,6 +184,11 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
         if failSend { return false }
         if let shouldSend, !shouldSend(event) { return false }
         sent.append(event)
+        if acknowledgesImages, let item = event["item"] as? [String: Any],
+           let parts = item["content"] as? [[String: Any]], parts.first?["type"] as? String == "input_image",
+           let id = item["id"] as? String {
+            Task { @MainActor in self.play(["type": "conversation.item.done", "item": ["id": id, "status": "completed"]]) }
+        }
         if let onSend {
             Task { @MainActor in onSend(event) }
         }
@@ -5243,6 +5249,42 @@ extension VoiceModelTests {
                   let part = (item["content"] as? [[String: Any]])?.first,
                   part["type"] as? String == "input_image" else { return nil }
             return (index: index, id: item["id"] as? String ?? "", url: part["image_url"] as? String ?? "")
+        }
+    }
+
+    func testRealtimeScreenshotReceiptWaitsForTheMatchingReceiverEvent() async throws {
+        for accepted in [false, true] {
+            var actions = 0
+            let h = Harness(phoneTool: { _, _ in
+                actions += 1
+                return ("app: Settings\ndid: tap 1 (sent)", false, Data("screen".utf8))
+            })
+            await h.talk()
+            h.link.acknowledgesImages = false
+            h.link.play(["type": "response.output_item.done", "item": [
+                "type": "function_call", "call_id": "tap", "name": "do", "arguments": #"{"actions":[{"tap":1}]}"#,
+            ]])
+            await h.time.settle()
+            let image = try XCTUnwrap(Self.sentInputImages(in: h.link.sent).first)
+            let eventID = try XCTUnwrap(h.link.sent[image.index]["event_id"] as? String)
+            func receipts() -> [String] {
+                h.link.sent.compactMap { event in
+                    guard let item = event["item"] as? [String: Any], item["call_id"] as? String == "tap" else { return nil }
+                    return item["output"] as? String
+                }
+            }
+            h.link.play(["type": "conversation.item.done", "item": ["id": "other", "status": "completed"]])
+            XCTAssertTrue(receipts().isEmpty, "The transport queued the image, but its receiver has not acknowledged it.")
+            let confirmation: [String: Any] = ["type": "conversation.item.done", "item": ["id": image.id, "status": "completed"]]
+            if !accepted {
+                h.link.play(["type": "error", "error": ["event_id": eventID, "message": "image rejected"]])
+            }
+            h.link.play(confirmation, confirmation)
+            XCTAssertEqual(receipts().count, 1)
+            let output = try XCTUnwrap(receipts().first)
+            XCTAssertTrue(output.contains(accepted ? "status=verified_completed" : "status=blocked evidence=none"), output)
+            XCTAssertEqual(actions, 1)
+            h.voice.stop()
         }
     }
 
