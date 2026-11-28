@@ -72,7 +72,14 @@ private final class HistoryQueryPermissionLease: @unchecked Sendable {
 /// down. Nothing leaves the phone.
 @MainActor
 final class HistoryCapture: ObservableObject {
-    static let shared = HistoryCapture()
+    static let shared: HistoryCapture = {
+        #if DEBUG
+        if SensesHomeUITestFixture.active {
+            return HistoryCapture(memoriesCleared: { _ in }, defaults: SensesHomeUITestFixture.defaults)
+        }
+        #endif
+        return HistoryCapture()
+    }()
 
     /// What the run is doing, or why the last one ended or did not start, as the settings page and
     /// the observing record say it. Includes the values written by earlier versions so their
@@ -309,11 +316,11 @@ final class HistoryCapture: ObservableObject {
     private let memoriesCleared: @MainActor (Bool) -> Void
 
     init(deletionStore: HistoryStore = .shared, suggestions: SensesSuggestions = .shared,
-         memoriesCleared: @escaping @MainActor (Bool) -> Void = { SensesMemories.shared.historyCleared(everything: $0) }) {
+         memoriesCleared: @escaping @MainActor (Bool) -> Void = { SensesMemories.shared.historyCleared(everything: $0) },
+         defaults: UserDefaults = .standard) {
         self.deletionStore = deletionStore
         self.suggestions = suggestions
         self.memoriesCleared = memoriesCleared
-        let defaults = UserDefaults.standard
         if defaults.object(forKey: Self.enabledKey) == nil,
            let legacyEnabled = defaults.object(forKey: "history.enabled") as? Bool {
             defaults.set(legacyEnabled, forKey: Self.enabledKey)

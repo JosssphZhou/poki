@@ -28,7 +28,16 @@ struct HistoryRecord: Identifiable, Hashable {
 /// The file is unreadable while the iPhone is locked (complete file protection) and is left out of
 /// iCloud and device backups. Nothing in it leaves the phone. Every call runs on one serial queue.
 final class HistoryStore: @unchecked Sendable {
-    static let shared = HistoryStore()
+    static let shared: HistoryStore = {
+        #if DEBUG
+        if SensesHomeUITestFixture.active {
+            let store = HistoryStore(folder: SensesHomeUITestFixture.folder)
+            store.add(at: Date(), app: "com.apple.mobilenotes", title: "Old", text: "Old evidence")
+            return store
+        }
+        #endif
+        return HistoryStore()
+    }()
 
     private let queue = DispatchQueue(label: "nz.zheha.poki.history-store", qos: .utility)
     private var db: OpaquePointer?

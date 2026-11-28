@@ -507,6 +507,7 @@ struct HomePage<Footer: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.coveredByDrawer) private var covered
+    @Environment(\.pokiDetailsOpen) private var settingsOpen
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -546,6 +547,9 @@ struct HomePage<Footer: View>: View {
         }
         // The owner's habits and the recent tape, on this iPhone (at most every half hour).
         .task { await SensesSuggestions.shared.refresh() }
+        .onChange(of: settingsOpen) { _, open in
+            if !open { Task { await SensesSuggestions.shared.refresh() } }
+        }
         .onChange(of: AppLocalization.language, initial: true) { _, _ in
             shortcutStore.refreshInBackground(sessions: sessionStore.sessions, routines: { RoutineStore.shared.routines })
         }

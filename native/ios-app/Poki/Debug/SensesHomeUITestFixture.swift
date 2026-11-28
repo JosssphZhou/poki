@@ -1,16 +1,22 @@
 #if DEBUG
 import SwiftUI
 
+/// Test-owned stores and a held model result; clearing uses the normal Settings flow.
 @MainActor
 enum SensesHomeUITestFixture {
-    static var active: Bool { ProcessInfo.processInfo.arguments.contains("-pokiUITestSensesHome") }
+    nonisolated static var active: Bool { ProcessInfo.processInfo.arguments.contains("-pokiUITestSensesHome") }
+    nonisolated static let folder = FileManager.default.temporaryDirectory.appendingPathComponent("senses-home-" + UUID().uuidString)
+    static let defaults: UserDefaults = {
+        let suite = "senses-home-" + UUID().uuidString
+        return UserDefaults(suiteName: suite)!
+    }()
     static var pending: CheckedContinuation<[HomeShortcut], Never>?
     static var requests = 0
     static func suggestions() -> SensesSuggestions {
         SensesSuggestions(enabled: { true }, produce: {
             requests += 1
             if requests == 1 { return await withCheckedContinuation { pending = $0 } }
-            // Keep the independent test Home deterministic without unrelated example pills.
+            // Only this fixture's preferences are changed, so example pills cannot hide the result.
             for existing in HomeShortcutStore.shared.shortcuts { HomeShortcutStore.shared.forget(existing) }
             return [pill("Fresh suggestion")]
         })
@@ -18,33 +24,20 @@ enum SensesHomeUITestFixture {
     static func pill(_ text: String) -> HomeShortcut {
         HomeShortcut(key: text, app: "com.apple.mobilenotes", appName: "Notes", text: text, prompt: text)
     }
+    static func lock() -> HistoryLock {
+        HistoryLock(boundary: .init(biometrics: { .init(ready: true, name: "Face ID", blockedOrDeniedOnHardware: false) },
+                                   passcodeSet: { true }, evaluate: { _, _ in true }, forgetPIN: {}, defaults: defaults))
+    }
 }
 
 struct SensesHomeUITestControls: View {
-    @State private var clearing = false
     @State private var released = false
     var body: some View {
-        HStack {
-            Button("Clear seeded history") {
-                HistoryStore.shared.add(at: Date(), app: "com.apple.mobilenotes", title: "Old", text: "Old evidence")
-                clearing = true
-            }.accessibilityIdentifier("fixture.history.clear")
-            Button(released ? "Old result released" : "Release old result") {
-                SensesHomeUITestFixture.pending?.resume(returning: [SensesHomeUITestFixture.pill("Old suggestion")])
-                SensesHomeUITestFixture.pending = nil
-                released = true
-            }.accessibilityIdentifier("fixture.history.release")
-        }
-        .font(.caption)
-        .sheet(isPresented: $clearing) {
-            Button("Clear and return Home") {
-                Task {
-                    await HistoryCapture.shared.clearEverything()
-                    clearing = false
-                    await SensesSuggestions.shared.refresh()
-                }
-            }.accessibilityIdentifier("fixture.history.confirm")
-        }
+        Button(released ? "Old result released" : "Release old result") {
+            SensesHomeUITestFixture.pending?.resume(returning: [SensesHomeUITestFixture.pill("Old suggestion")])
+            SensesHomeUITestFixture.pending = nil
+            released = true
+        }.accessibilityIdentifier("fixture.history.release").font(.caption)
     }
 }
 #endif

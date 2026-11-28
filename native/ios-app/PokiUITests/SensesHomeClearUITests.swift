@@ -8,12 +8,26 @@ final class SensesHomeClearUITests: XCTestCase {
         app.launch()
         let wifiOnly = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["仅限无线局域网"]
         if wifiOnly.waitForExistence(timeout: 3) { wifiOnly.tap() }
-        let clear = app.buttons["fixture.history.clear"]
-        XCTAssertTrue(clear.waitForExistence(timeout: 20))
+        app.buttons["chat.threads"].tap()
+        let details = app.buttons["threads.settings"]
+        XCTAssertTrue(details.waitForExistence(timeout: 20))
+        details.tap()
+        let history = app.buttons["security.screenHistory"]
+        if !history.isHittable { app.swipeUp() }
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        history.tap()
+        let clear = app.buttons["screenHistory.clear"]
+        for _ in 0..<8 where !clear.isHittable { app.swipeUp() }
+        XCTAssertTrue(clear.isEnabled)
         clear.tap()
-        let confirm = app.buttons["fixture.history.confirm"]
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        confirm.tap()
+        app.buttons["Everything"].tap()
+        // The fixture replaces authentication only; the real confirmation and deletion action run.
+        let cleared = app.staticTexts["Reads Kept"]
+        XCTAssertTrue(cleared.waitForExistence(timeout: 5))
+        XCTAssertFalse(clear.isEnabled, "The normal action must finish deleting the seeded history")
+        app.buttons["BackButton"].tap()
+        app.buttons["details.done"].tap()
+        app.buttons["threads.newChat"].tap()
         let matches = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Fresh suggestion"))
         XCTAssertTrue(matches.firstMatch.waitForExistence(timeout: 10))
         func visible() -> Bool {
