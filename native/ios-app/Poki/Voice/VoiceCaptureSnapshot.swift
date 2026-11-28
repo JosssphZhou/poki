@@ -7,6 +7,10 @@ struct VoiceCaptureSnapshot: Sendable {
     let capturedSeconds: Double?
     let sentPackets: UInt64?
 
+    var isUnavailable: Bool {
+        inputChannels == 0 || (capturedSeconds == 0 && sentPackets == 0)
+    }
+
     var summary: String {
         let captured = capturedSeconds.map { String($0) } ?? "unknown"
         let packets = sentPackets.map { String($0) } ?? "unknown"

@@ -242,6 +242,11 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
             case .stopped, .cancelled:
                 throw CancellationError()
             }
+        } else if microphone {
+            try await ensureNativeInput(peer)
+        }
+        if microphone, channel?.readyState != .open {
+            throw VoiceError.noPath(Self.describe(peer.iceConnectionState))
         }
         lock.withLock { opened = true }
         if microphone { diagnoseCapture() }
@@ -281,6 +286,31 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     @MainActor
     func diagnose(_ write: @escaping @MainActor (String) -> Void) {
         diagnostics = write
+    }
+
+    @MainActor private func ensureNativeInput(_ peer: RTCPeerConnection) async throws {
+        for check in 0..<3 {
+            if check > 0 { await captureClock.sleep(.seconds(3)) }
+            let snapshot = await captureSnapshot(peer)
+            try Task.checkCancellation()
+            guard self.peer === peer else { throw CancellationError() }
+            if peer.connectionState == .failed || channel?.readyState != .open {
+                throw VoiceError.noPath(Self.describe(peer.iceConnectionState))
+            }
+            diagnostics?("microphone input check \(check + 1): \(snapshot.summary)")
+            if !snapshot.isUnavailable { return }
+            if check == 1 {
+                diagnostics?("microphone input unavailable; reconfiguring audio session; \(Self.audioSession())")
+                do {
+                    try Self.activateAudioSession(configure: true)
+                    Self.deactivateAudioSession()
+                } catch {
+                    diagnostics?("microphone audio session recovery failed: \(error.localizedDescription)")
+                    throw Failure.microphoneUnavailable
+                }
+            }
+        }
+        throw Failure.microphoneUnavailable
     }
 
     /// A source with zero totalSamplesDuration has captured nothing, whatever the room sounds like.
