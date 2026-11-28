@@ -1072,7 +1072,8 @@ final class VoiceModel {
                 return nil
             }
             log.add("voice", "could not connect: \(error.localizedDescription)")
-            if startOpeningDictation() {
+            let inputUnavailable = error as? VoiceLink.Failure == .microphoneUnavailable
+            if !inputUnavailable, startOpeningDictation() {
                 // Return control to Shortcuts so the owner can run Poki Anytime again.
                 if !waitsForOpeningDictation { await openingDictation?.value }
                 return number
@@ -1086,7 +1087,7 @@ final class VoiceModel {
                 closeConnection("could not connect")
                 holdingMicrophone = false
             }
-            setLost(captureOpening ? Self.openingAudioUnsent : VoiceError.reason(for: error), session: number)
+            setLost(captureOpening && !inputUnavailable ? Self.openingAudioUnsent : VoiceError.reason(for: error), session: number)
             needsChatGPTSignIn = error as? CodexVoice.Failure == .signIn
             return number
         }

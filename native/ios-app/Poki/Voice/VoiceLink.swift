@@ -27,7 +27,7 @@ extension VoiceConnection {
 /// The microphone and speaker are WebRTC tracks. The `oai-events` data channel carries JSON events.
 /// The SDP exchange is supplied by the selected OpenAI endpoint or the Mac bridge.
 final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTCDataChannelDelegate, @unchecked Sendable {
-    enum Failure: LocalizedError {
+    enum Failure: LocalizedError, Equatable {
         case signallingTimeout
         case microphoneUnavailable
 
