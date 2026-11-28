@@ -217,8 +217,8 @@ final class HomeShortcutsTests: XCTestCase {
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 MainActor.assumeIsolated { done() }
             }, object: nil)
-            await fulfillment(of: [ready], timeout: 3)
-            print("Home shortcut readiness end: \(phase)")
+            let preparation = await XCTWaiter.fulfillment(of: [ready], timeout: 3)
+            print("Home shortcut readiness end: \(phase); result=\(preparation)")
         }
         func accessibilityElement(in root: NSObject, identifier: String) -> NSObject? {
             var pending = [root]
