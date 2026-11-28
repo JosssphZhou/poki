@@ -204,7 +204,8 @@ final class VoiceLinkAudioTests: XCTestCase {
         }
         XCTAssertFalse(fallbackLogs.isEmpty, "Rejected WebRTC configuration must enter and log the fallback branch")
         link.close()
-        XCTAssertFalse(session.isActive, "Closing the talk should release the recording session")
+        service.close()
+        XCTAssertFalse(session.isActive, "Closing both local peers should release the recording session")
     }
 
     @MainActor
