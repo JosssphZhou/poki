@@ -73,6 +73,8 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
 
     private let onEvent: @MainActor ([String: Any]) -> Void
     private let onClosed: @MainActor (String) -> Void
+    private let captureClock: VoiceClock
+    private let captureSnapshot: @MainActor (RTCPeerConnection) async -> VoiceCaptureSnapshot
     private var peer: RTCPeerConnection?
     private var channel: RTCDataChannel?
     @MainActor private var holdsAudioSession = false
@@ -87,9 +89,13 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     /// Until the connection is open, a failure is connect's to report (it may try again), not a loss.
     private var opened = false
 
-    init(onEvent: @escaping @MainActor ([String: Any]) -> Void, onClosed: @escaping @MainActor (String) -> Void) {
+    init(onEvent: @escaping @MainActor ([String: Any]) -> Void, onClosed: @escaping @MainActor (String) -> Void,
+         captureClock: VoiceClock = VoiceClock(),
+         captureSnapshot: @escaping @MainActor (RTCPeerConnection) async -> VoiceCaptureSnapshot = { await VoiceCaptureSnapshot.read(from: $0) }) {
         self.onEvent = onEvent
         self.onClosed = onClosed
+        self.captureClock = captureClock
+        self.captureSnapshot = captureSnapshot
     }
 
     @MainActor
@@ -280,23 +286,11 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     /// A source with zero totalSamplesDuration has captured nothing, whatever the room sounds like.
     @MainActor private func diagnoseCapture() {
         guard let write = diagnostics else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let peer = self?.peer else { return }
-            peer.statistics { report in
-                var parts: [String] = []
-                for stat in report.statistics.values where (stat.values["kind"] as? String) == "audio" {
-                    let value = { (key: String) in stat.values[key].map { "\($0)" } ?? "none" }
-                    switch stat.type {
-                    case "media-source":
-                        parts.append("captured \(value("totalSamplesDuration")) s, level \(value("audioLevel"))")
-                    case "outbound-rtp":
-                        parts.append("sent \(value("bytesSent")) bytes in \(value("packetsSent")) packets")
-                    default: break
-                    }
-                }
-                let line = "microphone after 3 s: " + (parts.isEmpty ? "no audio stats" : parts.joined(separator: "; "))
-                Task { @MainActor in write(line) }
-            }
+        Task { @MainActor [weak self, captureClock] in
+            await captureClock.sleep(.seconds(3))
+            guard let self, let peer = self.peer else { return }
+            let snapshot = await self.captureSnapshot(peer)
+            write("microphone after 3 s: \(snapshot.summary)")
         }
     }
 
