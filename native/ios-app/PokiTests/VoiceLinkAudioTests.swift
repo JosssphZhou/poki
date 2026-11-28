@@ -6,6 +6,35 @@ import XCTest
 
 final class VoiceLinkAudioTests: XCTestCase {
     @MainActor
+    func testNativeMicrophoneWithNoInputReportsMicrophoneUnavailable() async throws {
+        let service = LocalVoiceService()
+        let link = VoiceLink(
+            onEvent: { _ in }, onClosed: { _ in },
+            captureClock: VoiceClock(sleep: { _ in }),
+            captureSnapshot: { _ in
+                VoiceCaptureSnapshot(inputChannels: 0, capturedSeconds: 0, sentPackets: 0)
+            }
+        )
+        link.diagnose { _ in }
+        defer {
+            link.close()
+            service.close()
+        }
+        var failure: Error?
+        do {
+            try await link.connectLive(microphone: true, direct: false) { offer in
+                try await service.answer(offer)
+            }
+        } catch {
+            failure = error
+        }
+        XCTAssertEqual(
+            failure.map { VoiceError.reason(for: $0) },
+            "Voice connected, but no microphone input is available. Check the microphone permission or reconnect your audio device, then try again."
+        )
+    }
+
+    @MainActor
     func testVoiceRecoversWhenReopeningTheMicrophoneRestoresInput() async throws {
         let service = LocalVoiceService()
         let input = ReopenedMicrophoneInput()
