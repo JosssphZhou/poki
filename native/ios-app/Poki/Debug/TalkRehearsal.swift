@@ -61,11 +61,6 @@ final class TalkRehearsal: VoiceConnection, @unchecked Sendable {
     @MainActor private(set) static var notesState = NotesDraftState()
     @MainActor private(set) static var partialPrepState = PartialPrepState()
 
-    @MainActor
-    static func resetPartialPrepState() {
-        partialPrepState = PartialPrepState()
-    }
-
     /// The stand-in for the key exchange, which a rehearsal skips. `do` is on the phone's list, so the
     /// step goes to `step()` below instead of a voice bridge.
     static var token: VoiceBridge.Token {

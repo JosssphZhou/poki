@@ -933,7 +933,6 @@ final class VoiceUtteranceGoalTests: XCTestCase {
     func testSimulatorPartialPrepRehearsalOpensChatAppWithoutSendingOrAcceptingSpokenApproval() async throws {
         UserDefaults.standard.set("partial-prep", forKey: "pokiTalkRehearsal")
         defer { UserDefaults.standard.removeObject(forKey: "pokiTalkRehearsal") }
-        TalkRehearsal.resetPartialPrepState()
 
         let voice = VoiceModel(
             clearTap: { _, _, _ in .clear },
