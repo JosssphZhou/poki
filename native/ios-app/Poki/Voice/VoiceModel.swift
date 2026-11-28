@@ -1019,7 +1019,7 @@ final class VoiceModel {
             do {
                 let first = openingLink ?? makeLink(attempt: 1, direct: false)
                 try await connect(first, token, direct: false)
-            } catch VoiceError.noPath {
+            } catch VoiceError.noPath, VoiceError.dataChannelTimeout {
                 // No path opened: once more, off VPN interfaces (Poki's loopback, a proxy
                 // app) and with a fresh key, before telling the owner.
                 guard number == session else { return nil }
