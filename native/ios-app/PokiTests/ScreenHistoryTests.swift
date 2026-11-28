@@ -661,13 +661,12 @@ final class ScreenHistoryTests: XCTestCase {
         }
         let core = PokiCore(config: CoreConfig(screenHistory: source), host: AppCoreHost())
         let query = Task {
-            await delayedRead.queryStarted()
-            return await core.callTool("screen_history", arguments: #"{"period":"last_hour"}"#)
+            let answer = await core.callTool("screen_history", arguments: #"{"period":"last_hour"}"#)
+            await delayedRead.queryFinished()
+            return answer
         }
 
         guard let snapshot = await delayedRead.waitForSnapshot() else {
-            await delayedRead.release()
-            query.cancel()
             let answer = await query.value
             XCTFail("The production read did not reach the latch: \(answer.text)")
             return
@@ -717,36 +716,32 @@ private final class HistoryFixtureCounter: @unchecked Sendable {
 }
 
 /// Holds an actual read at a deterministic boundary, without touching its authorization.
-/// A bounded wait reports an early refusal as a failure rather than hanging the entire suite.
+/// A query that ends before reaching the read reports its real refusal to the waiting test.
 private actor SuspendedScreenHistoryRead {
-    private var started = false
-    private var startWaiter: CheckedContinuation<Void, Never>?
+    private var finished = false
+    private var snapshotWaiter: CheckedContinuation<[ScreenHistoryEntry]?, Never>?
     private var snapshot: [ScreenHistoryEntry]?
     private var pending: CheckedContinuation<[ScreenHistoryEntry], Never>?
     private var released = false
 
-    func queryStarted() {
-        started = true
-        startWaiter?.resume()
-        startWaiter = nil
+    func queryFinished() {
+        finished = true
+        snapshotWaiter?.resume(returning: nil)
+        snapshotWaiter = nil
     }
 
     func hold(_ entries: [ScreenHistoryEntry]) async -> [ScreenHistoryEntry] {
         snapshot = entries
+        snapshotWaiter?.resume(returning: entries)
+        snapshotWaiter = nil
         if released { return entries }
         return await withCheckedContinuation { pending = $0 }
     }
 
     func waitForSnapshot() async -> [ScreenHistoryEntry]? {
-        // A busy main actor must not consume the read's budget before the query task starts.
-        if !started {
-            await withCheckedContinuation { startWaiter = $0 }
-        }
-        for _ in 0..<250 {
-            if let snapshot { return snapshot }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        return snapshot
+        if let snapshot { return snapshot }
+        if finished { return nil }
+        return await withCheckedContinuation { snapshotWaiter = $0 }
     }
 
     func release() {
