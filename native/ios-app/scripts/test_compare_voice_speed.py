@@ -267,6 +267,29 @@ class VoiceSpeedCompareTests(unittest.TestCase):
                         self.assertEqual(summary["overall_verdict"], "speedup")
                         self.assertIn("**SPEEDUP**", proc.stdout)
 
+    def test_annotated_export_preserves_regressed_success_rate_via_cli(self):
+        failed = {"status": "failed", "target_confirmed": False, "target_confirmed_ms": None}
+        records = make_paired_rounds(
+            [failed] * 2 + [{"target_confirmed_ms": 1200}] * 6,
+            [{"target_confirmed_ms": 800}] * 2 + [failed] * 3 + [{"target_confirmed_ms": 800}] * 3,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            original = Path(tmp) / "original.jsonl"
+            annotated = Path(tmp) / "annotated.jsonl"
+            original.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+            annotated.write_text("".join(
+                json.dumps(dict(row, notes="reviewed", build_label="review copy")) + "\n"
+                for row in records[:2]
+            ), encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "report", "--exit-on-not-faster",
+                 "--input", str(original), "--input", str(annotated)],
+                text=True, capture_output=True, timeout=15,
+            )
+        self.assertEqual(proc.returncode, 1, proc.stderr or proc.stdout)
+        self.assertIn("**NOT FASTER (regressed)**", proc.stdout)
+        self.assertIn("| 75.0% (6/8) | 62.5% (5/8) |", proc.stdout)
+
     def test_speedup_verdict_gates_confirmation_variation_tail_and_safety_counters(self):
         good_records = make_paired_rounds(
             [{"target_confirmed_ms": 1200 + i * 5} for i in range(5)],
