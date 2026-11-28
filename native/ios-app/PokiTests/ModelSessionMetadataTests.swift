@@ -179,8 +179,11 @@ final class ModelSessionMetadataTests: XCTestCase {
                               reasoning: false, input: [.text],
                               cost: ModelCost(input: 0, output: 0, cacheRead: 0, cacheWrite: 0),
                               contextWindow: 1_000, maxTokens: 100)
+            async let catalog = ModelCatalog.fetchCustom(address: "http://127.0.0.1:\(server.port)/v1", key: nil)
             let title = await SessionNamer.name(for: "Plan a Sydney trip", provider: .custom,
                                                model: model, sessionID: chatID)
+            let models = try await catalog
+            XCTAssertEqual(models, ["fake-model"])
             XCTAssertEqual(title, "Test conversation", "Responses protocol: \(responses)")
             XCTAssertEqual(server.requestHeaders.first?["x-opencode-session"], chatID)
             XCTAssertEqual(server.requestHeaders.count, 1)
