@@ -204,7 +204,7 @@ final class HomeShortcutsTests: XCTestCase {
         window.rootViewController = UIHostingController(
             rootView: HomePage(home: true, pick: { picked.append($0) }) { EmptyView() }
                 .environment(\.accessibilityEnabled, true)
-                .environment(\.accessibilityVoiceOverEnabled, true)
+                .environment(\.dynamicTypeSize, .accessibility1)
         )
         window.makeKeyAndVisible()
         defer {
