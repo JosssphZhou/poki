@@ -1,4 +1,5 @@
 import Foundation
+import PiSwiftAgent
 import PiSwiftAI
 import PokiCore
 import XCTest
@@ -11,11 +12,7 @@ final class PiLoopContextTests: XCTestCase {
         let server = try FakeCompletions(replies: (1...steps).map {
             FakeCompletions.tool("look", ["step": $0])
         } + [FakeCompletions.text("Finished all pages.")])
-        let model = Model(id: "context-fixture", name: "Context fixture", api: .openAICompletions,
-                          provider: "poki-custom", baseUrl: "http://127.0.0.1:\(server.port)/v1",
-                          reasoning: false, input: [.text, .image],
-                          cost: ModelCost(input: 0, output: 0, cacheRead: 0, cacheWrite: 0),
-                          contextWindow: 200_000, maxTokens: 100)
+        let model = fixtureModel(on: server)
         let tool = ToolSpec(name: "look", description: "Read a page.", schema: [
             "type": "object", "properties": ["step": ["type": "integer"]], "required": ["step"],
         ])
@@ -64,6 +61,89 @@ final class PiLoopContextTests: XCTestCase {
         }
         XCTAssertEqual(rawResults.count, 128, "Request compaction must not erase the session transcript")
         XCTAssertTrue(rawResults.first!.content.contains { if case .text(let text) = $0 { return text.text == output(1) }; return false })
+    }
+
+    func testCarriedHistoryIsRevokedBeforeOldOutputReachesTheModel() async throws {
+        let server = try FakeCompletions(replies: [FakeCompletions.text("Continued safely.")])
+        let model = fixtureModel(on: server)
+        let canary = "SYNTHETIC_PRIVATE_HISTORY_CANARY"
+        let picture = Data("private-history-picture".utf8).base64EncodedString()
+        let carried: [AgentMessage] = (0..<8).flatMap { step -> [AgentMessage] in
+            let name = step == 1 ? "screen_history" : "look"
+            let id = "carried-\(step)"
+            let call = PiSwiftAI.ToolCall(id: id, name: name, arguments: [:])
+            let assistant = AssistantMessage(content: [.toolCall(call)], api: model.api,
+                                             provider: model.provider, model: model.id,
+                                             usage: Usage(input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0),
+                                             stopReason: .toolUse)
+            let image = step == 1 ? picture : Data("public-picture-\(step)".utf8).base64EncodedString()
+            let result = ToolResultMessage(toolCallId: id, toolName: name,
+                content: [.text(TextContent(text: step == 1 ? canary : "Public page \(step)")),
+                          .image(ImageContent(data: image, mimeType: "image/jpeg"))],
+                details: step == 1 ? AnyCodable(["private": canary]) : nil, isError: false)
+            return [.assistant(assistant), .toolResult(result)]
+        }
+        let loop = PiLoop(provider: .custom, model: model, tools: [], carrying: carried) { _ in
+            XCTFail("The model should only finish this carried conversation")
+            return PokiCore.ToolAnswer(text: "Unexpected tool", jpeg: nil, isError: true)
+        }
+
+        let outcome = await loop.run("Continue the task.", instructions: "Answer briefly.", maxTurns: 2) { _ in }
+
+        XCTAssertEqual(outcome, .done)
+        XCTAssertEqual(server.requests.count, 1)
+        let request = try XCTUnwrap(server.requests.first)
+        let messages = try XCTUnwrap(request["messages"] as? [[String: Any]])
+        let revoked = try XCTUnwrap(messages.first { $0["tool_call_id"] as? String == "carried-1" })
+        XCTAssertEqual(revoked["content"] as? String, PokiCore.screenHistoryRevokedMessage)
+        let payload = String(decoding: try canonical(request), as: UTF8.self)
+        XCTAssertFalse(payload.contains(canary))
+        XCTAssertFalse(payload.contains(picture))
+    }
+
+    func testDeepSeekRequestsUseAutomaticPrefixCachingWithoutUnknownCacheFields() async throws {
+        let account = "model-key.deepseek"
+        let priorKey = try Keychain.read(account)
+        defer {
+            if let priorKey { try? Keychain.write(priorKey, account: account) }
+            else { Keychain.delete(account) }
+        }
+        try Keychain.write(Data("synthetic-deepseek-key".utf8), account: account)
+        let server = try FakeCompletions(replies: [FakeCompletions.text("First."), FakeCompletions.text("Second.")],
+            rejectRequest: { headers, json in
+                if json["prompt_cache_key"] != nil || json["prompt_cache_retention"] != nil
+                    || headers["session_id"] != nil || headers["x-session-id"] != nil {
+                    return ("400 Bad Request", #"{"error":{"message":"Unknown cache field"}}"#)
+                }
+                return nil
+            })
+        let model = fixtureModel(on: server, provider: "deepseek")
+        let loop = PiLoop(provider: .deepseek, model: model, tools: [], sessionId: "deepseek-session") { _ in
+            PokiCore.ToolAnswer(text: "Unexpected tool", jpeg: nil, isError: true)
+        }
+
+        let first = await loop.run("First question.", instructions: "Answer briefly.", maxTurns: 2) { _ in }
+        let second = await loop.run("Second question.", instructions: "Answer briefly.", maxTurns: 2) { _ in }
+
+        XCTAssertEqual(first, .done)
+        XCTAssertEqual(second, .done)
+        XCTAssertEqual(server.requests.count, 2)
+        // DeepSeek documents automatic prefix matching, not OpenAI's prompt_cache_key.
+        XCTAssertNil(PiLoop.sessionCacheKey(for: .deepseek, model: model, sessionID: "deepseek-session"))
+        for request in server.requests {
+            XCTAssertNil(request["prompt_cache_key"])
+            XCTAssertNil(request["prompt_cache_retention"])
+        }
+        let requests = try server.requests.map { try XCTUnwrap($0["messages"] as? [[String: Any]]) }
+        XCTAssertEqual(try canonical(Array(requests[1].prefix(requests[0].count))), try canonical(requests[0]))
+    }
+
+    private func fixtureModel(on server: FakeCompletions, provider: String = "poki-custom") -> Model {
+        Model(id: "context-fixture", name: "Context fixture", api: .openAICompletions,
+              provider: provider, baseUrl: "http://127.0.0.1:\(server.port)/v1",
+              reasoning: false, input: [.text, .image],
+              cost: ModelCost(input: 0, output: 0, cacheRead: 0, cacheWrite: 0),
+              contextWindow: 200_000, maxTokens: 100)
     }
 
     private func canonical(_ object: Any) throws -> Data {
