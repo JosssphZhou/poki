@@ -655,14 +655,25 @@ final class ScreenHistoryTests: XCTestCase {
         // constant accessRevision closure would now fail the off/on, clear and relock tests.
         var source = HistoryStore.agentSource
         let read = source.entries
+        let started = ProcessInfo.processInfo.systemUptime
+        let scenario = String(describing: change)
+        print("[DEBUG-history-query-fixture] \(scenario) ready: revision=\(HistoryCapture.accessRevision), allowed=\(HistoryCapture.agentQueryAllowed), unlocked=\(lock.unlocked), running=\(capture.isRunning)")
         source.entries = { start, end in
+            print("[DEBUG-history-query-fixture] \(scenario) entries begin: elapsed=\(ProcessInfo.processInfo.systemUptime - started)")
             let actual = await read(start, end)
+            print("[DEBUG-history-query-fixture] \(scenario) entries loaded: elapsed=\(ProcessInfo.processInfo.systemUptime - started), records=\(actual.count)")
             return await delayedRead.hold(actual)
         }
         let core = PokiCore(config: CoreConfig(screenHistory: source), host: AppCoreHost())
-        let query = Task { await core.callTool("screen_history", arguments: #"{"period":"last_hour"}"#) }
+        let query = Task {
+            print("[DEBUG-history-query-fixture] \(scenario) query begin: elapsed=\(ProcessInfo.processInfo.systemUptime - started)")
+            let answer = await core.callTool("screen_history", arguments: #"{"period":"last_hour"}"#)
+            print("[DEBUG-history-query-fixture] \(scenario) query ended: elapsed=\(ProcessInfo.processInfo.systemUptime - started), cancelled=\(Task.isCancelled), error=\(answer.isError)")
+            return answer
+        }
 
         guard let snapshot = await delayedRead.waitForSnapshot() else {
+            print("[DEBUG-history-query-fixture] \(scenario) snapshot wait ended before test cancellation: elapsed=\(ProcessInfo.processInfo.systemUptime - started), revision=\(HistoryCapture.accessRevision), allowed=\(HistoryCapture.agentQueryAllowed), unlocked=\(lock.unlocked), running=\(capture.isRunning)")
             await delayedRead.release()
             query.cancel()
             let answer = await query.value
