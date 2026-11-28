@@ -52,9 +52,11 @@ final class PiLoopContextTests: XCTestCase {
             XCTAssertTrue(messages.last!.contains { $0["content"] as? String == output(step) }, "Keep recent output \(step) intact")
             XCTAssertTrue(finalBody.contains(picture(step)), "Keep recent screenshot \(step) intact")
         }
-        // No batch boundary falls between the fifth and sixth completed calls.
-        XCTAssertEqual(try canonical(Array(messages[6].prefix(messages[5].count))), try canonical(messages[5]),
-                       "An appended observation must not rewrite the preceding request prefix")
+        // Check unchanged prefixes both before compaction and after older batches are abbreviated.
+        for step in [5, 13, 125] {
+            XCTAssertEqual(try canonical(Array(messages[step + 1].prefix(messages[step].count))), try canonical(messages[step]),
+                           "An appended observation must not rewrite the preceding request prefix at step \(step)")
+        }
         let rawResults = loop.messages.compactMap { message -> ToolResultMessage? in
             if case .toolResult(let result) = message { return result }
             return nil
