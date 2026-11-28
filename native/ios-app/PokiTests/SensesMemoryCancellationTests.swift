@@ -4,6 +4,35 @@ import PokiCore
 
 @MainActor
 final class SensesMemoryCancellationTests: XCTestCase {
+    func testFreshLearningFiltersOldAndNewSummariesByClearCutoff() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("memories.json")
+        let base = Date()
+        let old = (0..<4).map { (start: base.addingTimeInterval(Double(-3600 - $0)).timeIntervalSince1970,
+                                 note: BacktapeNote(title: "Old tomatoes", body: "OLD_TOMATO_SUMMARY")) }
+        let fresh = (0..<4).map { (start: base.addingTimeInterval(Double(10 + $0)).timeIntervalSince1970,
+                                   note: BacktapeNote(title: "Fresh roses", body: "NEW_ROSE_SUMMARY")) }
+        let allSummaries = old + fresh
+        var requestedStart: Date?
+        var input = ""
+        let memories = SensesMemories(file: file, learning: { true }, readTopics: { from, to in
+            requestedStart = from
+            return allSummaries.filter { $0.start >= from.timeIntervalSince1970 && $0.start <= to.timeIntervalSince1970 }
+        }, ask: { prompt, _ in
+            input = prompt
+            return prompt.contains("OLD_TOMATO_SUMMARY") ? "You grow tomatoes | Old evidence leaked" : "You grow roses | Fresh rose notes"
+        })
+        let beforeClear = Date()
+        memories.historyCleared(everything: true)
+        await memories.learnTopics(now: base.addingTimeInterval(20))
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(requestedStart), beforeClear)
+        XCTAssertTrue(input.contains("NEW_ROSE_SUMMARY"))
+        XCTAssertFalse(input.contains("OLD_TOMATO_SUMMARY"))
+        let reopened = SensesMemories(file: file, learning: { true })
+        XCTAssertEqual(reopened.topics.map(\.text), ["You grow roses"])
+    }
+
     func testClearDuringHabitReadInvalidatesWholeRefreshAndAllowsFreshLearning() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
