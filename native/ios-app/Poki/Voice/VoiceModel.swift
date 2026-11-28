@@ -1941,6 +1941,7 @@ final class VoiceModel {
 
     private var answerDue: Bool {
         awaitingAnswer || liveAwaitingPlayback || !liveResultReceipts.isEmpty || !observationRetries.isEmpty
+            || !pendingObservationEvents.isEmpty
             || activeResponse != nil || wantsResponse || pendingRealtimeTurns > 0
             || phase == .hearing || phase == .speaking || calls.contains { $0.state == .running } || codexWorkPending
     }
@@ -1950,7 +1951,7 @@ final class VoiceModel {
     /// An unconfirmed `handoff_request` must not suppress server stall detection before `turnStarted`.
     private var waitingOnServer: Bool {
         !ready || (awaitingAnswer || liveAwaitingPlayback || !liveResultReceipts.isEmpty || activeResponse != nil || wantsResponse
-            || pendingRealtimeTurns > 0 || phase == .hearing || phase == .speaking)
+            || !pendingObservationEvents.isEmpty || pendingRealtimeTurns > 0 || phase == .hearing || phase == .speaking)
             && !calls.contains { $0.state == .running } && !codexBusy
     }
 
@@ -2876,12 +2877,16 @@ final class VoiceModel {
                   committedRealtimeItems.insert(item).inserted else { return }
             pendingRealtimeTurns += 1
             flush()
-        case "conversation.item.created":
-            if let itemID = (event["item"] as? [String: Any])?["id"] as? String {
-                pendingObservationEvents = pendingObservationEvents.filter { $0.value.itemID != itemID }
+        case "conversation.item.created", "conversation.item.added", "conversation.item.done":
+            guard let item = event["item"] as? [String: Any] else { return }
+            if type == "conversation.item.added", item["role"] as? String == "user" { recordHeard(at: time.moment()) }
+            guard let id = item["id"] as? String else { return }
+            let status = item["status"] as? String
+            if status == "completed" || (status == nil && type != "conversation.item.added") {
+                resolveObservation(eventID: "add-\(id)", rejection: nil, on: link)
+            } else if status == "incomplete" {
+                resolveObservation(eventID: "add-\(id)", rejection: "incomplete image item", on: link)
             }
-        case "conversation.item.added":
-            if (event["item"] as? [String: Any])?["role"] as? String == "user" { recordHeard(at: time.moment()) }
         case "conversation.item.input_audio_transcription.delta":
             if appAudio == nil, realtimeTurnDisposition == .normal, let delta = event["delta"] as? String, !delta.isEmpty,
                VoiceBehaviorClassifier.source(from: event, transcript: delta).isInstructional {
@@ -3031,21 +3036,8 @@ final class VoiceModel {
                 endIfDone()
                 return
             }
-            if let about, let pendingObs = pendingObservationEvents.removeValue(forKey: about) {
-                if screenItem == pendingObs.itemID { screenItem = nil }
-                if let index = calls.firstIndex(where: { $0.id == pendingObs.callID }) {
-                    calls[index].observationDelivery = .failed(reason: message, retryable: false)
-                    calls[index].pendingEvidenceID = nil
-                    let blocked = VoiceStepResult.make(
-                        goalID: calls[index].receiptGoalID,
-                        status: .blocked,
-                        message: "Screenshot was rejected by the server: \(message)",
-                        evidenceID: nil
-                    )
-                    calls[index].result = blocked
-                    logObservationCorrelation(calls[index], note: "obs_server_error")
-                    _ = link.send(note("Screenshot item for \(calls[index].name) (\(calls[index].id)) was rejected by the server (\(message)). Do not announce completion.\n\(blocked.wireFooter)"))
-                }
+            if let about, pendingObservationEvents[about] != nil {
+                resolveObservation(eventID: about, rejection: message, on: link)
                 endIfDone()
                 return
             }
@@ -4150,7 +4142,9 @@ final class VoiceModel {
                 calls[index].observationRetryCount = 0
                 calls[index].observationDelivery = .pending
             }
+            if pendingObservationEvents.values.contains(where: { $0.callID == call.id }) { return }
             let imageSent = calls[index].observationDelivery == .delivered || show(imageURL, for: index, on: link)
+            if imageSent, calls[index].observationDelivery == .pending { return }
             calls[index].result = Self.classifyStepResult(
                 call: calls[index], state: call.state, rawToolOutput: call.output,
                 waitingForOwner: call.result?.status == .needsOwnerInput,
@@ -4244,7 +4238,6 @@ final class VoiceModel {
             logObservationCorrelation(calls[index], note: "obs_superseded")
             return true
         }
-        let oldItem = screenItem
         let id = "screen-\(UUID().uuidString.prefix(8).lowercased())"
         let eventID = "add-\(id)"
         let item: [String: Any] = ["id": id, "type": "message", "role": "user", "content": [["type": "input_image", "image_url": image]]]
@@ -4252,16 +4245,36 @@ final class VoiceModel {
             log.add("voice", "screenshot not sent (\(image.count) characters)")
             return false
         }
-        if let old = oldItem {
-            _ = link.send(["type": "conversation.item.delete", "item_id": old, "event_id": "delete-\(old)"])
-        }
-        screenItem = id
-        if pendingObservationEvents.count > 32 { pendingObservationEvents.removeAll() }
         pendingObservationEvents[eventID] = (callID: call.id, itemID: id)
         latestShownObservation = (sequence: call.sequence, generation: call.deviceGeneration, sourceAt: call.evidenceSourceAt)
-        calls[index].observationDelivery = .delivered
+        calls[index].observationDelivery = .pending
         logObservationCorrelation(calls[index], note: "obs_sent")
         return true
+    }
+
+    private func resolveObservation(eventID: String, rejection: String?, on link: VoiceConnection) {
+        guard let pending = pendingObservationEvents.removeValue(forKey: eventID),
+              let index = calls.firstIndex(where: { $0.id == pending.callID }) else { return }
+        if let rejection {
+            let message = "Screenshot was rejected by the server: \(rejection)"
+            calls[index].observationDelivery = .failed(reason: rejection, retryable: false)
+            calls[index].pendingEvidenceID = nil
+            calls[index].screenDataURL = nil
+            calls[index].output += "\n\(message). Do not announce completion."
+            calls[index].result = VoiceStepResult.make(goalID: calls[index].receiptGoalID, status: .blocked,
+                                                       message: message, evidenceID: nil)
+            logObservationCorrelation(calls[index], note: "obs_server_error")
+        } else if isSupersededByNewerObservation(calls[index]) {
+            _ = link.send(["type": "conversation.item.delete", "item_id": pending.itemID, "event_id": "delete-\(pending.itemID)"])
+        } else {
+            if let old = screenItem {
+                _ = link.send(["type": "conversation.item.delete", "item_id": old, "event_id": "delete-\(old)"])
+            }
+            screenItem = pending.itemID
+            calls[index].observationDelivery = .delivered
+            logObservationCorrelation(calls[index], note: "obs_confirmed")
+        }
+        deliver(index)
     }
 
     private func scheduleObservationRetry(for callID: String, session number: Int) {
