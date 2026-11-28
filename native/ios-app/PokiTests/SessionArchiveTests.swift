@@ -269,6 +269,7 @@ final class SessionArchiveTests: XCTestCase {
         let store = launch()
         XCTAssertEqual(store.listed.count, SessionStore.limit)
         XCTAssertNil(store.session("listed-0"), "the oldest listed conversation is the one over the limit")
+        store.flush()
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("listed-0.json").path))
         XCTAssertEqual(Set(store.archivedSessions.map(\.id)), Set(archived.map(\.id)), "no archived conversation is taken")
         let relaunched = launch()
