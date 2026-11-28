@@ -390,6 +390,21 @@ private actor VoiceRunnerTransport: HTTPTransport {
 
 @MainActor
 final class VoiceModelTests: XCTestCase {
+    func testUnavailableMicrophoneEndsOpeningCaptureWithItsOwnError() async {
+        for captureOpening in [false, true] {
+            let audio = OpeningAudioProbe()
+            let h = Harness(connectionFailure: { _ in VoiceLink.Failure.microphoneUnavailable }, openingAudio: audio)
+            await h.voice.start(captureOpening: captureOpening)
+            XCTAssertEqual(h.voice.phase, .lost(
+                "Voice connected, but no microphone input is available. Check the microphone permission or reconnect your audio device, then try again."
+            ))
+            XCTAssertFalse(h.voice.isOn, "Unavailable microphone input must end recording")
+            XCTAssertFalse(h.voice.waitsForOpeningDictation, "Unavailable input cannot be recovered through on-device dictation")
+            XCTAssertTrue(h.link.closed)
+            h.voice.stop()
+        }
+    }
+
     func testDataChannelTimeoutRetriesOnceAndReportsItsStageOnFinalFailure() async {
         for failDirect in [false, true] {
             var routes: [Bool] = []
