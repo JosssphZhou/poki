@@ -1084,7 +1084,7 @@ final class VoiceModel {
             if subscription {
                 endSession()
             } else {
-                closeConnection("could not connect")
+                endVoiceConnection()
                 holdingMicrophone = false
             }
             setLost(captureOpening && !inputUnavailable ? Self.openingAudioUnsent : VoiceError.reason(for: error), session: number)

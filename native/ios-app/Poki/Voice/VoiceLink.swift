@@ -95,6 +95,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     private var closing = false
     /// Until the connection is open, a failure is connect's to report (it may try again), not a loss.
     private var opened = false
+    private var pendingEvents: [[String: Any]] = []
 
     init(onEvent: @escaping @MainActor ([String: Any]) -> Void, onClosed: @escaping @MainActor (String) -> Void,
          captureClock: VoiceClock = VoiceClock(),
@@ -257,7 +258,16 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         if microphone, channel?.readyState != .open {
             throw VoiceError.noPath(Self.describe(peer.iceConnectionState))
         }
-        lock.withLock { opened = true }
+        let pending = lock.withLock {
+            opened = true
+            let pending = pendingEvents
+            pendingEvents.removeAll()
+            return pending
+        }
+        for event in pending {
+            guard self.peer === peer else { throw CancellationError() }
+            onEvent(event)
+        }
         if let nativeInput {
             watchNativeInput(peer, since: nativeInput)
         } else if microphone {
@@ -389,7 +399,10 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     func close() {
         captureWatch?.cancel()
         captureWatch = nil
-        lock.withLock { closing = true }
+        lock.withLock {
+            closing = true
+            pendingEvents.removeAll()
+        }
         channel?.close()
         peer?.close()
         channel = nil
@@ -422,6 +435,15 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
 
     func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
         guard let event = try? JSONSerialization.jsonObject(with: buffer.data) as? [String: Any] else { return }
+        let deliver = lock.withLock {
+            guard !closing else { return false }
+            guard opened else {
+                pendingEvents.append(event)
+                return false
+            }
+            return true
+        }
+        guard deliver else { return }
         let onEvent = onEvent
         Task { @MainActor in onEvent(event) }
     }
