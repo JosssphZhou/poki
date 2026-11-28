@@ -6,6 +6,60 @@ import XCTest
 
 final class VoiceLinkAudioTests: XCTestCase {
     @MainActor
+    func testListeningVoiceReportsMicrophoneUnavailableWhenInputStops() async throws {
+        URLProtocol.registerClass(LocalVoiceBridge.self)
+        defer { URLProtocol.unregisterClass(LocalVoiceBridge.self) }
+        for losesChannels in [true, false] {
+            let storage = try IsolatedTestStorage(prefix: "voice-input-loss")
+            VoiceDirect.setEnabled(false, in: storage.storage)
+            let service = LocalVoiceService()
+            LocalVoiceBridge.answer = { try await service.answer($0) }
+            let time = FakeTime()
+            var inputFailed = false
+            let ready = expectation(description: "voice session became ready")
+            let voice = VoiceModel(
+                clearTap: { _, _, _ in .clear },
+                phoneTool: { _, _, _ in ("", false, nil) },
+                readyCue: {},
+                connection: { onEvent, onClosed in
+                    VoiceLink(onEvent: { event in
+                        onEvent(event)
+                        if event["type"] as? String == "session.started" { ready.fulfill() }
+                    }, onClosed: onClosed, captureClock: time.clock, captureSnapshot: { _ in
+                        VoiceCaptureSnapshot(
+                            inputChannels: inputFailed && losesChannels ? 0 : 1,
+                            capturedSeconds: 1, sentPackets: 10
+                        )
+                    })
+                },
+                recentAppAudio: { nil },
+                storage: storage.storage
+            )
+            defer {
+                voice.stop()
+                service.close()
+                LocalVoiceBridge.answer = nil
+                try? storage.tearDown()
+            }
+            XCTAssertTrue(voice.setBridge("http://voice-health.test/voice/local-audio-test-fixture"))
+            await voice.start()
+            XCTAssertTrue(service.send(["type": "session.started"]))
+            await fulfillment(of: [ready], timeout: 2)
+            XCTAssertEqual(voice.phase, .listening)
+
+            inputFailed = true
+            for _ in 0..<3 { await time.advance(3) }
+
+            XCTAssertEqual(voice.phase, .lost(
+                "Voice connected, but no microphone input is available. Check the microphone permission or reconnect your audio device, then try again."
+            ), "Input loss after listening must not remain a usable call")
+            XCTAssertFalse(voice.isOn, "Microphone failure must end recording")
+            service.close()
+            XCTAssertFalse(RTCAudioSession.sharedInstance().isActive, "The failed call must release its recording activation")
+        }
+    }
+
+    @MainActor
     func testNativeMicrophoneDeliversAudioToTheConnectedPeer() async throws {
         let service = LocalVoiceService()
         let link = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
@@ -373,6 +427,13 @@ private final class LocalVoiceService: NSObject, RTCPeerConnectionDelegate, RTCR
     }
 
     @MainActor
+    func send(_ event: [String: Any]) -> Bool {
+        guard let channel, channel.readyState == .open,
+              let data = try? JSONSerialization.data(withJSONObject: event) else { return false }
+        return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+    }
+
+    @MainActor
     func receivedAudioPackets() async -> UInt64 {
         guard let peer else { return 0 }
         return await withCheckedContinuation { done in
@@ -415,4 +476,48 @@ private final class LocalVoiceService: NSObject, RTCPeerConnectionDelegate, RTCR
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+}
+
+private final class LocalVoiceBridge: URLProtocol, @unchecked Sendable {
+    @MainActor static var answer: ((String) async throws -> String)?
+    private var loading: Task<Void, Never>?
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host() == "voice-health.test"
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        loading = Task { @MainActor [self] in
+            do {
+                let body: Data
+                if request.url?.lastPathComponent == "token" {
+                    body = Data(#"{"live":true,"model":"local-voice","local_tools":[]}"#.utf8)
+                } else {
+                    var data = request.httpBody ?? Data()
+                    if let stream = request.httpBodyStream {
+                        stream.open()
+                        defer { stream.close() }
+                        var buffer = [UInt8](repeating: 0, count: 65_536)
+                        while stream.hasBytesAvailable {
+                            let count = stream.read(&buffer, maxLength: buffer.count)
+                            if count <= 0 { break }
+                            data.append(buffer, count: count)
+                        }
+                    }
+                    let json = try JSONSerialization.jsonObject(with: data) as? [String: String]
+                    guard let offer = json?["sdp"], let answer = Self.answer else { throw VoiceError.noOffer }
+                    body = try JSONSerialization.data(withJSONObject: ["sdp": try await answer(offer)])
+                }
+                try Task.checkCancellation()
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: body)
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                if !Task.isCancelled { client?.urlProtocol(self, didFailWithError: error) }
+            }
+        }
+    }
+    override func stopLoading() { loading?.cancel() }
 }
