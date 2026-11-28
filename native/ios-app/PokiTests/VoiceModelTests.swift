@@ -139,6 +139,7 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
     private(set) var remoteVolume = 1.0
     @MainActor var remoteSpeech = false
     @MainActor var failNetworkPath = false
+    @MainActor var connectionFailure: (Bool) -> Error? = { _ in nil }
     var failSend = false
     @MainActor var openingCaptureRunning: Bool? = true
     @MainActor private(set) var transportOpened = false
@@ -164,11 +165,13 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
     @MainActor func connect(secret: String, base: URL?, microphone: Bool, direct: Bool) async throws {
         attachRecordingIfNeeded()
         if failNetworkPath { throw VoiceError.noPath("failed") }
+        if let failure = connectionFailure(direct) { throw failure }
         transportOpened = true
     }
     @MainActor func connectLive(microphone: Bool, direct: Bool, exchange: (String) async throws -> String) async throws {
         attachRecordingIfNeeded()
         if failNetworkPath { throw VoiceError.noPath("failed") }
+        if let failure = connectionFailure(direct) { throw failure }
         liveAnswer = try await exchange("sdp-offer")
         transportOpened = true
     }
@@ -387,6 +390,28 @@ private actor VoiceRunnerTransport: HTTPTransport {
 
 @MainActor
 final class VoiceModelTests: XCTestCase {
+    func testDataChannelTimeoutRetriesOnceAndReportsItsStageOnFinalFailure() async {
+        for failDirect in [false, true] {
+            var routes: [Bool] = []
+            let h = Harness(connectionFailure: { direct in
+                routes.append(direct)
+                return !direct || failDirect ? VoiceError.dataChannelTimeout("connected") : nil
+            })
+            await h.talk()
+            XCTAssertEqual(routes, [false, true], "A data channel timeout allows one retry without VPN interfaces")
+            if failDirect {
+                XCTAssertEqual(h.voice.phase, .lost(
+                    "The voice service answered, but its data channel did not open in time. Check the network, then try again."
+                ))
+                XCTAssertFalse(h.voice.isOn, "Final failure must release the microphone")
+                XCTAssertTrue(h.link.closed)
+            } else {
+                XCTAssertEqual(h.voice.phase, .listening, "A working direct path must recover the voice session")
+            }
+            h.voice.stop()
+        }
+    }
+
     func testAnEventFromTheFailedNetworkAttemptCannotInterruptTheRetrysReply() async throws {
         let h = Harness(failFirstNetworkPath: true)
         await h.talk()
@@ -1591,6 +1616,7 @@ final class VoiceModelTests: XCTestCase {
     private func Harness(
         time: FakeTime? = nil,
         failFirstNetworkPath: Bool = false,
+        connectionFailure: @escaping @MainActor (Bool) -> Error? = { _ in nil },
         openingAudio: OpeningAudioProbe? = nil,
         onBeforeStartOpeningCapture: (@MainActor () -> Void)? = nil,
         recentAppAudio: @escaping @MainActor () async -> AppAudioContext? = { nil },
@@ -1601,6 +1627,7 @@ final class VoiceModelTests: XCTestCase {
         VoiceHarness(
             time: time,
             failFirstNetworkPath: failFirstNetworkPath,
+            connectionFailure: connectionFailure,
             openingAudio: openingAudio,
             onBeforeStartOpeningCapture: onBeforeStartOpeningCapture,
             recentAppAudio: recentAppAudio,
@@ -1620,7 +1647,9 @@ final class VoiceModelTests: XCTestCase {
         private(set) var readyCues = 0
         var link: FakeConnection { links.last! }
 
-        @MainActor init(time: FakeTime? = nil, failFirstNetworkPath: Bool = false, openingAudio: OpeningAudioProbe? = nil,
+        @MainActor init(time: FakeTime? = nil, failFirstNetworkPath: Bool = false,
+                        connectionFailure: @escaping @MainActor (Bool) -> Error? = { _ in nil },
+                        openingAudio: OpeningAudioProbe? = nil,
                         onBeforeStartOpeningCapture: (@MainActor () -> Void)? = nil,
                         recentAppAudio: @escaping @MainActor () async -> AppAudioContext? = { nil },
                         codex: (any SubscriptionVoice)? = nil,
@@ -1642,6 +1671,7 @@ final class VoiceModelTests: XCTestCase {
             made = { [unowned self] in
                 let link = FakeConnection()
                 link.failNetworkPath = failFirstNetworkPath && self.links.isEmpty
+                link.connectionFailure = connectionFailure
                 link.openingAudio = openingAudio
                 link.onBeforeStartOpeningCapture = onBeforeStartOpeningCapture
                 self.links.append(link)
