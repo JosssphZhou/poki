@@ -2045,10 +2045,21 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
-    unique_records = {
-        json.dumps(r, sort_keys=True): r
-        for r in load_measurements_jsonl([Path(p) for p in args.input])
-    }
+    unique_records = {}
+    for record in load_measurements_jsonl([Path(p) for p in args.input]):
+        measurement = {k: v for k, v in record.items() if k not in ("notes", "build_label")}
+        if record.get("run_id"):
+            key = tuple(record.get(k) for k in (
+                "voice_host", "entry_mode", "commit_sha", "side", "sample_id", "round", "run_id",
+            ))
+        else:
+            key = json.dumps(measurement, sort_keys=True)
+        previous = unique_records.setdefault(key, record)
+        if previous is not record and any(
+            previous.get(k) != measurement.get(k)
+            for k in (previous.keys() | measurement.keys()) - {"notes", "build_label"}
+        ):
+            raise ValueError(f"conflicting measurements for run {record.get('run_id')!r}")
     records = list(unique_records.values())
     allow_diff = {k.strip() for k in (args.allow_config_diff or "").split(",") if k.strip()}
     evaluation = evaluate_comparison(
