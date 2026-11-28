@@ -377,6 +377,26 @@ test('Mac bridge rejects unconfirmed touches and wrong Calculator readback, and 
   const postActionWrongRead = await callTool({ call_id: 'r-wrong-post', name: 'read_screen', arguments: {}, target_condition: target7, after_action: true });
   assert.equal(postActionWrongRead.target_confirmed, false, 'post-action read showing 9 must not confirm target 7');
 
+  for (const display of ['7.5', '7,5']) {
+    await t.test(`post-action display ${display} does not confirm target 7`, async () => {
+      await f.set({
+        bundleId: 'com.apple.calculator',
+        appName: 'Calculator',
+        elements: [
+          { role: 'StaticText', label: display, frame: { x: 10, y: 10, width: 80, height: 30 } },
+          { role: 'Button', label: '7', frame: { x: 10, y: 80, width: 40, height: 40 } },
+        ],
+      });
+      const read = await callTool({
+        call_id: `r-decimal-${display}`, name: 'read_screen', arguments: {},
+        target_condition: target7, after_action: true,
+      });
+      assert.equal(read.state, 'done', JSON.stringify(read));
+      assert.equal(read.effective_action, false);
+      assert.equal(read.target_confirmed, false, `display ${display} must not confirm target 7`);
+    });
+  }
+
   await f.set({
     bundleId: 'com.apple.calculator',
     appName: 'Calculator',
