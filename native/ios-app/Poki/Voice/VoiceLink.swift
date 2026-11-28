@@ -41,13 +41,16 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         }
     }
 
-    private static let configureWebRTCAudioDefaults: Void = {
-        // Voice chat: echo cancellation on, so Poki's own voice from the speaker doesn't interrupt it.
-        let audio = RTCAudioSessionConfiguration.webRTC()
+    private static func audioConfiguration() -> RTCAudioSessionConfiguration {
+        let audio = RTCAudioSessionConfiguration()
         audio.category = AVAudioSession.Category.playAndRecord.rawValue
         audio.mode = AVAudioSession.Mode.voiceChat.rawValue
         audio.categoryOptions = [.defaultToSpeaker, .allowBluetoothHFP]
-        RTCAudioSessionConfiguration.setWebRTC(audio)
+        return audio
+    }
+
+    private static let configureWebRTCAudioDefaults: Void = {
+        RTCAudioSessionConfiguration.setWebRTC(audioConfiguration())
     }()
 
     private static let factory: RTCPeerConnectionFactory = {
@@ -110,6 +113,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
             } catch {
                 AppLog.shared.add("voice", "RTCAudioSession configuration fallback: \(error.localizedDescription)")
                 try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+                RTCAudioSessionConfiguration.setWebRTC(audioConfiguration())
             }
             try session.setActive(true)
             try? session.setPreferredInputNumberOfChannels(1)
