@@ -12,6 +12,14 @@ enum ChatGPTAccount {
         var errorDescription: String? { ChatGPTAccount.signInAgain }
     }
 
+    struct HTTPFailure: LocalizedError {
+        let statusCode: Int
+
+        var errorDescription: String? {
+            "(HTTP \(statusCode)): \(HTTPURLResponse.localizedString(forStatusCode: statusCode))"
+        }
+    }
+
     struct ResponsesClient: ProviderHTTPClient {
         let transport: DefaultProviderHTTPClient
 
@@ -23,6 +31,9 @@ enum ChatGPTAccount {
             let response = try await transport.send(request, timeoutPolicy: timeoutPolicy)
             // PiSwift's Codex adapter keeps only the response body in its final error message.
             if response.statusCode == 401 { throw SignInRequired() }
+            guard (200..<300).contains(response.statusCode) else {
+                throw HTTPFailure(statusCode: response.statusCode)
+            }
             return response
         }
     }

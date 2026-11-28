@@ -460,6 +460,10 @@ final class PiLoop {
             if ConnectionCheck.statusIn(message) == 401 || message.contains(ChatGPTAccount.signInAgain) {
                 return ChatGPTAccount.signInAgain
             }
+            if let status = ConnectionCheck.statusIn(message) {
+                let summary = ChatGPTAccount.HTTPFailure(statusCode: status).localizedDescription
+                return AppLocalization.text(LocalizedStringResource("\(provider.name), \(summary)"))
+            }
             return AppLocalization.text(LocalizedStringResource("\(provider.name), \(AppLocalization.text("the request failed."))"))
         }
         if message.contains("No API key") || message.contains("missingApiKey") || message.isEmpty && !ModelKeys.hasKey(provider) {
