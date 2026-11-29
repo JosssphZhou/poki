@@ -1333,7 +1333,7 @@ final class InProcessPasscodeTests: XCTestCase {
         }
     }
 
-    /// The owner's Stop during an open: the session that opens after it closes on every iOS.
+    /// An open that iOS still holds must not keep the owner's Stop from finishing.
     func testStopFinishesWhenAnOvertakenOpenNeverAnswersInTime() async {
         let savedWait = AppModel.lateOpenWait
         AppModel.lateOpenWait = 0.3
@@ -1355,6 +1355,7 @@ final class InProcessPasscodeTests: XCTestCase {
         XCTAssertFalse(model.hasOpenInProcessSession)
     }
 
+    /// The owner's Stop during an open: the session that opens after it closes on every iOS.
     func testAnOpenThatAnswersAfterTheOwnersStopIsClosed() async {
         for system in [27, 26] {
             useSystem(system)
