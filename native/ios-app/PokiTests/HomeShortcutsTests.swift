@@ -239,15 +239,29 @@ final class HomeShortcutsTests: XCTestCase {
             return nil
         }
 
+        func recordInputs(_ phase: String) {
+            print("[DEBUG-home-inputs] \(phase) language=\(AppLocalization.language) sessions=\(SessionStore.shared.sessions.count) apps=\(HomeShortcutStore.shared.shortcuts.map(\.app)) keyWindow=\(window.isKeyWindow) frame=\(window.frame)")
+        }
+
         await settle {
             accessibilityElement(in: window, identifier: "home.idea.com.tencent.xin")?.accessibilityLabel?.hasPrefix("微信") == true
         }
         _ = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.tencent.xin"), "Show the initial Chinese home page before changing its language")
+        recordInputs("initial Chinese ready")
         AppLocalization.shared.preference = "en"
         await settle {
             accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")?.accessibilityLabel?.hasPrefix("Slack") == true
         }
-        let slack = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio"))
+        recordInputs("English lookup")
+        let firstSlack = accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")
+        if firstSlack == nil {
+            let began = CACurrentMediaTime()
+            await HomeShortcutStore.shared.waitUntilRefreshed()
+            recordInputs("existing refresh completed")
+            let lateSlack = accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")
+            print("[DEBUG-home-inputs] refreshWait=\(CACurrentMediaTime() - began) lateSlack=\(lateSlack != nil)")
+        }
+        let slack = try XCTUnwrap(firstSlack)
         XCTAssertTrue(slack.accessibilityActivate())
         XCTAssertEqual(picked.last, "Slack Tell the team I’m late")
 
