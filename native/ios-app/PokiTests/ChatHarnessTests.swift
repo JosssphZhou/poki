@@ -624,10 +624,14 @@ final class ChatHarnessTests: XCTestCase {
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
         CATransaction.flush()
-        let source = await Task.detached {
+        print("[DEBUG-task-card-source] before read frame=\(window.frame) key=\(window.isKeyWindow) hidden=\(window.isHidden) active=\(UIApplication.shared.applicationState.rawValue)")
+        let reading = await Task.detached {
             var code: NSString?
-            return PKInProcess.shared().sourceXML(nil, code: &code) ?? ""
+            let source = PKInProcess.shared().sourceXML(nil, code: &code) ?? ""
+            return (source, code as String?)
         }.value
+        let source = reading.0
+        print("[DEBUG-task-card-source] after read chars=\(source.count) code=\(reading.1 ?? "none")")
         XCTAssertTrue(source.contains("Count older messages"), source)
         for detail in ["2 of 100", "Message 01", "The list stopped moving."] {
             XCTAssertTrue(source.contains(detail), "Task card omitted \(detail)")
@@ -1502,8 +1506,12 @@ final class ChatHarnessTests: XCTestCase {
             }
             var approvalRequested = false
             app.addShellObserver { [weak app, weak chat] event in
+                if case .approvalEnded(_, let approved) = event {
+                    print("[DEBUG-task-card-approval] ending=\(ending.rawValue) ended=\(String(describing: approved))")
+                }
                 guard case .approvalRequested(let approval) = event else { return }
                 approvalRequested = true
+                print("[DEBUG-task-card-approval] ending=\(ending.rawValue) requested shown=\(app?.approvals.contains(where: { $0.id == approval.id }) ?? false)")
                 if ending == .stopped {
                     let savedCard = lastTaskCard(in: store.session(session)?.entries ?? [])
                     XCTAssertNotNil(savedCard)
@@ -1513,10 +1521,15 @@ final class ChatHarnessTests: XCTestCase {
                     chat?.stop()
                 } else {
                     app?.resolve(approval, approved: false)
+                    print("[DEBUG-task-card-approval] ending=\(ending.rawValue) resolve(false) returned")
                 }
             }
 
             let result = await chat.runDelegated("Check Settings and ask before the follow-up action.")
+            for (index, request) in server.requests.enumerated() {
+                let answer = Self.toolAnswer(request)
+                print("[DEBUG-task-card-approval] ending=\(ending.rawValue) request=\(index) pending=\(answer.contains("approval_required")) declined=\(answer.contains("the owner declined on the phone")) skill=\(answer.contains("run \"\(name)\": 1 steps in"))")
+            }
             XCTAssertEqual(approvalRequested, needsApproval, ending.rawValue)
 
             let card = try XCTUnwrap(lastTaskCard(in: chat.entries))
