@@ -18,10 +18,14 @@ final class ScreenHistoryTests: XCTestCase {
     private var savedExcluded: [String] = []
     private var savedIncluded: [String] = []
     private var priorCollectorLines = Set<String>()
+    private var savedCollectorStaysUp: (@MainActor (AppModel) -> Bool)?
     // Only a disposable, unenrolled simulator may create/use this fixture PIN.
 
     override func setUp() async throws {
         priorCollectorLines = Set(AppLog.shared.lines)
+        // Querying stored records must not also start the host app's live screen collector.
+        savedCollectorStaysUp = HistoryCollector.shared.staysUp
+        HistoryCollector.shared.staysUp = { _ in false }
         savedLanguage = AppLocalization.shared.preference
         AppLocalization.shared.preference = "en"
         // These test the query; the check before an answer leaves is SensesContext's.
@@ -59,6 +63,7 @@ final class ScreenHistoryTests: XCTestCase {
             if let value = saved[key] { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
         }
         AppLocalization.shared.preference = savedLanguage
+        if let savedCollectorStaysUp { HistoryCollector.shared.staysUp = savedCollectorStaysUp }
     }
 
     /// The production gate is opened by the real system prompt, not by a test-only bypass: the
