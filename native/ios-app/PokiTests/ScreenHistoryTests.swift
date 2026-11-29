@@ -17,9 +17,11 @@ final class ScreenHistoryTests: XCTestCase {
     private var savedCaptureMode: HistoryCapture.ListMode = .exclude
     private var savedExcluded: [String] = []
     private var savedIncluded: [String] = []
+    private var priorCollectorLines = Set<String>()
     // Only a disposable, unenrolled simulator may create/use this fixture PIN.
 
     override func setUp() async throws {
+        priorCollectorLines = Set(AppLog.shared.lines)
         savedLanguage = AppLocalization.shared.preference
         AppLocalization.shared.preference = "en"
         // These test the query; the check before an answer leaves is SensesContext's.
@@ -41,6 +43,11 @@ final class ScreenHistoryTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        let capture = HistoryCapture.shared
+        print("[DEBUG-history-runtime] \(name) before teardown enabled=\(capture.enabled) running=\(capture.isRunning) status=\(capture.status.rawValue)")
+        for line in AppLog.shared.lines where line.contains("[history] collector:") && !priorCollectorLines.contains(line) {
+            print("[DEBUG-history-runtime] \(line)")
+        }
         HistoryLock.shared.lock()
         SensesContext.checksOutside = true
         await HistoryStore.shared.deleteEverything()

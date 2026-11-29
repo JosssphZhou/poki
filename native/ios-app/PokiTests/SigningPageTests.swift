@@ -50,6 +50,9 @@ final class SigningPageTests: XCTestCase {
                 window.makeKeyAndVisible()
                 window.layoutIfNeeded()
                 CATransaction.flush()
+                let capture = HistoryCapture.shared
+                let visibleWindows = scene.windows.filter { !$0.isHidden }.count
+                print("[DEBUG-history-runtime] signing options=\(options) language=\(preference) recording=\(capture.isRunning) status=\(capture.status.rawValue) visibleWindows=\(visibleWindows)")
                 var words = PageWords()
                 var source = ""
                 let deadline = CACurrentMediaTime() + 30
