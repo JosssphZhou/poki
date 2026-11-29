@@ -542,7 +542,7 @@ async fn run() -> Result<()> {
             }
             println!("{line}");
             if let Some(server) = done.handoff {
-                println!("\nOpen Poki on the iPhone and scan this to give it the pairing file:\n{}\n{}", server.handoff.link, qr_text(&server.handoff.link));
+                println!("\nScan this code with the iPhone's Camera on the same Wi-Fi, or open this link on the iPhone:\n{}\n{}", server.handoff.link, qr_text(&server.handoff.link));
                 server.wait_fetched(Duration::from_secs(600)).await;
             }
             Ok(())
@@ -628,7 +628,10 @@ async fn run() -> Result<()> {
             RelayCmd::Deploy { account } => {
                 let token = match std::env::var("CLOUDFLARE_API_TOKEN") {
                     Ok(t) if !t.is_empty() => t,
-                    _ => rpassword::prompt_password("Cloudflare API token (Edit Cloudflare Workers template): ")?,
+                    _ => {
+                        eprintln!("Create a token for the Cloudflare account you want to use: {}", relay::token_setup_url());
+                        rpassword::prompt_password("Cloudflare API token: ")?
+                    }
                 };
                 let cf = relay::Cloudflare::new(&token)?;
                 let accounts = cf.accounts().await?;
