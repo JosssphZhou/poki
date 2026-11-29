@@ -103,6 +103,20 @@ final class BrowserGuardTests: XCTestCase {
             "/second": "<html><title>Second</title></html>",
         ])
         let browser = PokiBrowser()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
+        window.rootViewController = UIViewController()
+        window.rootViewController?.view = browser.webView
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousWindow?.makeKey()
+        }
+        XCTAssertTrue(browser.webView.window === window, "The browser fixture must be displayed before loading a page")
         let first = try XCTUnwrap(URL(string: "http://127.0.0.1:\(pages.port)/first"))
         await browser.open(first)
         XCTAssertEqual(browser.url?.path, "/first",
