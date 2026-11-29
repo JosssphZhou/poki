@@ -213,26 +213,19 @@ final class HomeShortcutsTests: XCTestCase {
             HomeShortcutStore.shared.refresh(sessions: [], routines: [])
         }
 
-        func settle(_ phase: String, until done: @escaping @MainActor () -> Bool) async {
-            print("Home shortcut readiness start: \(phase); language=\(AppLocalization.language); keyWindow=\(window.isKeyWindow); hidden=\(window.isHidden); scene=\(scene.activationState.rawValue)")
+        func settle(until done: @escaping @MainActor () -> Bool) async {
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 MainActor.assumeIsolated { done() }
             }, object: nil)
-            let preparation = await XCTWaiter.fulfillment(of: [ready], timeout: 3)
-            print("Home shortcut readiness end: \(phase); result=\(preparation)")
+            _ = await XCTWaiter.fulfillment(of: [ready], timeout: 3)
         }
-        func accessibilityElement(in root: NSObject, identifier: String, describe: Bool = false) -> NSObject? {
+        func accessibilityElement(in root: NSObject, identifier: String) -> NSObject? {
             var pending = [root]
             var visited = Set<ObjectIdentifier>()
             let selector = NSSelectorFromString("accessibilityIdentifier")
-            var described = 0
             while let item = pending.popLast() {
                 guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
                 let id = item.responds(to: selector) ? item.perform(selector)?.takeUnretainedValue() as? String : nil
-                if describe, described < 40, id != nil || item.accessibilityLabel != nil {
-                    print("[DEBUG-home-window] node=\(type(of: item)); id=\(id ?? "nil"); label=\(item.accessibilityLabel ?? "nil"); button=\(item.accessibilityTraits.contains(.button)); frame=\(item.accessibilityFrame)")
-                    described += 1
-                }
                 if id == identifier && item.accessibilityTraits.contains(.button) { return item }
                 if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
                 if let children = item.accessibilityElements { pending.append(contentsOf: children.compactMap { $0 as? NSObject }) }
@@ -246,43 +239,23 @@ final class HomeShortcutsTests: XCTestCase {
             return nil
         }
 
-        await settle("Simplified Chinese WeChat") {
+        await settle {
             accessibilityElement(in: window, identifier: "home.idea.com.tencent.xin")?.accessibilityLabel?.hasPrefix("微信") == true
         }
         _ = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.tencent.xin"), "Show the initial Chinese home page before changing its language")
         AppLocalization.shared.preference = "en"
-        await settle("English Slack") {
+        await settle {
             accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")?.accessibilityLabel?.hasPrefix("Slack") == true
         }
-        let slackElement = accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")
-        if slackElement == nil {
-            print("[DEBUG-home-window] bounds=\(window.bounds); hostFrame=\(window.rootViewController?.view.frame ?? .zero); hostAttached=\(window.rootViewController?.view.window === window); appState=\(UIApplication.shared.applicationState.rawValue)")
-            print("[DEBUG-home-window] storeApps=\(HomeShortcutStore.shared.shortcuts.map { $0.app + ":" + $0.appName })")
-            _ = accessibilityElement(in: window, identifier: "", describe: true)
-            do {
-                let folder = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-                    .appendingPathComponent("test-diagnostics", isDirectory: true)
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let image = UIGraphicsImageRenderer(bounds: window.bounds).pngData { _ in
-                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
-                }
-                try image.write(to: folder.appendingPathComponent("home-missing-english-shortcut.png"))
-                print("[DEBUG-home-window] saved home-missing-english-shortcut.png")
-            } catch {
-                print("[DEBUG-home-window] screenshot error: \(error)")
-            }
-        }
-        let slack = try XCTUnwrap(slackElement)
-        print("Home shortcut English label: \(slack.accessibilityLabel ?? "nil"); store language=\(AppLocalization.language)")
+        let slack = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio"))
         XCTAssertTrue(slack.accessibilityActivate())
         XCTAssertEqual(picked.last, "Slack Tell the team I’m late")
 
         AppLocalization.shared.preference = "zh-Hant"
-        await settle("Traditional Chinese Messages") {
+        await settle {
             accessibilityElement(in: window, identifier: "home.idea.com.apple.MobileSMS")?.accessibilityLabel?.hasPrefix("訊息") == true
         }
         let messages = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.apple.MobileSMS"))
-        print("Home shortcut Traditional Chinese label: \(messages.accessibilityLabel ?? "nil"); store language=\(AppLocalization.language)")
         XCTAssertTrue(messages.accessibilityActivate())
         XCTAssertTrue(picked.last?.hasPrefix("訊息 ") == true, "Expected Traditional Chinese app name in prompt, got \(picked.last ?? "nil")")
     }

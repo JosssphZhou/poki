@@ -591,10 +591,6 @@ jobs:
                 fi
               done
             } || launch_status=$?
-          diagnostics=$(xcrun simctl get_app_container "$UDID" nz.zheha.poki data 2>/dev/null) || diagnostics=
-          if [ -n "$diagnostics" ] && [ -d "$diagnostics/Documents/test-diagnostics" ]; then
-            cp -R "$diagnostics/Documents/test-diagnostics" build/ || true
-          fi
           if ! grep -Eq "^Test Suite '(All|Selected) tests' passed at " build/tests.log \
             || ! grep -Eq 'Executed [1-9][0-9]* tests?,' build/tests.log; then
             echo "PokiTests did not report success (wrapper exited $launch_status). Failures:"
@@ -660,4 +656,3 @@ jobs:
           path: |
             build/app-*.log
             build/tests.log
-            build/test-diagnostics/
