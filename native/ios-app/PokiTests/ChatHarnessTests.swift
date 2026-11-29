@@ -632,6 +632,14 @@ final class ChatHarnessTests: XCTestCase {
         }.value
         let source = reading.0
         print("[DEBUG-task-card-source] after read chars=\(source.count) code=\(reading.1 ?? "none")")
+        if source.isEmpty {
+            let readiness = await Task.detached {
+                let ready = PKInProcess.shared().prepare()
+                return (ready["ok"] as? Bool == true, String(describing: ready["code"] ?? "none"),
+                        String(describing: ready["generation"] ?? "none"))
+            }.value
+            print("[DEBUG-task-card-source] after failure prepare ok=\(readiness.0) code=\(readiness.1) generation=\(readiness.2)")
+        }
         XCTAssertTrue(source.contains("Count older messages"), source)
         for detail in ["2 of 100", "Message 01", "The list stopped moving."] {
             XCTAssertTrue(source.contains(detail), "Task card omitted \(detail)")
