@@ -2429,8 +2429,10 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertTrue(prompt.contains("two visible iPhone Split View apps"))
         XCTAssertFalse(prompt.contains("web_open"))
         let offered = (request["tools"] as? [[String: Any]] ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
-        // Personal context is withheld until the owner enables it.
-        XCTAssertEqual(Set(offered), ["look", "do", "status", "hide_live_activity", "report_plan", "finish_task"])
+        // A previous test may have enabled personal context; respect the current permission.
+        var expected: Set<String> = ["look", "do", "status", "hide_live_activity", "report_plan", "finish_task"]
+        if SensesContext.offered { expected.insert("personal_context") }
+        XCTAssertEqual(Set(offered), expected)
     }
 
     func testInterruptedConversationReachesModelAfterReload() async throws {
