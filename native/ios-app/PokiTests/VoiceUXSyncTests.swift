@@ -421,6 +421,74 @@ final class VoiceUXSyncTests: XCTestCase {
 
     // MARK: - Bug 3: Immediate barge-in interruption during long playback
 
+    func testRealtimeKeepsTheSameReplyUntilASubstantiveInterruption() async throws {
+        URLProtocol.registerClass(OpenAIStub.self)
+        OpenAIStub.session = nil
+        defer { URLProtocol.unregisterClass(OpenAIStub.self) }
+        try ModelKeys.save("voice-test-key", for: .openai, storage: storage.storage)
+        ModelCatalog.setVoice(ModelCatalog.voiceRealtime, on: true, for: .openai, storage: storage.storage)
+        ModelCatalog.setVoiceModelID(ModelCatalog.voiceRealtime, for: .openai, storage: storage.storage)
+        let (voice, currentLink) = makeVoice(time: FakeTime())
+        defer { voice.stop() }
+        await voice.start()
+        let session = try XCTUnwrap(OpenAIStub.session)
+        let input = try XCTUnwrap((session["audio"] as? [String: Any])?["input"] as? [String: Any])
+        let detection = try XCTUnwrap(input["turn_detection"] as? [String: Any])
+        let autoInterrupt = try XCTUnwrap(detection["interrupt_response"] as? Bool)
+        XCTAssertEqual(detection["create_response"] as? Bool, false)
+        let link = currentLink()
+        link.play(["type": "session.created", "session": session])
+
+        for (item, transcript, shouldCancel) in [("ack", "嗯", false), ("request", "改查明天的票", true)] {
+            let reply = "reply-\(item)"
+            link.play(["type": "response.created", "response": ["id": reply]],
+                      ["type": "output_audio_buffer.started", "response_id": reply])
+            let firstCommand = link.sent.count
+            link.play(["type": "input_audio_buffer.speech_started", "item_id": item])
+            XCTAssertEqual(link.remoteVolume, 0)
+            func endReply(_ status: String, reason: String? = nil) {
+                var response = ["id": reply, "status": status] as [String: Any]
+                if let reason { response["status_details"] = ["type": "cancelled", "reason": reason] }
+                link.play(["type": "response.done", "response": response])
+            }
+            if autoInterrupt {
+                endReply("cancelled", reason: "turn_detected")
+                link.play(["type": "output_audio_buffer.cleared", "response_id": reply])
+            }
+            link.play(["type": "input_audio_buffer.speech_stopped", "item_id": item],
+                      ["type": "input_audio_buffer.committed", "item_id": item])
+            XCTAssertFalse(autoInterrupt, "The token request allowed the server to cancel \(reply) before transcription")
+            XCTAssertFalse(link.sent.dropFirst(firstCommand).contains {
+                ["response.cancel", "output_audio_buffer.clear", "response.create"].contains($0["type"] as? String ?? "")
+            })
+            link.play(["type": "conversation.item.input_audio_transcription.completed", "item_id": item, "transcript": transcript])
+            let commands = link.sent.dropFirst(firstCommand)
+            let cancellations = commands.filter { $0["type"] as? String == "response.cancel" }
+            if shouldCancel {
+                XCTAssertEqual(cancellations.compactMap { $0["response_id"] as? String }, [reply])
+                XCTAssertEqual(commands.compactMap { $0["type"] as? String }, ["response.cancel", "output_audio_buffer.clear"])
+                XCTAssertEqual(link.remoteVolume, 0)
+                XCTAssertTrue(voice.interrupted)
+                if !autoInterrupt, !cancellations.isEmpty {
+                    endReply("cancelled", reason: "client_cancelled")
+                    link.play(["type": "output_audio_buffer.cleared", "response_id": reply])
+                    XCTAssertEqual(link.sent.last?["type"] as? String, "response.create")
+                }
+            } else {
+                XCTAssertTrue(commands.isEmpty)
+                XCTAssertEqual(link.remoteVolume, 1)
+                XCTAssertFalse(voice.interrupted)
+                if !autoInterrupt, cancellations.isEmpty {
+                    link.play(["type": "response.output_audio_transcript.done", "response_id": reply, "transcript": "The rest of the original reply."])
+                    endReply("completed")
+                    link.play(["type": "output_audio_buffer.stopped", "response_id": reply])
+                }
+                XCTAssertTrue(voice.lines.contains { $0.role == .poki && $0.text == "The rest of the original reply." })
+                XCTAssertFalse(link.sent.dropFirst(firstCommand).contains { $0["type"] as? String == "response.create" })
+            }
+        }
+    }
+
     func testBargeInMutesImmediatelyButOnlyClearsConfirmedInterruptions() async throws {
         // 1. ChatGPT / Codex path: substantive barge-in mutes immediately and stays muted while draining.
         do {
