@@ -5253,7 +5253,8 @@ extension VoiceModelTests {
     }
 
     func testRealtimeScreenshotReceiptWaitsForTheMatchingReceiverEvent() async throws {
-        for accepted in [false, true] {
+        enum Outcome: CaseIterable { case accepted, rejected, timedOut }
+        for outcome in Outcome.allCases {
             var actions = 0
             let h = Harness(phoneTool: { _, _ in
                 actions += 1
@@ -5276,13 +5277,23 @@ extension VoiceModelTests {
             h.link.play(["type": "conversation.item.done", "item": ["id": "other", "status": "completed"]])
             XCTAssertTrue(receipts().isEmpty, "The transport queued the image, but its receiver has not acknowledged it.")
             let confirmation: [String: Any] = ["type": "conversation.item.done", "item": ["id": image.id, "status": "completed"]]
-            if !accepted {
+            switch outcome {
+            case .timedOut:
+                await h.time.advance(60)
+                XCTAssertFalse(h.voice.isOn, "A missing screenshot acknowledgement must time out.")
+                h.link.play(confirmation)
+                XCTAssertTrue(receipts().isEmpty, "A late acknowledgement must not complete the timed-out call.")
+                XCTAssertEqual(actions, 1)
+                continue
+            case .rejected:
                 h.link.play(["type": "error", "error": ["event_id": eventID, "message": "image rejected"]])
+            case .accepted:
+                break
             }
             h.link.play(confirmation, confirmation)
             XCTAssertEqual(receipts().count, 1)
             let output = try XCTUnwrap(receipts().first)
-            XCTAssertTrue(output.contains(accepted ? "status=verified_completed" : "status=blocked evidence=none"), output)
+            XCTAssertTrue(output.contains(outcome == .accepted ? "status=verified_completed" : "status=blocked evidence=none"), output)
             XCTAssertEqual(actions, 1)
             h.voice.stop()
         }
