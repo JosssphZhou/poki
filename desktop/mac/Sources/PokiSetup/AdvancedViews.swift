@@ -312,6 +312,7 @@ struct SettingsView: View {
                     Text(localized("Follow System")).tag(SetupLanguage.system)
                     Text(verbatim: "English").tag(SetupLanguage.english)
                     Text(verbatim: "简体中文").tag(SetupLanguage.simplifiedChinese)
+                    Text(verbatim: "Tiếng Việt").tag(SetupLanguage.vietnamese)
                 }
             }
             Section {
