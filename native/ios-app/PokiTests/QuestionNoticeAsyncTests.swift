@@ -142,14 +142,16 @@ private final class SlowQuestionCenter: NoticeCenter, @unchecked Sendable {
     }
 
     func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        guard identifiers.contains(QuestionNotice.id) else { return }
         XCTAssertFalse(Thread.isMainThread)
         lock.withLock { events.append("remove delivered") }
     }
 
     func add(_ request: UNNotificationRequest, withCompletionHandler completionHandler: (@Sendable (Error?) -> Void)?) {
+        defer { completionHandler?(nil) }
+        guard request.identifier == QuestionNotice.id else { return }
         XCTAssertFalse(Thread.isMainThread)
         lock.withLock { events.append("add " + request.content.body) }
-        completionHandler?(nil)
         if request.content.body == "Second question" { secondAdded.fulfill() }
     }
 }
