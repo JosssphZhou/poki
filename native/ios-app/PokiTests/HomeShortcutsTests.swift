@@ -247,16 +247,7 @@ final class HomeShortcutsTests: XCTestCase {
         await settle {
             accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")?.accessibilityLabel?.hasPrefix("Slack") == true
         }
-        let slackElement = accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")
-        if slackElement == nil {
-            let store = HomeShortcutStore.shared
-            print("[DEBUG-home-refresh] before: language=\(AppLocalization.language); apps=\(store.shortcuts.map(\.app))")
-            let began = Date()
-            await store.waitUntilRefreshed()
-            let lateSlack = accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")
-            print("[DEBUG-home-refresh] after current task: seconds=\(Date().timeIntervalSince(began)); language=\(AppLocalization.language); apps=\(store.shortcuts.map(\.app)); lateSlack=\(lateSlack != nil)")
-        }
-        let slack = try XCTUnwrap(slackElement)
+        let slack = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio"))
         XCTAssertTrue(slack.accessibilityActivate())
         XCTAssertEqual(picked.last, "Slack Tell the team I’m late")
 

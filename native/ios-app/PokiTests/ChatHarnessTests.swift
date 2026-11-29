@@ -624,14 +624,10 @@ final class ChatHarnessTests: XCTestCase {
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
         CATransaction.flush()
-        print("Counted scroll card window: frame=\(window.frame), key=\(window.isKeyWindow), hidden=\(window.isHidden), scene=\(scene.activationState.rawValue), app=\(UIApplication.shared.applicationState.rawValue)")
-        let read = await Task.detached {
+        let source = await Task.detached {
             var code: NSString?
-            let source = PKInProcess.shared().sourceXML(nil, code: &code)
-            return (source: source ?? "", code: code as String?)
+            return PKInProcess.shared().sourceXML(nil, code: &code) ?? ""
         }.value
-        let source = read.source
-        print("Counted scroll card accessibility: code=\(read.code ?? "none"), characters=\(source.count)")
         XCTAssertTrue(source.contains("Count older messages"), source)
         for detail in ["2 of 100", "Message 01", "The list stopped moving."] {
             XCTAssertTrue(source.contains(detail), "Task card omitted \(detail)")
@@ -3718,7 +3714,6 @@ final class FakeCompletions: @unchecked Sendable {
                 if parsed.method == "GET", URLComponents(string: parsed.target)?.path.hasSuffix("/models") == true {
                     let body = #"{"data":[{"id":"fake-model"}]}"#
                     let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
-                    print("[ModelFixture] model catalog served independently of conversation replies")
                     connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in connection.cancel() })
                     return
                 }
