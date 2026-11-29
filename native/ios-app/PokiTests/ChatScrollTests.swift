@@ -18,6 +18,42 @@ final class ChatScrollTests: XCTestCase {
         feed = nil
     }
 
+    func testLongTaskHistoryKeepsRequestAndBubbleBoundariesInLinearWork() {
+        let question = ChatQuestion(id: "size", text: "Which size?", options: [], suggested: false)
+        let plans = (0..<512).map { _ in ChatEntry(.plan([])) }
+        let guest = ChatEntry(.request("Find the meeting", from: "Agent"))
+        let answer = ChatEntry(.answer("Small"))
+        let next = ChatEntry(.you("Next task", delivered: true))
+        let finalPlan = ChatEntry(.plan([]))
+        let entries = [guest] + plans + [ChatEntry(.browser(BrowserVisit())), ChatEntry(.question(question)),
+                                         ChatEntry(.note(.waiting)), answer, next, finalPlan]
+        var visits = 0
+        let layout = TranscriptLayout(entries.lazy.map { entry in
+            visits += 1
+            return entry
+        })
+        XCTAssertLessThanOrEqual(visits, entries.count * 2)
+        XCTAssertEqual(layout.rows.map(\.id), entries.map(\.id))
+        for row in layout.rows[1...plans.count] {
+            let group = layout.groups[row.group]
+            XCTAssertEqual(group.title, "Find the meeting")
+            XCTAssertEqual(group.asker, "Agent")
+            XCTAssertTrue(group.usedBrowser)
+        }
+        let finalGroup = layout.groups[layout.rows.last!.group]
+        XCTAssertEqual(finalGroup.title, "Next task")
+        XCTAssertNil(finalGroup.asker)
+        XCTAssertFalse(finalGroup.usedBrowser)
+        XCTAssertTrue(layout.rows[1].startsRun)
+        XCTAssertFalse(layout.rows[2].startsRun)
+        XCTAssertTrue(layout.rows.first { $0.id == answer.id }!.startsRun)
+        XCTAssertFalse(layout.rows.first { $0.id == next.id }!.startsRun)
+        XCTAssertEqual(layout.lastSent, next.id)
+        XCTAssertEqual(layout.lastOutgoing, next.id)
+        XCTAssertEqual(layout.lastPlan, finalPlan.id)
+        XCTAssertEqual(layout.lastIncoming, finalPlan.id)
+    }
+
     func testOpeningLongTranscriptMountsOnlyNearbyScrollableTables() throws {
         let columns = (1...10).map { "Column \($0)" }.joined(separator: " | ")
         let separator = Array(repeating: "---", count: 10).joined(separator: " | ")
