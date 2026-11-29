@@ -14,6 +14,12 @@
             "state" : "translated",
             "value" : "將位置設為「永遠」，並保持即時動態開啟。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đặt vị trí thành Luôn luôn, và giữ Hoạt động trực tiếp bật."
+          }
         }
       }
     },
@@ -383,6 +389,12 @@
             "state" : "translated",
             "value" : "在 Poki 裡回答"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trả lời trong Poki"
+          }
         }
       }
     },
@@ -399,6 +411,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回答？"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trả lời?"
           }
         }
       }
@@ -1983,6 +2001,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打開「隱私權與安全性」，接著開啟「開發者模式」和「與 Poki 配對」。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mở Quyền riêng tư & Bảo mật, rồi Chế độ nhà phát triển và Ghép đôi với Poki."
           }
         }
       }
@@ -4024,6 +4048,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "返回 Poki 繼續。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quay lại Poki để tiếp tục."
           }
         }
       }

@@ -190,6 +190,12 @@
             "state" : "translated",
             "value" : "讓 Poki 在這台 iPhone 上做一件事。Poki 是一個助理，會像你一樣使用這台 iPhone 上的 App，替你點按和輸入，做完後告訴你。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Giao cho Poki một việc để làm trên iPhone này. Poki là trợ lý dùng các ứng dụng trên iPhone này như cách bạn dùng, nhấn và gõ thay bạn, và báo cho bạn khi hoàn thành."
+          }
         }
       }
     },
@@ -206,6 +212,12 @@
             "state" : "translated",
             "value" : "Poki 要做什麼，用你自己的話說，帶上你給出的每個細節，比如要用的 App、名字、時間和金額。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Việc Poki nên làm, bằng lời của chính bạn, với mọi chi tiết bạn đã đưa, chẳng hạn ứng dụng cần dùng, tên, thời gian và số tiền."
+          }
         }
       }
     },
@@ -221,6 +233,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "除非你要求分割畫面，否則保持關閉。打開時，Poki 在並排打開的兩個 App 裡工作。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tắt trừ khi bạn yêu cầu Split View. Khi bật, Poki làm việc trong hai ứng dụng mở cạnh nhau."
           }
         }
       }
@@ -810,6 +828,12 @@
             "state" : "translated",
             "value" : "重新連接 Poki"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kết nối lại Poki"
+          }
         }
       }
     },
@@ -831,6 +855,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Poki 重新連線這台 iPhone 並告訴你是否成功。Poki Loopback 捷徑用它來修復回環連線。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki mở lại kết nối tới iPhone này và cho biết có thành công hay không. Phím tắt Poki Loopback dùng nó để sửa chữa loopback."
           }
         }
       }
