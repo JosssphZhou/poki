@@ -742,7 +742,7 @@ const progressTemplates: [RegExp, string][] = [
 
 export function progressLine(line: string): string {
   if (lang === "en") return line;
-  const fixed = zh[line];
+  const fixed = lang === "zh-Hans" ? zh[line] : vi[line];
   if (typeof fixed === "string") return fixed;
   for (const [pattern, key] of progressTemplates) {
     const match = pattern.exec(line);
