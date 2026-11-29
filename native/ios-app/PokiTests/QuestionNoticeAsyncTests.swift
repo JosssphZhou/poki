@@ -1,3 +1,4 @@
+import PokiCore
 import SwiftUI
 import UserNotifications
 import XCTest
@@ -81,7 +82,7 @@ final class QuestionNoticeAsyncTests: XCTestCase {
             let question = try XCTUnwrap(chat.waitingQuestion)
             XCTAssertEqual(question.text, "Which site should I use?")
             XCTAssertEqual(question.options.map(\.label), ["Venue website", "Festival website"])
-            await capture(window, "01-question")
+            try await capture(window, "01-question", showing: ["Venue website", "Festival website"], host: model.host)
 
             chat.answer("Venue website", picked: true)
             let finished = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !chat.running }, object: nil)
@@ -89,7 +90,7 @@ final class QuestionNoticeAsyncTests: XCTestCase {
             XCTAssertNil(chat.waitingQuestion)
             XCTAssertTrue(chat.entries.contains { $0.kind == .answer("Venue website") })
             XCTAssertTrue(chat.entries.contains { $0.kind == .poki("I found two shows.") })
-            await capture(window, "02-answer")
+            try await capture(window, "02-answer", showing: ["Venue website", "I found two shows"], host: model.host)
         }
 
         let requests = ModelServerStub.requests.filter { $0.url?.path == "/v1/responses" && $0.json["tools"] != nil }
@@ -99,20 +100,27 @@ final class QuestionNoticeAsyncTests: XCTestCase {
         XCTAssertTrue(parts.contains { ($0["text"] as? String)?.contains("Venue website") == true })
     }
 
-    private func capture(_ window: UIWindow, _ name: String) async {
-        await withCheckedContinuation { done in
-            CATransaction.begin()
-            CATransaction.setCompletionBlock { done.resume() }
+    private func capture(_ window: UIWindow, _ name: String, showing labels: [String], host: CoreHost) async throws {
+        let deadline = ContinuousClock.now + .seconds(8)
+        repeat {
             window.layoutIfNeeded()
-            CATransaction.commit()
-        }
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        let attachment = XCTAttachment(image: image)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let png = try XCTUnwrap(image.pngData())
+            let lines = await host.recognizeText(inPNG: png) ?? []
+            let text = lines.map(\.text).joined(separator: " ")
+            let visible = labels.allSatisfy { text.localizedCaseInsensitiveContains($0) }
+            if visible || ContinuousClock.now >= deadline {
+                let attachment = XCTAttachment(image: image)
+                attachment.name = name
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                XCTAssertTrue(visible, "Expected \(labels) on the chat screen. Read: \(text)")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        } while true
     }
 }
 
