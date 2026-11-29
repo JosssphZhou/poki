@@ -578,7 +578,8 @@ final class VoiceModel {
     private var activeResponse: String?
     private var wantsResponse = false
     private var manualRealtimeTurns = false
-    private var committedRealtimeItems: Set<String> = []
+    private enum RealtimeInput { case awaitingBargeInTranscript, handled }
+    private var realtimeInputs: [String: RealtimeInput] = [:]
     private var pendingRealtimeTurns = 0
     /// An answer is expected (the person stopped speaking, or response.create went out) and the server
     /// has not started it yet.
@@ -1411,7 +1412,7 @@ final class VoiceModel {
         wantsResponse = false
         manualRealtimeTurns = false
         pendingRealtimeTurns = 0
-        committedRealtimeItems.removeAll()
+        realtimeInputs.removeAll()
         awaitingAnswer = false
         requestedAnswer = nil
     }
@@ -1735,14 +1736,17 @@ final class VoiceModel {
         phase = .hearing
     }
 
-    private func resolveBargeInTranscript(_ text: String, on link: VoiceConnection) {
+    private func resolveBargeInTranscript(_ classification: VoiceBargeInPolicy.Classification, on link: VoiceConnection) {
         guard playbackInterruption == .tentative else { return }
-        switch VoiceBargeInPolicy.classify(text) {
+        switch classification {
         case .empty, .backchannel:
             clearBargeInMute(on: link)
             if !usesLive { awaitingAnswer = false }
             phase = .speaking
         case .stopCommand, .substantive:
+            if !usesLive, let activeResponse {
+                link.send(["type": "response.cancel", "response_id": activeResponse])
+            }
             interruptPlaybackForBargeIn(on: link)
         }
     }
@@ -2018,7 +2022,7 @@ final class VoiceModel {
                     return
                 }
                 appendLiveSpeech(text, audio: audio, itemID: itemID)
-                resolveBargeInTranscript(liveCallerSpeech.text, on: link)
+                resolveBargeInTranscript(VoiceBargeInPolicy.classify(liveCallerSpeech.text), on: link)
                 let utterance = Self.liveSpeechParts(liveCallerSpeech.text).filter { !Self.liveBackchannels.contains($0) }
                 if !liveCallerSpeech.alreadyHandled, Self.liveRequestsStop(utterance) {
                     trace("reply stop requested by recognized voice command")
@@ -2126,6 +2130,9 @@ final class VoiceModel {
                 return
             }
             if phase == .speaking {
+                if manualRealtimeTurns, let item = event["item_id"] as? String {
+                    realtimeInputs[item] = .awaitingBargeInTranscript
+                }
                 mutePlaybackPendingTranscript(on: link)
             } else {
                 phase = .hearing
@@ -2136,6 +2143,8 @@ final class VoiceModel {
                 openingCapture?.audio.confirmRemoteAudio(session: number, endMilliseconds: end)
             }
             guard !usesLive else { return }
+            // An overlapping utterance only starts a new turn once its transcript warrants a reply.
+            if let item = event["item_id"] as? String, realtimeInputs[item] == .awaitingBargeInTranscript { return }
             progressSync.beginTurn(at: lastActivity)
             phase = .thinking
             awaitingAnswer = true
@@ -2149,14 +2158,30 @@ final class VoiceModel {
                 return
             }
             guard manualRealtimeTurns, let item = event["item_id"] as? String, !item.isEmpty,
-                  committedRealtimeItems.insert(item).inserted else { return }
+                  realtimeInputs[item] == nil else { return }
+            realtimeInputs[item] = .handled
             pendingRealtimeTurns += 1
             flush()
         case "conversation.item.added":
             if (event["item"] as? [String: Any])?["role"] as? String == "user" { clock.heard = clock.heard ?? Date() }
-        case "conversation.item.input_audio_transcription.completed":
-            resolveBargeInTranscript(event["transcript"] as? String ?? "", on: link)
-            if let text = event["transcript"] as? String, !text.isEmpty {
+        case "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.failed":
+            let text = event["transcript"] as? String ?? ""
+            let classification = VoiceBargeInPolicy.classify(text)
+            if let item = event["item_id"] as? String, manualRealtimeTurns {
+                if realtimeInputs[item] == .awaitingBargeInTranscript {
+                    realtimeInputs[item] = .handled
+                    resolveBargeInTranscript(classification, on: link)
+                    if classification == .substantive || classification == .stopCommand {
+                        progressSync.beginTurn(at: lastActivity)
+                        clock = TurnClock(said: Date())
+                        pendingRealtimeTurns += 1
+                        flush()
+                    }
+                }
+            } else {
+                resolveBargeInTranscript(classification, on: link)
+            }
+            if !text.isEmpty {
                 lines.append(VoiceLine(role: .you, text: text.trimmingCharacters(in: .whitespacesAndNewlines)))
             }
         case "response.created":
