@@ -221,13 +221,18 @@ final class HomeShortcutsTests: XCTestCase {
             let preparation = await XCTWaiter.fulfillment(of: [ready], timeout: 3)
             print("Home shortcut readiness end: \(phase); result=\(preparation)")
         }
-        func accessibilityElement(in root: NSObject, identifier: String) -> NSObject? {
+        func accessibilityElement(in root: NSObject, identifier: String, describe: Bool = false) -> NSObject? {
             var pending = [root]
             var visited = Set<ObjectIdentifier>()
             let selector = NSSelectorFromString("accessibilityIdentifier")
+            var described = 0
             while let item = pending.popLast() {
                 guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
                 let id = item.responds(to: selector) ? item.perform(selector)?.takeUnretainedValue() as? String : nil
+                if describe, described < 40, id != nil || item.accessibilityLabel != nil {
+                    print("[DEBUG-home-window] node=\(type(of: item)); id=\(id ?? "nil"); label=\(item.accessibilityLabel ?? "nil"); button=\(item.accessibilityTraits.contains(.button)); frame=\(item.accessibilityFrame)")
+                    described += 1
+                }
                 if id == identifier && item.accessibilityTraits.contains(.button) { return item }
                 if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
                 if let children = item.accessibilityElements { pending.append(contentsOf: children.compactMap { $0 as? NSObject }) }
@@ -245,7 +250,25 @@ final class HomeShortcutsTests: XCTestCase {
         await settle("English Slack") {
             accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")?.accessibilityLabel?.hasPrefix("Slack") == true
         }
-        let slack = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio"))
+        let slackElement = accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")
+        if slackElement == nil {
+            print("[DEBUG-home-window] bounds=\(window.bounds); hostFrame=\(window.rootViewController?.view.frame ?? .zero); hostAttached=\(window.rootViewController?.view.window === window); appState=\(UIApplication.shared.applicationState.rawValue)")
+            print("[DEBUG-home-window] storeApps=\(HomeShortcutStore.shared.shortcuts.map { $0.app + ":" + $0.appName })")
+            _ = accessibilityElement(in: window, identifier: "", describe: true)
+            do {
+                let folder = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                    .appendingPathComponent("test-diagnostics", isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).pngData { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+                }
+                try image.write(to: folder.appendingPathComponent("home-missing-english-shortcut.png"))
+                print("[DEBUG-home-window] saved home-missing-english-shortcut.png")
+            } catch {
+                print("[DEBUG-home-window] screenshot error: \(error)")
+            }
+        }
+        let slack = try XCTUnwrap(slackElement)
         print("Home shortcut English label: \(slack.accessibilityLabel ?? "nil"); store language=\(AppLocalization.language)")
         XCTAssertTrue(slack.accessibilityActivate())
         XCTAssertEqual(picked.last, "Slack Tell the team I’m late")
