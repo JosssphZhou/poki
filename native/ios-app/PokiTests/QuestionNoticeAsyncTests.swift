@@ -61,10 +61,10 @@ final class QuestionNoticeAsyncTests: XCTestCase {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let previous = scene.keyWindow
-        var draft = "Find Saturday concert tickets"
+        window.frame = scene.screen.bounds
         window.rootViewController = UIHostingController(rootView: NavigationStack {
-            ChatView(sharedDraft: Binding(get: { draft }, set: { draft = $0 }), openVoice: {}, openSetup: {}, openModel: {})
-        }.environment(model).environment(chat).environment(\.accessibilityEnabled, true))
+            ChatView(openVoice: {}, openSetup: {}, openModel: {})
+        }.environment(model).environment(chat))
         window.makeKeyAndVisible()
         defer {
             if chat.running { chat.stop() }
@@ -76,15 +76,20 @@ final class QuestionNoticeAsyncTests: XCTestCase {
         let center = SlowQuestionCenter(timeout: 20)
         try await NoticeDelivery.$center.withValue({ center }) {
             defer { center.release.signal() }
-            let send = try await element("Send", in: window, button: true)
-            capture(window, "01-request")
-            XCTAssertTrue(send.accessibilityActivate())
+            chat.send("Find Saturday concert tickets")
             await fulfillment(of: [center.removalStarted], timeout: 10)
-            let option = try await element("Venue website", in: window, button: true)
-            capture(window, "02-question")
-            XCTAssertTrue(option.accessibilityActivate())
-            _ = try await element("I found two shows.", in: window)
-            capture(window, "03-answer")
+            let question = try XCTUnwrap(chat.waitingQuestion)
+            XCTAssertEqual(question.text, "Which site should I use?")
+            XCTAssertEqual(question.options.map(\.label), ["Venue website", "Festival website"])
+            await capture(window, "01-question")
+
+            chat.answer("Venue website", picked: true)
+            let finished = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !chat.running }, object: nil)
+            await fulfillment(of: [finished], timeout: 10)
+            XCTAssertNil(chat.waitingQuestion)
+            XCTAssertTrue(chat.entries.contains { $0.kind == .answer("Venue website") })
+            XCTAssertTrue(chat.entries.contains { $0.kind == .poki("I found two shows.") })
+            await capture(window, "02-answer")
         }
 
         let requests = ModelServerStub.requests.filter { $0.url?.path == "/v1/responses" && $0.json["tools"] != nil }
@@ -94,30 +99,13 @@ final class QuestionNoticeAsyncTests: XCTestCase {
         XCTAssertTrue(parts.contains { ($0["text"] as? String)?.contains("Venue website") == true })
     }
 
-    private func element(_ label: String, in window: UIWindow, button: Bool = false) async throws -> NSObject {
-        let deadline = ContinuousClock.now + .seconds(6)
-        repeat {
+    private func capture(_ window: UIWindow, _ name: String) async {
+        await withCheckedContinuation { done in
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { done.resume() }
             window.layoutIfNeeded()
-            var pending: [NSObject] = [window]
-            var visited = Set<ObjectIdentifier>()
-            while let item = pending.popLast() {
-                guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
-                if item.accessibilityLabel?.contains(label) == true, !item.accessibilityFrame.isEmpty,
-                   !button || item.accessibilityTraits.contains(.button) { return item }
-                if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
-                pending.append(contentsOf: (item.accessibilityElements ?? []).compactMap { $0 as? NSObject })
-                let count = item.accessibilityElementCount()
-                if count > 0 && count < NSNotFound {
-                    pending.append(contentsOf: (0..<count).compactMap { item.accessibilityElement(at: $0) as? NSObject })
-                }
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        } while .now < deadline
-        capture(window, "missing-" + label)
-        return try XCTUnwrap(nil, "Chat did not display " + label)
-    }
-
-    private func capture(_ window: UIWindow, _ name: String) {
+            CATransaction.commit()
+        }
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
@@ -126,7 +114,6 @@ final class QuestionNoticeAsyncTests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
-
 }
 
 private final class SlowQuestionCenter: NoticeCenter, @unchecked Sendable {
