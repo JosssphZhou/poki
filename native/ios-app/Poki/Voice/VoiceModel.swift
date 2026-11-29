@@ -2176,6 +2176,10 @@ final class VoiceModel {
                         clock = TurnClock(said: Date())
                         pendingRealtimeTurns += 1
                         flush()
+                    } else if phase == .hearing, playbackInterruption == .none {
+                        // Playback already ended while this overlapping input awaited transcription.
+                        phase = calls.contains { $0.state == .running } ? .thinking : .listening
+                        endIfDone()
                     }
                 }
             } else {
