@@ -246,6 +246,10 @@ final class HomeShortcutsTests: XCTestCase {
             return nil
         }
 
+        await settle("Simplified Chinese WeChat") {
+            accessibilityElement(in: window, identifier: "home.idea.com.tencent.xin")?.accessibilityLabel?.hasPrefix("微信") == true
+        }
+        _ = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.tencent.xin"), "Show the initial Chinese home page before changing its language")
         AppLocalization.shared.preference = "en"
         await settle("English Slack") {
             accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")?.accessibilityLabel?.hasPrefix("Slack") == true
