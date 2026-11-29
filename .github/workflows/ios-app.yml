@@ -475,6 +475,7 @@ jobs:
           {
             echo "UDID=$UDID"
             echo "RUNTIME=$RUNTIME"
+            echo "TYPE=$TYPE"
             echo "PADTYPE=$PADTYPE"
           } >> "$GITHUB_ENV"
           xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b
@@ -544,6 +545,16 @@ jobs:
           path: build/sim
           key: sim-signed-xcode27-${{ github.sha }}
 
+      - name: Boot App test simulator
+        run: |
+          set -euo pipefail
+          # Smoke checks and XCTest own separate simulators; only installation can be retried.
+          xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
+          xcrun simctl delete "$UDID" >/dev/null 2>&1 || true
+          native/ios-app/scripts/inprocess-sim/retry-flaky.sh \
+            native/ios-app/scripts/agent-chat-simulator.sh "$RUNTIME" "$TYPE" \
+            build/sim/Build/Products/Debug-iphonesimulator/Poki.app poki-app-tests
+
       # The app's own logic against a fake launcher: tunnel loss named to the agent, pairing
       # refusal and acceptance, the agent's view of the runner.
       - name: App unit tests (simulator)
@@ -555,11 +566,7 @@ jobs:
           trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
           X="$(xcode-select -p)/Platforms/iPhoneSimulator.platform/Developer"
           APP="$PWD/build/sim/Build/Products/Debug-iphonesimulator/Poki.app"
-          xcrun simctl terminate "$UDID" nz.zheha.poki >/dev/null 2>&1 || true
           xcrun simctl ui "$UDID" appearance light >/dev/null 2>&1 || true
-          # Reinstall so smoke-test defaults and dark mode do not leak into PokiTests.
-          xcrun simctl uninstall "$UDID" nz.zheha.poki >/dev/null 2>&1 || true
-          xcrun simctl install "$UDID" "$APP"
           # Setup's last item needs location; PokiTests check a simulator with every item done (app-tests.sh).
           xcrun simctl privacy "$UDID" grant location-always nz.zheha.poki
           xcrun simctl privacy "$UDID" revoke microphone nz.zheha.poki

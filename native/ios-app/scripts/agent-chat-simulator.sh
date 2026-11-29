@@ -1,13 +1,14 @@
 #!/bin/bash
-# Creates and installs one agent-chat simulator. A failed attempt owns its cleanup;
+# Creates and installs one simulator. A failed attempt owns its cleanup;
 # only a successful installation publishes the simulator for the following steps.
 set -euo pipefail
 RUNTIME="$1"
 TYPE="$2"
 APP="$3"
+NAME="${4:-poki-agent-chat}"
 : "${GITHUB_ENV:?GITHUB_ENV must name the workflow environment file}"
 
-UDID="$(xcrun simctl create poki-agent-chat "$TYPE" "$RUNTIME")"
+UDID="$(xcrun simctl create "$NAME" "$TYPE" "$RUNTIME")"
 cleanup() {
   local status=$?
   if [ "$status" -ne 0 ]; then
