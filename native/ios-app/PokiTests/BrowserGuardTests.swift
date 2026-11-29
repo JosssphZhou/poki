@@ -186,6 +186,24 @@ final class BrowserGuardTests: XCTestCase {
             "/second": "<html><title>Second fixture</title><body>Second result</body></html>",
         ])
         let browser = PokiBrowser.shared
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let previousFrame = browser.webView.frame
+        let previousTranslatesAutoresizingMask = browser.webView.translatesAutoresizingMaskIntoConstraints
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
+        window.rootViewController = UIHostingController(rootView: BrowserWebView(interactive: false))
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            browser.webView.removeFromSuperview()
+            browser.webView.translatesAutoresizingMaskIntoConstraints = previousTranslatesAutoresizingMask
+            browser.webView.frame = previousFrame
+            previousWindow?.makeKey()
+        }
+        XCTAssertTrue(browser.webView.window === window, "The browser fixture must be displayed before loading a page")
         print("[DEBUG-browser-host] before reopen loop: time=\(ProcessInfo.processInfo.systemUptime); frame=\(browser.webView.frame); parent=\(String(describing: browser.webView.superview.map { type(of: $0) })); windowHidden=\(String(describing: browser.webView.window?.isHidden)); inWindow=\(browser.webView.window != nil)")
         for index in 0..<20 {
             let path = index.isMultiple(of: 2) ? "/first" : "/second"
