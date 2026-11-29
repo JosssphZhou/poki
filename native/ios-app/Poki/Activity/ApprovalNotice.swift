@@ -10,7 +10,34 @@ protocol NoticeCenter {
 extension UNUserNotificationCenter: NoticeCenter {}
 
 enum NoticeDelivery {
+    enum Removal { case pending, delivered, both }
+
+    private static let queue = DispatchQueue(label: "poki.notifications", qos: .userInitiated)
     @TaskLocal static var center: @Sendable () -> any NoticeCenter = { UNUserNotificationCenter.current() }
+
+    static func post(_ request: UNNotificationRequest, replacing: Removal? = nil, validUntil: Date? = nil) {
+        enqueue { center in
+            if let validUntil, validUntil <= Date() { return }
+            if let replacing { remove(request.identifier, replacing, from: center) }
+            // add returns before the system has registered the request. Hold subsequent edits until then.
+            queue.suspend()
+            center.add(request) { _ in queue.resume() }
+        }
+    }
+
+    static func clear(_ id: String, _ removal: Removal) {
+        enqueue { center in remove(id, removal, from: center) }
+    }
+
+    private static func enqueue(_ work: @escaping @Sendable (any NoticeCenter) -> Void) {
+        let makeCenter = center
+        queue.async { work(makeCenter()) }
+    }
+
+    private static func remove(_ id: String, _ removal: Removal, from center: any NoticeCenter) {
+        if removal != .delivered { center.removePendingNotificationRequests(withIdentifiers: [id]) }
+        if removal != .pending { center.removeDeliveredNotifications(withIdentifiers: [id]) }
+    }
 }
 
 /// A time-sensitive notification that keeps an unanswered approval available after iOS collapses
@@ -50,7 +77,6 @@ enum ApprovalNotice {
     }
 
     static func post(_ approval: PendingApproval, after delay: TimeInterval = 0) {
-        guard approval.expires.timeIntervalSinceNow > delay else { return }
         let content = UNMutableNotificationContent()
         // The one question, as on the card: from the rules' kind, never the agent's words.
         content.title = approval.question
@@ -61,13 +87,11 @@ enum ApprovalNotice {
         content.threadIdentifier = "approvals"
         let trigger = delay > 0 ? UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false) : nil
         let request = UNNotificationRequest(identifier: "approval-\(approval.id)", content: content, trigger: trigger)
-        UNUserNotificationCenter.current().add(request)
+        NoticeDelivery.post(request, validUntil: approval.expires.addingTimeInterval(-delay))
     }
 
     static func clear(_ id: String) {
-        let center = UNUserNotificationCenter.current()
-        center.removeDeliveredNotifications(withIdentifiers: ["approval-\(id)"])
-        center.removePendingNotificationRequests(withIdentifiers: ["approval-\(id)"])
+        NoticeDelivery.clear("approval-\(id)", .both)
     }
 }
 
@@ -109,11 +133,11 @@ enum ConnectionNotice {
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         content.threadIdentifier = "connections"
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "connection-\(ask.id)", content: content, trigger: nil))
+        NoticeDelivery.post(UNNotificationRequest(identifier: "connection-\(ask.id)", content: content, trigger: nil))
     }
 
     @MainActor static func clear(_ ask: AppModel.ConnectionAsk) {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["connection-\(ask.id)"])
+        NoticeDelivery.clear("connection-\(ask.id)", .delivered)
     }
 }
 
@@ -127,13 +151,10 @@ enum PairingNotice {
         content.body = AppLocalization.text(LocalizedStringResource("Type it on the Pair with Poki screen in Settings."))
         content.sound = .default
         content.interruptionLevel = .timeSensitive
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        NoticeDelivery.post(UNNotificationRequest(identifier: id, content: content, trigger: nil), replacing: .delivered)
     }
     @MainActor static func clear() {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [id])
-        center.removeDeliveredNotifications(withIdentifiers: [id])
+        NoticeDelivery.clear(id, .both)
     }
 }
 
@@ -148,11 +169,10 @@ enum AttentionNotice {
         content.body = body
         content.sound = .default
         content.interruptionLevel = .timeSensitive
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        NoticeDelivery.post(UNNotificationRequest(identifier: id, content: content, trigger: nil), replacing: .delivered)
     }
     @MainActor static func clear() {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+        NoticeDelivery.clear(id, .delivered)
     }
 }
 
@@ -169,16 +189,11 @@ enum QuestionNotice {
         content.body = String(text.prefix(160))
         content.sound = .default
         content.interruptionLevel = .timeSensitive
-        let center = NoticeDelivery.center()
-        center.removePendingNotificationRequests(withIdentifiers: [id])
-        center.add(UNNotificationRequest(identifier: id, content: content,
-                                         trigger: UNTimeIntervalNotificationTrigger(timeInterval: after, repeats: false)),
-                   withCompletionHandler: nil)
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: after, repeats: false)
+        NoticeDelivery.post(UNNotificationRequest(identifier: id, content: content, trigger: trigger), replacing: .pending)
     }
 
     @MainActor static func cancel() {
-        let center = NoticeDelivery.center()
-        center.removePendingNotificationRequests(withIdentifiers: [id])
-        center.removeDeliveredNotifications(withIdentifiers: [id])
+        NoticeDelivery.clear(id, .both)
     }
 }
