@@ -7,6 +7,63 @@ import XCTest
 
 final class VoiceLinkAudioTests: XCTestCase {
     @MainActor
+    func testStalledMediaPathStartsAnotherOfferBeforeHandshakeTimeout() async throws {
+        let storage = try IsolatedTestStorage(prefix: "voice-stalled-media")
+        VoiceDirect.setEnabled(false, in: storage.storage)
+        let time = FakeTime()
+        let started = time.now
+        let service = LocalVoiceService()
+        let direct = LocalVoiceService()
+        let listening = expectation(description: "the selected Realtime session became ready")
+        direct.onOpen = { XCTAssertTrue(direct.send(["type": "session.created"])) }
+        let firstAnswer = expectation(description: "the default path received an answer without ICE candidates")
+        let nextOffer = expectation(description: "the Realtime service received a second offer while the first path was stalled")
+        var offerTimes: [TimeInterval] = []
+        LocalVoiceBridge.answer = { offer in
+            offerTimes.append(time.now.timeIntervalSince(started))
+            if offerTimes.count == 1 {
+                let answer = try await service.answer(offer)
+                firstAnswer.fulfill()
+                return answer.components(separatedBy: "\r\n")
+                    .filter { !$0.hasPrefix("a=candidate:") && $0 != "a=end-of-candidates" }
+                    .joined(separator: "\r\n")
+            }
+            nextOffer.fulfill()
+            return try await direct.answer(offer)
+        }
+        URLProtocol.registerClass(LocalVoiceBridge.self)
+        let voice = VoiceModel(
+            clearTap: { _, _, _ in .clear }, phoneTool: { _, _, _ in ("", false, nil) }, readyCue: { listening.fulfill() },
+            time: time.clock, recentAppAudio: { nil }, storage: storage.storage
+        )
+        defer {
+            direct.close()
+            service.close()
+            LocalVoiceBridge.answer = nil
+            URLProtocol.unregisterClass(LocalVoiceBridge.self)
+            try? storage.tearDown()
+        }
+        XCTAssertTrue(voice.setBridge("http://voice-health.test/voice/realtime-test-fixture"))
+        let call = Task { await voice.start() }
+        await fulfillment(of: [firstAnswer], timeout: 5)
+        await time.advance(0.25)
+        await fulfillment(of: [nextOffer], timeout: 2)
+        if offerTimes.count == 2 {
+            await fulfillment(of: [listening, direct.receivedAudio], timeout: 12)
+            XCTAssertEqual(voice.phase, .listening)
+            let packets = await direct.receivedAudioPackets()
+            XCTAssertGreaterThan(packets, 0)
+            let stalledPackets = await service.receivedAudioPackets()
+            XCTAssertEqual(stalledPackets, 0)
+        }
+        voice.stop()
+        call.cancel()
+        await time.advance(31)
+        _ = await call.value
+        XCTAssertEqual(offerTimes, [0, 0.25], "The second handshake must start within the stagger window")
+    }
+
+    @MainActor
     func testSubscriptionHandshakeTimeoutsKeepTheirStageInForegroundAndBackground() async throws {
         for (background, endsDuringHandshake) in [
             ("foreground", false), ("background", false), ("during connection", false), ("during connection", true)
@@ -27,6 +84,10 @@ final class VoiceLinkAudioTests: XCTestCase {
                 codex.startAnswer = { offer in
                     let attempt = codex.startCount - 1
                     XCTAssertTrue(offer.contains("v=0"), "The subscription service must receive a real SDP offer")
+                    guard requested.indices.contains(attempt) else {
+                        XCTFail("Unexpected additional subscription offer")
+                        throw CodexVoice.Failure.unavailable
+                    }
                     requested[attempt].fulfill()
                     await time.clock.sleep(.seconds(receivesAnswer ? 5 : 60))
                     try Task.checkCancellation()
@@ -66,6 +127,8 @@ final class VoiceLinkAudioTests: XCTestCase {
                 )
                 let start = Task { await voice.start() }
                 await fulfillment(of: [requested[0]], timeout: 2)
+                await time.advance(0.25)
+                XCTAssertEqual(codex.startCount, 1, "A pending subscription handshake must stay on one path")
                 if background == "during connection" {
                     NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
                 }
@@ -682,7 +745,9 @@ private final class LocalVoiceBridge: URLProtocol, @unchecked Sendable {
     private var loading: Task<Void, Never>?
 
     override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host() == "voice-health.test"
+        request.url?.host() == "voice-health.test" ||
+            (request.url?.absoluteString == "https://api.openai.com/v1/realtime/calls" &&
+             request.value(forHTTPHeaderField: "Authorization") == "Bearer local-realtime-fixture")
     }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
@@ -691,7 +756,11 @@ private final class LocalVoiceBridge: URLProtocol, @unchecked Sendable {
             do {
                 let body: Data
                 if request.url?.lastPathComponent == "token" {
-                    body = Data(#"{"live":true,"model":"local-voice","local_tools":[]}"#.utf8)
+                    if request.url?.pathComponents.contains("realtime-test-fixture") == true {
+                        body = Data(#"{"value":"local-realtime-fixture","model":"gpt-realtime","local_tools":[]}"#.utf8)
+                    } else {
+                        body = Data(#"{"live":true,"model":"local-voice","local_tools":[]}"#.utf8)
+                    }
                 } else {
                     var data = request.httpBody ?? Data()
                     if let stream = request.httpBodyStream {
@@ -704,9 +773,15 @@ private final class LocalVoiceBridge: URLProtocol, @unchecked Sendable {
                             data.append(buffer, count: count)
                         }
                     }
-                    let json = try JSONSerialization.jsonObject(with: data) as? [String: String]
-                    guard let offer = json?["sdp"], let answer = Self.answer else { throw VoiceError.noOffer }
-                    body = try JSONSerialization.data(withJSONObject: ["sdp": try await answer(offer)])
+                    guard let answer = Self.answer else { throw VoiceError.noOffer }
+                    if request.url?.lastPathComponent == "calls" {
+                        let sdp = try await answer(String(decoding: data, as: UTF8.self))
+                        body = Data(sdp.utf8)
+                    } else {
+                        let json = try JSONSerialization.jsonObject(with: data) as? [String: String]
+                        guard let offer = json?["sdp"] else { throw VoiceError.noOffer }
+                        body = try JSONSerialization.data(withJSONObject: ["sdp": try await answer(offer)])
+                    }
                 }
                 try Task.checkCancellation()
                 let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
