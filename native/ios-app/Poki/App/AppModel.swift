@@ -31,6 +31,30 @@ final class AppModel {
         if on, let relayAddress { core.start(relay: relayAddress) } else { core.stop() }
     }
     let loopback = LoopbackMonitor()
+    @ObservationIgnored lazy var loopbackRecovery = LoopbackRecovery(
+        active: { UIApplication.shared.applicationState == .active },
+        canRun: { [weak self] in self?.canAutoRecoverLoopback == true },
+        canInterrupt: { [weak self] in self?.canInterruptForLoopback($0) == true },
+        stillNeeded: { [weak self] in self?.needsLoopbackRecovery($0) == true },
+        status: { [weak self] in (self?.loopback.isWorking == true, self?.loopback.probeStartedAt) },
+        check: { [weak self] in self?.loopback.check() },
+        launch: { [weak self] in
+            guard let self else { return {} }
+            var background = UIBackgroundTaskIdentifier.invalid
+            let end: @MainActor () -> Void = {
+                guard background != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(background)
+                background = .invalid
+            }
+            background = UIApplication.shared.beginBackgroundTask(withName: "Poki Loopback Shortcut") {
+                Task { @MainActor in end() }
+            }
+            LoopbackShortcut.shared.listen(true, model: self)
+            UIApplication.shared.open(LoopbackShortcut.recoveryRun)
+            return end
+        },
+        onFailure: { [weak self] in self?.presentLoopbackFailure() }
+    )
     let tunnel = LoopbackTunnel()
     let background = BackgroundKeeper()
     let diskImage = DiskImageStore()
@@ -44,6 +68,7 @@ final class AppModel {
     private(set) var lastAction: String?
     private(set) var approvals: [PendingApproval] = []
     private(set) var pairing: PairingEvent?
+    private var pairingAttempt: UUID?
     private(set) var problem: String?
     /// The text the local connection last put in `problem` (another VPN is on), so only that is cleared.
     private var tunnelAttention: String?
@@ -146,9 +171,8 @@ final class AppModel {
         // A pairing made here writes the same file just before it reports `paired`, which handles it.
         guard there, !pairingUnderWay else { return }
         try? (storage.pairingFileURL as NSURL).setResourceValue(URLFileProtection.completeUntilFirstUserAuthentication, forKey: .fileProtectionKey)
-        setup.pairingFile = storage.pairingFileURL.path
         SetupVault.mirrorPairingFromContainer(storage: storage)
-        pairingTrouble = nil; pairingVerifiedAt = nil
+        pairingFileSaved(at: storage.pairingFileURL)
         log.add("pairing", "pairing file from Poki Setup found")
     }
     /// Why the phone refused the pairing the last time the runner started, until it is accepted again.
@@ -285,6 +309,12 @@ final class AppModel {
             guard let self, let path = self.pairingPath, self.loopback.isWorking else { return nil }
             return ["device_address": "10.7.0.1", "pairing_file": path, "host_name": "Poki"]
         }
+        signer.ensurePhoneConnection = { [weak self] automatic in
+            guard let self, self.pairingPath != nil else { return false }
+            if Self.onSimulator { return self.loopback.isWorking }
+            return await self.loopbackRecovery.restore(for: automatic ? .automaticSigning : .signing)
+        }
+        signer.loopbackRecoveryAttempted = { [weak self] in self?.loopbackRecovery.attemptedDuringOutage == true }
         InstalledApps.shared.phone = signer.phone
         signer.isIdle = { [weak self] in self?.signingIdle ?? false }
         signer.whyUnreachable = { [weak self] in self?.signerUnreachable ?? .loopback }
@@ -302,6 +332,43 @@ final class AppModel {
         if setup.loopback != .none { return setup.loopback }
         // The external app is the way (ESP-168); the built-in connection is only ever chosen.
         return .proxy
+    }
+
+    var canAutoRecoverLoopback: Bool {
+        !Self.onSimulator && setup.loopback == .proxy && LoopbackShortcut.shared.canRun && LoopbackShortcut.shared.isSetUp
+    }
+
+    private func canInterruptForLoopback(_ demand: LoopbackRecovery.Demand) -> Bool {
+        guard inFront, signer.installFinish == .idle, !pairingUnderWay,
+              !passcodeConfirmationPending, !inProcessPasscode, approvals.isEmpty, handoffText == nil else { return false }
+        if demand == .automation || demand == .signing || demand == .pairing { return true }
+        return !chatTaskActive && stepUnderWay == nil && outsideAgentsAtWork.isEmpty && endingTasks == 0 && !voice.isOn
+    }
+
+    private func needsLoopbackRecovery(_ demand: LoopbackRecovery.Demand) -> Bool {
+        switch demand {
+        case .screenHistory: return HistoryCapture.shared.needsLoopbackRecovery
+        case .automation: return automationNeedsLoopbackRecovery
+        case .pairing: return pairingRecovery != nil
+        case .automaticSigning, .signing: return pairingPath != nil && signer.installFinish == .idle
+        }
+    }
+
+    private func presentLoopbackFailure() {
+        guard loopbackRecovery.failurePending, UIApplication.shared.applicationState == .active else { return }
+        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive && $0.keyWindow != nil }?.keyWindow
+        guard var presenter = window?.rootViewController else { return }
+        while let next = presenter.presentedViewController { presenter = next }
+        guard !(presenter is UIAlertController), !presenter.isBeingDismissed else { return }
+        let alert = UIAlertController(
+            title: AppLocalization.text(LocalizedStringResource("Local Connection Not Restored")),
+            message: LoopbackRecovery.retryHelp,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: AppLocalization.text(LocalizedStringResource("OK")), style: .default))
+        presenter.present(alert, animated: true)
+        loopbackRecovery.dismissFailure()
     }
 
     /// look, do or status run here as a relay call would be (the Debug probe's end-to-end check).
@@ -710,7 +777,7 @@ final class AppModel {
     func cellularPreparation(imageMounted: Bool) -> CellularPreparation {
         if imageMounted { return .mounted }
         guard sessionOn, !ownerPaused else { return .automationOff }
-        guard setup.loopback != .none, loopback.isWorking else { return .needsLocalConnection }
+        guard setup.loopback != .none, loopback.isWorking || canAutoRecoverLoopback else { return .needsLocalConnection }
         guard automationPath == .inProcess, !probeDriven, inProcessSession == .idle,
               !chatTaskActive, stepUnderWay == nil, approvals.isEmpty, handoffText == nil,
               outsideAgentsAtWork.isEmpty, endingTasks == 0 else { return .busy }
@@ -834,6 +901,7 @@ final class AppModel {
                     self.log.add("runner", "the passcode for automation was not entered: Poki will not ask again until it is turned on again")
                 }
                 self.inProcessSession = ok ? .open : passcodeMissed ? .passcodeMissed : .failed(code: "\(result["code"] ?? "unknown")", detail: detail)
+                if !ok { self.recoverAutomationLoopback() }
             }
         }
     }
@@ -909,6 +977,8 @@ final class AppModel {
             }
         }
         loopback.resume()
+        recoverAutomationLoopback()
+        presentLoopbackFailure()
         // Swiped away, ended by iOS, or Poki turned on from the background (where iOS starts none):
         // the Live Activity comes back while Poki is on, so the next thing that needs the owner pops up.
         if sessionOn, !activity.isRunning {
@@ -1112,9 +1182,10 @@ final class AppModel {
         if let pairingCheck { return await pairingCheck.value }
         let task = Task { @MainActor [weak self] () -> Bool in
             guard let self else { return true }
-            defer { self.pairingCheck = nil }
+            defer { if !Task.isCancelled { self.pairingCheck = nil } }
             do {
                 _ = try await SignerBridge.call(["op": "udid", "device_address": "10.7.0.1", "pairing_file": path, "host_name": "Poki"])
+                guard !Task.isCancelled else { return true }
                 if self.pairingTrouble != nil { self.log.add("pairing", "check: accepted again") }
                 self.pairingTrouble = nil
                 self.servicesSilent = false
@@ -1123,6 +1194,7 @@ final class AppModel {
                 InstalledApps.shared.refreshSoon()
                 return true
             } catch {
+                guard !Task.isCancelled else { return true }
                 let text = error.localizedDescription
                 let code = (error as? SignerError)?.code
                 if code == "pairing" {
@@ -1426,6 +1498,7 @@ final class AppModel {
         return
         #else
         guard let launcherConfig else { return }
+        recoverAutomationLoopback()
         do {
             try launcher.start(config: launcherConfig) { [weak self] status in Task { @MainActor in self?.runnerChanged(status) } }
         } catch { runnerChanged(RunnerStatus(state: "failed", detail: "\(error)")) }
@@ -1606,6 +1679,7 @@ final class AppModel {
             && (automationPath != .inProcess || inProcessSession == .open)
             && (chatTaskActive || !outsideAgentsAtWork.isEmpty)
             && approvals.isEmpty && handoffText == nil
+            && activity.state.question == nil
             && !drivesDuoCompanion && activitySplitViewSession == nil
     }
 
@@ -1816,6 +1890,22 @@ final class AppModel {
         return runner.state == "failed" && ["loopback", "handshake", "unreachable"].contains(runner.code)
     }
 
+    private var automationNeedsLoopbackRecovery: Bool {
+        guard sessionOn, !runnerPaused, !hasOpenInProcessSession, !InProcessWDA.automationDeclined else { return false }
+        if automationPath == .runner || !imageMounted() { return true }
+        if runner.code == "local_ddi" {
+            guard case .failed(let code, _) = inProcessSession else { return false }
+            return !["open_poki_first", "open_under_way", "passcode_declined"].contains(code)
+        }
+        return !hasPhonePairing
+    }
+
+    private func recoverAutomationLoopback() {
+        guard !loopback.isWorking, automationNeedsLoopbackRecovery,
+              canInterruptForLoopback(.automation) else { return }
+        Task { await loopbackRecovery.restore(for: .automation) }
+    }
+
     /// The loopback came or went. Going: logged with the time, and the agent's status says so instead
     /// of "Checking pairing". Back: the launcher tries at once instead of waiting out its backoff
     /// (the runner dies with the tunnel, so every drop costs a restart).
@@ -1826,6 +1916,7 @@ final class AppModel {
         // Setup's loopback step is done and Turn on does not ask to choose one (0.2.8 build 91: the step
         // never let the owner continue although the loopback was on).
         if loopback.isWorking {
+            loopbackRecovery.connectionRestored()
             if setup.loopback == .none || builtInShouldYieldToExternal {
                 setup.loopback = .proxy
                 log.add("loopback", "10.7.0.1 answers already: the external connection is the recorded choice")
@@ -1834,6 +1925,7 @@ final class AppModel {
         }
         if !loopback.isWorking, new != .checking {
             loopbackDropped = true
+            HistoryCapture.shared.recoverLoopbackIfNeeded(self)
         }
         if wasWorking, !loopback.isWorking {
             retriedLocalDDIOnLoopback = false
@@ -1952,6 +2044,9 @@ final class AppModel {
             diskImage.redownload()
         }
         runner = status
+        if ["loopback", "unreachable", "handshake", "pairing_port"].contains(status.code) {
+            recoverAutomationLoopback()
+        }
         host.update(runner: coreState(of: status))
         // Readiness can satisfy an outstanding phone step; preparation alone leaves it idle.
         if status.state == "running" {
@@ -2255,7 +2350,7 @@ final class AppModel {
         if sessionOn {
             activity.update { state in
                 state.plan = nil
-                guard state.approval == nil, state.handoff == nil, state.phase == .idle || state.phase.isRunOutcome else { return }
+                guard state.approval == nil, state.handoff == nil, state.question == nil, state.phase == .idle || state.phase.isRunOutcome else { return }
                 state.phase = .working
                 state.headline = "Thinking"
                 state.since = Date()
@@ -2276,10 +2371,37 @@ final class AppModel {
         }
     }
 
+    /// The chat's model asked the owner something (ask_user) and waits: the Live Activity says so until
+    /// the answer comes, and one notification reminds the owner after ten minutes, never more.
+    func chatQuestionAsked(id: String, text: String) {
+        activity.update { state in
+            state.question = .init(id: id, text: String(text.prefix(160)), since: Date())
+            state.phase = .question
+        }
+        QuestionNotice.schedule(text: text)
+    }
+
+    /// The question was answered, or its task stopped: the run goes on, or ends as a stopped task does.
+    func chatQuestionEnded(id: String, answered: Bool) {
+        QuestionNotice.cancel()
+        activity.update { state in
+            guard state.question?.id == id else { return }
+            state.question = nil
+            guard state.phase == .question else { return }
+            // Unanswered (stopped) before any step: nothing ran, so nothing is left showing as working.
+            if !answered, state.stepCount == 0 {
+                state.phase = .idle; state.headline = "Waiting for agent"; state.since = nil
+            } else {
+                state.phase = .working
+                if answered { state.headline = "Thinking" }
+            }
+        }
+    }
+
     func chatWaitingForSplitView(_ waiting: Bool) {
         if waiting { lastShot = nil }
         activity.update { state in
-            guard state.phase == .working, state.approval == nil, state.handoff == nil else { return }
+            guard state.phase == .working, state.approval == nil, state.handoff == nil, state.question == nil else { return }
             if waiting { state.headline = "Waiting for Split View" }
             else if state.headline == "Waiting for Split View" { state.headline = "Continuing" }
         }
@@ -2294,7 +2416,7 @@ final class AppModel {
             // A turn that never touched the phone: nothing ran, so nothing is left showing as working.
             activity.update { state in
                 state.plan = nil
-                guard state.phase == .working, state.stepCount == 0, state.approval == nil, state.handoff == nil else { return }
+                guard state.phase == .working, state.stepCount == 0, state.approval == nil, state.handoff == nil, state.question == nil else { return }
                 state.phase = .idle; state.headline = "Waiting for agent"; state.since = nil
             }
             // The owner's own reply still reaches them when they are elsewhere (a task sent from a shortcut).
@@ -2590,10 +2712,22 @@ final class AppModel {
         try? FileManager.default.removeItem(at: storage.phonePairingFileURL)
         pairingFileSeen = true
         SetupVault.storePairing(data, storage: storage)
-        setup.pairingFile = storage.pairingFileURL.path
-        pairingTrouble = nil; pairingVerifiedAt = nil
-        pairingNote = AppLocalization.text(LocalizedStringResource("Pairing file received."))
+        pairingFileSaved(at: storage.pairingFileURL)
         log.add("pairing", "pairing file \(how)")
+    }
+
+    private func pairingFileSaved(at url: URL) {
+        if pairing != nil { cancelPairing() }
+        setup.pairingFile = url.path
+        resetPairingVerification()
+        pairingNote = nil
+    }
+
+    private func resetPairingVerification() {
+        pairingCheck?.cancel()
+        pairingCheck = nil
+        pairingTrouble = nil
+        pairingVerifiedAt = nil
     }
 
     private static func checkPairingFileFormat(_ data: Data) throws {
@@ -2763,18 +2897,49 @@ final class AppModel {
         }
     }
 
-    func startPairing() {
-        guard loopback.isWorking else {
-            pairing = .failed("Enable a local connection in Setup and wait for the connection check to pass, then try pairing again.")
-            return
+    private var pairingRecovery: UUID?
+
+    @discardableResult
+    func startPairing() async -> Bool {
+        guard !pairingUnderWay, pairingRecovery == nil else { return false }
+        if !loopback.isWorking {
+            let retriedAfterFailure = loopbackRecovery.attemptedDuringOutage
+            let pending = UUID()
+            pairingRecovery = pending
+            let connected = await loopbackRecovery.restore(for: .pairing)
+            guard pairingRecovery == pending else { return false }
+            pairingRecovery = nil
+            guard connected else {
+                if retriedAfterFailure {
+                    pairing = .failed(LoopbackRecovery.retryHelp)
+                } else if !loopbackRecovery.attemptedDuringOutage {
+                    pairing = .failed(AppLocalization.text(LocalizedStringResource("Enable a local connection in Setup and wait for the connection check to pass, then try pairing again.")))
+                }
+                return false
+            }
         }
+        let attempt = UUID()
+        do {
+            try pairer.start(hostName: "Poki", saveTo: storage.pairingFileURL) { [weak self] event in
+                Task { @MainActor in
+                    guard let self, self.pairingAttempt == attempt else { return }
+                    self.pairingChanged(event)
+                }
+            }
+        } catch {
+            pairing = .failed(AppLocalization.text(LocalizedStringResource("Could not start pairing. Try again.")))
+            log.add("pairing", "could not start: \(error)")
+            return false
+        }
+        pairingAttempt = attempt
         pairing = .advertising
-        // The code also comes as a banner (PairingNotice): ask for notifications now, while in front.
-        ApprovalNotice.requestPermission()
+        pairingNote = nil
+        PairingNotice.clear()
+        stopGuide()
         // Started now, while Poki is in front: the PIN arrives while the person is in Settings, when
         // iOS no longer lets Poki start a Live Activity.
-        activity.start(deviceName: deviceName)
         activity.update { $0.phase = .pairing; $0.pin = nil; $0.headline = "Pair in Settings" }
+        activity.start(deviceName: deviceName)
         // The person completes pairing in Settings. Keep the listener and Bonjour publication alive
         // there, before a regular Poki session can be started. Without it (audio can be busy, as in a
         // call) pairing still starts, as it did before the keep-alive.
@@ -2783,21 +2948,30 @@ final class AppModel {
         log.add("pairing", "staying on with location (\(background.allowed ? "allowed" : "not allowed yet")) and silent audio")
         do { try pairingKeepAlive.start() }
         catch { log.add("pairing", "keep-alive did not start (\(error.localizedDescription)); iOS may stop the pairing while Settings is open") }
-        do {
-            try pairer.start(hostName: "Poki", saveTo: storage.pairingFileURL) { [weak self] event in
-                Task { @MainActor in self?.pairingChanged(event) }
+        if !activity.isRunning {
+            let center = UNUserNotificationCenter.current()
+            if await center.notificationSettings().authorizationStatus == .notDetermined, pairingAttempt == attempt {
+                _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
             }
-        } catch { pairingChanged(.failed("\(error)")) }
+        }
+        return pairingAttempt == attempt && pairingUnderWay
     }
 
     func cancelPairing() {
         if pairingUnderWay { log.add("pairing", "stopped") }
+        pairingAttempt = nil
+        PairingNotice.clear()
+        pairingRecovery = nil
         pairer.cancel()
         pairingKeepAlive.stop()
         background.releasePairing()
         pairing = nil
-        activity.update { $0.pin = nil }
-        if !sessionOn { stopGuide(); activity.end() }
+        let state = activity.state
+        let failed = state.phase == .problem && state.label == "Pairing Failed"
+        guard state.phase == .pairing || (state.phase == .idle && state.headline == "Paired") || failed else { return }
+        if failed { AttentionNotice.clear() }
+        if !sessionOn { activity.end(dismissalPolicy: .immediate) }
+        activity.update { $0.phase = .idle; $0.pin = nil; $0.headline = "Waiting for agent"; $0.event = nil }
     }
 
     /// Waiting for Settings or showing a PIN: the listener, Bonjour and the keep-alive are running.
@@ -2811,7 +2985,7 @@ final class AppModel {
     /// The person left the pairing step in Poki (another tab, or another step): the pairing stops at
     /// once, and with it the background keep-alive. Going to Settings is not leaving.
     func leftPairing() {
-        guard pairingUnderWay else { return }
+        guard pairingUnderWay || pairingRecovery != nil else { return }
         // Only a move inside Poki counts. iOS can take pages down while Poki is in the background
         // (the person is in Settings typing the code) or while it comes back; that is not leaving.
         guard inFront, UIApplication.shared.applicationState == .active, Date().timeIntervalSince(cameToFront) > 2 else {
@@ -2823,17 +2997,16 @@ final class AppModel {
     }
 
     private func pairingChanged(_ event: PairingEvent) {
+        guard pairing != event else { return }
         pairing = event
         switch event {
         case .pin(let pin):
             // The PIN goes in the Live Activity, so it is visible while the user is in Settings.
             activity.start(deviceName: deviceName)
-            activity.update { $0.phase = .pairing; $0.pin = pin; $0.headline = "Pairing code" }
-            // A banner with the code as well: it drops down over Settings by itself, also when the Live
-            // Activity is off, was dismissed, or iOS holds back its alert.
-            PairingNotice.post(pin: pin)
+            activity.showPairingCode(pin)
             log.add("pairing", "code ready\(activity.isRunning ? "" : " (no Live Activity: \(activity.lastError ?? "unknown reason"))")")
         case .paired(let url):
+            pairingAttempt = nil
             PairingNotice.clear()
             pairingKeepAlive.stop()
             background.releasePairing()
@@ -2843,16 +3016,27 @@ final class AppModel {
                 SetupVault.storePairing(data, storage: storage)
                 try? data.write(to: storage.phonePairingFileURL, options: .completeFileProtectionUntilFirstUserAuthentication)
             }
-            pairingTrouble = nil; pairingVerifiedAt = nil
+            resetPairingVerification()
             log.add("pairing", "paired on the phone")
             activity.update { $0.phase = .idle; $0.pin = nil; $0.headline = "Paired" }
-            if !sessionOn { Task { try? await Task.sleep(for: .seconds(4)); if !self.sessionOn { self.activity.end() } } }
+            if !sessionOn {
+                Task {
+                    try? await Task.sleep(for: .seconds(4))
+                    if !self.sessionOn, self.pairing == event, self.activity.state.phase == .idle { self.activity.end() }
+                }
+            }
         case .failed(let why):
+            pairingAttempt = nil
             PairingNotice.clear()
             pairingKeepAlive.stop()
             background.releasePairing()
             activity.update { $0.phase = .problem; $0.pin = nil; $0.label = "Pairing Failed"; $0.headline = Self.firstPart(why) }
-            if !sessionOn { Task { try? await Task.sleep(for: .seconds(8)); if !self.sessionOn { self.activity.end() } } }
+            if !sessionOn {
+                Task {
+                    try? await Task.sleep(for: .seconds(8))
+                    if !self.sessionOn, self.pairing == event, self.activity.state.label == "Pairing Failed" { self.activity.end() }
+                }
+            }
         case .advertising: break
         }
     }
@@ -2864,20 +3048,20 @@ final class AppModel {
     func guide(_ step: SetupStep) {
         guiding = step
         guard !sessionOn else { return }
-        activity.start(deviceName: deviceName)
         let steps = SetupStep.shown
         activity.update {
             $0.phase = .setup
             $0.headline = "Setting up Poki"
             $0.guide = .init(number: (steps.firstIndex(of: step) ?? 0) + 1, count: steps.count, title: step.activityTitle)
         }
+        activity.start(deviceName: deviceName)
     }
 
     func stopGuide() {
         guard guiding != nil else { return }
         guiding = nil
-        activity.update { $0.guide = nil }
         if !sessionOn, activity.state.phase == .setup { activity.end() }
+        activity.update { $0.guide = nil }
     }
 
     func isDone(_ step: SetupStep) -> Bool {
