@@ -165,6 +165,20 @@ struct TestingOptionsView: View {
                 }
                 .settingsFooter()
             }
+            Section {
+                Toggle("Automatic Unlock", isOn: $model.automaticUnlockExperiment)
+                    .accessibilityIdentifier("testing.automaticUnlock")
+            } header: {
+                Group {
+                    Text("Experimental Feature")
+                }
+                .settingsHeader()
+            } footer: {
+                Group {
+                    Text("Off by default. Shows Automatic Unlock in Connection settings and the status menu. Once you save your passcode there, Poki can unlock this iPhone for tasks you start in Poki.")
+                }
+                .settingsFooter()
+            }
             // Apps by name and the read that comes when the screen settles: on unless turned off here.
             SpeedTestingSection()
             // The in-process path's switch and probes (ESP-173, ESP-175).

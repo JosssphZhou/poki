@@ -1951,8 +1951,12 @@ final class InProcessPasscodeTests: XCTestCase {
     #if targetEnvironment(simulator)
     func testNewLocalTaskUnlocksAfterStopWhileTheOldTaskStaysStopped() async throws {
         try XCTSkipUnless(!model.autoUnlock.enabled, "Use a simulator without a saved automatic unlock setting")
+        model.automaticUnlockExperiment = true
         try model.autoUnlock.save("135790")
-        defer { try? model.autoUnlock.disable() }
+        defer {
+            try? model.autoUnlock.disable()
+            model.automaticUnlockExperiment = false
+        }
         await openSessionForATask()
         let stoppedTask = try XCTUnwrap(model.host.automationCancellation)
         model.stopFromOutside(AppModel.liveActivityStop)

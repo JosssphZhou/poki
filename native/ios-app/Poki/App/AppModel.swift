@@ -249,9 +249,18 @@ final class AppModel {
 
     let host = AppCoreHost()
     let autoUnlock = AutoUnlock()
-    // The 0.4.7 candidate keeps Automatic Unlock off, including existing opt-ins.
-    nonisolated static let automaticUnlockAvailable = false
-    var supportsAutoUnlock: Bool { Self.automaticUnlockAvailable && UIDevice.current.userInterfaceIdiom == .phone }
+    /// Automatic Unlock is experimental and off unless the owner turns it on in Testing Options.
+    /// While it is off the setting is hidden and a saved opt-in never unlocks.
+    nonisolated static let automaticUnlockExperimentKey = "deviceUnlock.experiment"
+    nonisolated static var automaticUnlockAvailable: Bool { UserDefaults.standard.bool(forKey: automaticUnlockExperimentKey) }
+    var automaticUnlockExperiment = AppModel.automaticUnlockAvailable {
+        didSet {
+            guard automaticUnlockExperiment != oldValue else { return }
+            UserDefaults.standard.set(automaticUnlockExperiment, forKey: Self.automaticUnlockExperimentKey)
+            log.add("auto-unlock", "experiment: \(automaticUnlockExperiment ? "on" : "off")")
+        }
+    }
+    var supportsAutoUnlock: Bool { automaticUnlockExperiment && UIDevice.current.userInterfaceIdiom == .phone }
     /// Poki Runner or Poki's own process, fixed for this launch (Debug tab).
     let automationPath = AutomationPath.current
     private let core: LiveCore
@@ -495,11 +504,13 @@ final class AppModel {
         host.onConsent { [weak self] client, callback, connector in
             await self?.askToConnect(client: client, callback: callback, connector: connector) ?? false
         }
-        if transport == nil, supportsAutoUnlock {
+        // Registered whatever the experiment says, which is read at each request: turning it on
+        // needs no relaunch, and turning it off stops the next request.
+        if transport == nil, UIDevice.current.userInterfaceIdiom == .phone {
             host.onAutoUnlock { [weak self] timeout in
                 await self?.unlockForLocalTask(timeout: timeout) ?? false
             }
-            log.add("auto-unlock", "handler registered for \(automationPath.rawValue)")
+            log.add("auto-unlock", "handler registered for \(automationPath.rawValue); experiment \(automaticUnlockExperiment ? "on" : "off")")
         } else {
             log.add("auto-unlock", transport != nil ? "handler not registered for custom transport" : "handler not registered on this device")
         }
@@ -628,6 +639,7 @@ final class AppModel {
     }
 
     private func unlockForLocalTask(timeout: Double) async -> Bool {
+        guard supportsAutoUnlock else { return false }
         // Stop revokes the old task's scope. A new task can unlock before it wakes automation.
         guard !PhoneOperationCancellation.stopped, sessionOn, ChatModel.delegatedBusy == nil, approvals.isEmpty,
               !passcodeConfirmationPending, !InProcessWDA.automationDeclined else {
