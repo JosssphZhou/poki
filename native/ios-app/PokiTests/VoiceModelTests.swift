@@ -359,6 +359,8 @@ private final class FakeSubscriptionVoice: SubscriptionVoice {
     private var onTool: ((String, String) async -> PhoneAnswer)?
     private(set) var prepareCount = 0
     private(set) var startCount = 0
+    var startAnswer: (@MainActor (String) async throws -> String)?
+
     func prepare(onEvent: @escaping (String, [String: Any]) -> Void, onTool: @escaping (String, String) async -> PhoneAnswer) async throws {
         prepareCount += 1
         self.onEvent = onEvent
@@ -366,6 +368,7 @@ private final class FakeSubscriptionVoice: SubscriptionVoice {
     }
     func start(offer: String) async throws -> String {
         startCount += 1
+        if let startAnswer { return try await startAnswer(offer) }
         return "fixture-sdp-answer"
     }
     func stop() { onEvent = nil; onTool = nil }
@@ -5111,6 +5114,34 @@ extension VoiceModelTests {
             XCTAssertTrue(audio.textTasks.isEmpty, "media context send failure must not call openingSpeech.sendText (live=\(live))")
             XCTAssertEqual(h.voice.phase, .lost(TalkState.connectionLost))
             h.voice.stop()
+        }
+    }
+
+    func testSubscriptionHandshakeRemainsSingleWhileRealtimeBackupWouldStart() async throws {
+        try await withChatGPTSelected { storage in
+            let time = FakeTime()
+            let codex = FakeSubscriptionVoice()
+            let started = expectation(description: "the subscription sent its offer")
+            let (answers, deliver) = AsyncStream<String>.makeStream()
+            codex.startAnswer = { _ in
+                started.fulfill()
+                for await answer in answers { return answer }
+                throw CancellationError()
+            }
+            let h = Harness(time: time, codex: codex, storage: storage)
+            let call = Task { await h.voice.start() }
+            defer {
+                deliver.finish()
+                call.cancel()
+                h.voice.stop()
+            }
+            await fulfillment(of: [started], timeout: 2)
+            await time.advance(0.3)
+            XCTAssertEqual(codex.startCount, 1)
+            XCTAssertEqual(h.links.count, 1)
+            deliver.yield("fixture-sdp-answer")
+            await call.value
+            XCTAssertEqual(codex.startCount, 1)
         }
     }
 

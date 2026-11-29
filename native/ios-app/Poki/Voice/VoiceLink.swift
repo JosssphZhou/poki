@@ -5,6 +5,8 @@ import WebRTC
 /// What VoiceModel talks through: a VoiceLink in the app, a recorded conversation in tests.
 protocol VoiceConnection: AnyObject, Sendable {
     @MainActor func connect(secret: String, base: URL?, microphone: Bool, direct: Bool) async throws
+    @MainActor func connectRealtime(secret: String, base: URL?, microphone: Bool, direct: Bool,
+                                    onOpen: (@MainActor () throws -> Void)?) async throws
     @MainActor func connectLive(microphone: Bool, direct: Bool, exchange: (String) async throws -> String) async throws
     @MainActor func startOpeningCapture(session: Int) throws -> OpeningVoiceCapture?
     @MainActor func useOpeningCapture(_ capture: OpeningVoiceCapture?)
@@ -18,6 +20,12 @@ protocol VoiceConnection: AnyObject, Sendable {
 }
 
 extension VoiceConnection {
+    @MainActor func connectRealtime(secret: String, base: URL?, microphone: Bool, direct: Bool,
+                                    onOpen: (@MainActor () throws -> Void)?) async throws {
+        try await connect(secret: secret, base: base, microphone: microphone, direct: direct)
+        try onOpen?()
+    }
+
     func connectLive(microphone: Bool, direct: Bool, exchange: (String) async throws -> String) async throws { throw VoiceError.noWebRTC }
     func startOpeningCapture(session: Int) throws -> OpeningVoiceCapture? { nil }
     func useOpeningCapture(_ capture: OpeningVoiceCapture?) {}
@@ -47,16 +55,25 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     private static let directFactory: RTCPeerConnectionFactory = {
         _ = factory // the audio session configuration above, set once
         let direct = RTCPeerConnectionFactory()
+        excludeVPN(from: direct)
+        return direct
+    }()
+
+    private static func excludeVPN(from factory: RTCPeerConnectionFactory) {
         let options = RTCPeerConnectionFactoryOptions()
         options.ignoreVPNNetworkAdapter = true
         options.ignoreLoopbackNetworkAdapter = true
-        direct.setOptions(options)
-        return direct
-    }()
+        factory.setOptions(options)
+    }
     #if DEBUG
     /// Test runs: WebRTC's own audio device would set up a voice-chat audio session, and iOS would ask
     /// for the microphone. This one never touches audio; the model's voice is received and dropped.
     private static let silentFactory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: nil, audioDevice: SilentAudioDevice())
+    private static let silentDirectFactory: RTCPeerConnectionFactory = {
+        let factory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: nil, audioDevice: SilentAudioDevice())
+        excludeVPN(from: factory)
+        return factory
+    }()
     #endif
 
     private let onEvent: @MainActor ([String: Any]) -> Void
@@ -76,6 +93,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     private var closing = false
     /// Until the connection is open, a failure is connect's to report (it may try again), not a loss.
     private var opened = false
+    @MainActor private var bufferedRealtimeEvents: [[String: Any]]?
     private var negotiatedMaxMessageBytes: Int?
 
     var maxDataChannelMessageBytes: Int? {
@@ -147,7 +165,12 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     /// `base`: the Realtime API's address the secret is for, OpenAI's when nil.
     @MainActor
     func connect(secret: String, base: URL? = nil, microphone: Bool = true, direct: Bool = false) async throws {
-        try await connectLive(microphone: microphone, direct: direct) { sdp in
+        try await connectRealtime(secret: secret, base: base, microphone: microphone, direct: direct, onOpen: nil)
+    }
+
+    @MainActor func connectRealtime(secret: String, base: URL?, microphone: Bool, direct: Bool,
+                                    onOpen: (@MainActor () throws -> Void)?) async throws {
+        try await open(microphone: microphone, direct: direct, onOpen: onOpen) { sdp in
             var request = URLRequest(url: (base ?? URL(string: "https://api.openai.com/v1")!).appending(path: "realtime/calls"), timeoutInterval: 20)
             request.httpMethod = "POST"
             request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
@@ -164,18 +187,21 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
 
     @MainActor
     func connectLive(microphone: Bool, direct: Bool, exchange: (String) async throws -> String) async throws {
+        try await open(microphone: microphone, direct: direct, onOpen: nil, exchange: exchange)
+    }
+
+    @MainActor
+    private func open(microphone: Bool, direct: Bool, onOpen: (@MainActor () throws -> Void)?,
+                      exchange: (String) async throws -> String) async throws {
+        try Task.checkCancellation()
+        bufferedRealtimeEvents = onOpen == nil ? nil : []
         let factory: RTCPeerConnectionFactory
         if let openingCapture {
             factory = openingCapture.factory
-            if direct {
-                let options = RTCPeerConnectionFactoryOptions()
-                options.ignoreVPNNetworkAdapter = true
-                options.ignoreLoopbackNetworkAdapter = true
-                factory.setOptions(options)
-            }
+            if direct { Self.excludeVPN(from: factory) }
         } else {
         #if DEBUG
-            factory = !microphone ? Self.silentFactory : direct ? Self.directFactory : Self.factory
+            factory = microphone ? (direct ? Self.directFactory : Self.factory) : (direct ? Self.silentDirectFactory : Self.silentFactory)
         #else
             factory = direct ? Self.directFactory : Self.factory
         #endif
@@ -189,15 +215,25 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         config.continualGatheringPolicy = .gatherContinually
         guard let peer = factory.peerConnection(with: config, constraints: constraints, delegate: self) else { throw VoiceError.noWebRTC }
         self.peer = peer
-        if microphone {
+        func microphoneTrack() throws -> RTCAudioTrack {
             // The opening audio unit keeps the session active across connection attempts.
             if openingCapture?.audio.activeAudioUnitGeneration == nil || !RTCAudioSession.sharedInstance().isActive {
                 try Self.activateAudioSession(configure: true)
                 holdsAudioSession = true
             }
             let mic = factory.audioTrack(with: factory.audioSource(with: constraints), trackId: "poki-mic")
-            peer.add(mic, streamIds: ["poki-voice"])
             diagnostics?("microphone track enabled; \(Self.audioSession())")
+            return mic
+        }
+        var pendingSender: RTCRtpSender?
+        if microphone, onOpen != nil {
+            let media = RTCRtpTransceiverInit()
+            media.direction = .sendRecv
+            media.streamIds = ["poki-voice"]
+            guard let sender = peer.addTransceiver(of: .audio, init: media)?.sender else { throw VoiceError.noWebRTC }
+            pendingSender = sender
+        } else if microphone {
+            peer.add(try microphoneTrack(), streamIds: ["poki-voice"])
         } else {
             let receiveOnly = RTCRtpTransceiverInit()
             receiveOnly.direction = .recvOnly
@@ -215,6 +251,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             peer.setLocalDescription(offer) { error in if let error { done.resume(throwing: error) } else { done.resume() } }
         }
+        try Task.checkCancellation()
         let answer = try await exchange(offer.sdp)
         // The largest event the data channel takes (64 KiB when the answer names none): a screenshot must fit.
         let parsedSize = Self.parseMaxMessageSize(in: answer)
@@ -228,6 +265,15 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         while channel?.readyState != .open {
             if Date() > deadline || peer.connectionState == .failed { throw VoiceError.noPath(Self.describe(peer.iceConnectionState)) }
             try await Task.sleep(for: .milliseconds(20))
+        }
+        try Task.checkCancellation()
+        try onOpen?()
+        if let pendingSender { pendingSender.track = try microphoneTrack() }
+        let pending = bufferedRealtimeEvents
+        bufferedRealtimeEvents = nil
+        for event in pending ?? [] {
+            guard self.peer === peer else { throw CancellationError() }
+            onEvent(event)
         }
         lock.withLock { opened = true }
         if microphone { diagnoseCapture() }
@@ -316,6 +362,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
 
     @MainActor
     func close() {
+        bufferedRealtimeEvents = nil
         lock.withLock {
             closing = true
             negotiatedMaxMessageBytes = nil
@@ -352,8 +399,14 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
 
     func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
         guard let event = try? JSONSerialization.jsonObject(with: buffer.data) as? [String: Any] else { return }
-        let onEvent = onEvent
-        Task { @MainActor in onEvent(event) }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if bufferedRealtimeEvents != nil {
+                bufferedRealtimeEvents?.append(event)
+            } else {
+                onEvent(event)
+            }
+        }
     }
 
     // MARK: RTCPeerConnectionDelegate

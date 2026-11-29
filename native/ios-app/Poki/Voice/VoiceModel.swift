@@ -49,6 +49,12 @@ struct VoiceBridge: Equatable {
             case value, model, local_tools, live, base
             case templateVersion = "template_version"
         }
+
+        var isOpenAIRealtime: Bool {
+            guard live != true, value != nil else { return false }
+            guard let base else { return true }
+            return URL(string: base)?.absoluteURL.standardized == VoiceAccount.openai.base
+        }
     }
     private struct SDPAnswer: Decodable { let sdp: String }
     private struct ScreenDescription: Decodable { let text: String }
@@ -923,6 +929,7 @@ final class VoiceModel {
     /// Opens the connection for one session: events, then why it closed.
     private let connection: @MainActor (@escaping @MainActor ([String: Any]) -> Void, @escaping @MainActor (String) -> Void) -> VoiceConnection
     private var connectionAttempt: Int?
+    @ObservationIgnored private var connectionRace: VoiceConnectionRace?
     private let time: VoiceClock
     @ObservationIgnored private var lifecycleObservers: [NSObjectProtocol] = []
     private let openingSpeech: OpeningSpeech
@@ -1412,8 +1419,7 @@ final class VoiceModel {
         let initialMode = resolveStartupMode(for: nil)
         startupMode = initialMode
         startupTemplateVersion = resolveStartupTemplateVersion(for: initialMode, token: nil)
-        func makeLink(attempt: Int, direct: Bool) -> VoiceConnection {
-            connectionAttempt = attempt
+        func makeLink(attempt: Int, direct: Bool, activate: Bool = true) -> VoiceConnection {
             let link = connection({ [weak self] event in
                 guard !subscription, let self, self.session == number, self.connectionAttempt == attempt else { return }
                 self.handle(event, session: number)
@@ -1421,14 +1427,17 @@ final class VoiceModel {
                 guard let self, self.session == number, self.connectionAttempt == attempt else { return }
                 self.closed(reason, session: number)
             })
-            self.link = link
-            trace("connection opening, excludes VPN interfaces: \(direct)")
+            if activate {
+                connectionAttempt = attempt
+                self.link = link
+            }
+            log.add("voice", "session \(number) connection \(attempt): connection opening, excludes VPN interfaces: \(direct)")
             if microphone {
                 link.diagnose { [log] line in log.add("voice", "session \(number) connection \(attempt): \(line)") }
             }
             return link
         }
-        func connect(_ link: VoiceConnection, _ token: VoiceBridge.Token, direct: Bool) async throws {
+        func recordStartupConfiguration(_ token: VoiceBridge.Token) {
             usesLive = token.live == true
             localTools = Set(token.local_tools)
             let mode = resolveStartupMode(for: token)
@@ -1436,6 +1445,9 @@ final class VoiceModel {
             startupMode = mode
             startupTemplateVersion = templateVersion
             log.add("voice", VoiceBehaviorSpec.startupLogLine(templateVersion: templateVersion, mode: mode, commitState: rehearsing ? .queued : .submitted))
+        }
+        func connect(_ link: VoiceConnection, _ token: VoiceBridge.Token, direct: Bool) async throws {
+            recordStartupConfiguration(token)
             if subscription {
                 try await link.connectLive(microphone: microphone, direct: direct) { sdp in
                     try await codex.start(offer: sdp)
@@ -1477,7 +1489,7 @@ final class VoiceModel {
                     openingSpeechAuthorized = authorized
                 }
             }
-            var token = try await configuration()
+            let token = try await configuration()
             // Ended (End, or the button again) while the key was exchanged.
             guard number == session else { return nil }
             if cancelClaimedSessionIfNeeded() { return nil }
@@ -1488,24 +1500,55 @@ final class VoiceModel {
                 lastActivity = time.now()
                 watchForStall(session: number)
             }
-            do {
-                let first = openingLink ?? makeLink(attempt: 1, direct: false)
-                try await connect(first, token, direct: false)
-            } catch VoiceError.noPath {
-                // No path opened: once more, off VPN interfaces (Poki's loopback, a proxy
-                // app) and with a fresh key, before telling the owner.
-                guard number == session else { return nil }
-                if cancelClaimedSessionIfNeeded() { return nil }
-                closeConnection("network path failed; retrying without VPN interfaces")
-                ready = false
-                phase = .connecting
-                if subscription { codex.stop() }
-                token = try await configuration()
-                guard number == session else { return nil }
-                if cancelClaimedSessionIfNeeded() { return nil }
-                let second = makeLink(attempt: 2, direct: true)
-                second.useOpeningCapture(openingCapture)
-                try await connect(second, token, direct: true)
+            let first = openingLink ?? makeLink(attempt: 1, direct: false)
+            if !subscription, !rehearsing, account == nil || account == .openai, token.isOpenAIRealtime {
+                let race = VoiceConnectionRace(first: first)
+                connectionRace = race
+                connectionAttempt = nil
+                link = nil
+                defer { if connectionRace === race { connectionRace = nil } }
+                try await race.run(time: time) { [self] direct in
+                    let candidate: VoiceConnection
+                    let ticket: VoiceBridge.Token
+                    if direct {
+                        candidate = makeLink(attempt: 2, direct: true, activate: false)
+                        race.addDirect(candidate)
+                        candidate.useOpeningCapture(openingCapture)
+                        ticket = try await configuration()
+                    } else {
+                        candidate = first
+                        ticket = token
+                    }
+                    try Task.checkCancellation()
+                    guard ticket.isOpenAIRealtime, let secret = ticket.value else { throw VoiceError.noBridge }
+                    try await candidate.connectRealtime(secret: secret, base: ticket.base.flatMap(URL.init(string:)),
+                                                        microphone: microphone, direct: direct) { [self] in
+                        try race.select(direct: direct)
+                        link = candidate
+                        connectionAttempt = direct ? 2 : 1
+                        recordStartupConfiguration(ticket)
+                        candidate.setRemoteVolume(muted ? 0 : 1)
+                    }
+                }
+            } else {
+                do {
+                    try await connect(first, token, direct: false)
+                } catch VoiceError.noPath {
+                    // No path opened: once more, off VPN interfaces (Poki's loopback, a proxy
+                    // app) and with a fresh key, before telling the owner.
+                    guard number == session else { return nil }
+                    if cancelClaimedSessionIfNeeded() { return nil }
+                    closeConnection("network path failed; retrying without VPN interfaces")
+                    ready = false
+                    phase = .connecting
+                    if subscription { codex.stop() }
+                    let retryToken = try await configuration()
+                    guard number == session else { return nil }
+                    if cancelClaimedSessionIfNeeded() { return nil }
+                    let second = makeLink(attempt: 2, direct: true)
+                    second.useOpeningCapture(openingCapture)
+                    try await connect(second, retryToken, direct: true)
+                }
             }
             guard number == session, liveCloseTimeout == nil, let link else { return nil }
             if cancelClaimedSessionIfNeeded() { return nil }
@@ -1751,6 +1794,8 @@ final class VoiceModel {
     }
 
     private func closeConnection(_ reason: String) {
+        connectionRace?.cancel()
+        connectionRace = nil
         guard let link, let attempt = connectionAttempt else { return }
         trace("connection closing: \(reason)")
         connectionAttempt = nil
