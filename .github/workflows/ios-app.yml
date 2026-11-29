@@ -544,19 +544,6 @@ jobs:
           path: build/sim
           key: sim-signed-xcode27-${{ github.sha }}
 
-      - name: Enumerate App unit tests
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          xcodebuild test-without-building \
-            -project native/ios-app/Poki.xcodeproj -scheme Poki -configuration Debug \
-            -destination "id=$UDID" -derivedDataPath build/sim \
-            -only-testing:PokiTests -enumerate-tests \
-            -test-enumeration-style flat -test-enumeration-format json \
-            -test-enumeration-output-path "$PWD/build/app-test-inventory.json" \
-            2>&1 | tee build/app-test-enumeration.log
-          test -s build/app-test-inventory.json
-
       # The app's own logic against a fake launcher: tunnel loss named to the agent, pairing
       # refusal and acceptance, the agent's view of the runner.
       - name: App unit tests (simulator)
@@ -668,5 +655,4 @@ jobs:
           name: app-build-log
           path: |
             build/app-*.log
-            build/app-test-inventory.json
             build/tests.log
