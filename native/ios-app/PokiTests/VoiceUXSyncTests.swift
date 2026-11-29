@@ -428,18 +428,23 @@ final class VoiceUXSyncTests: XCTestCase {
         try ModelKeys.save("voice-test-key", for: .openai, storage: storage.storage)
         ModelCatalog.setVoice(ModelCatalog.voiceRealtime, on: true, for: .openai, storage: storage.storage)
         ModelCatalog.setVoiceModelID(ModelCatalog.voiceRealtime, for: .openai, storage: storage.storage)
-        let (voice, currentLink) = makeVoice(time: FakeTime())
-        defer { voice.stop() }
-        await voice.start()
-        let session = try XCTUnwrap(OpenAIStub.session)
-        let input = try XCTUnwrap((session["audio"] as? [String: Any])?["input"] as? [String: Any])
-        let detection = try XCTUnwrap(input["turn_detection"] as? [String: Any])
-        let autoInterrupt = try XCTUnwrap(detection["interrupt_response"] as? Bool)
-        XCTAssertEqual(detection["create_response"] as? Bool, false)
-        let link = currentLink()
-        link.play(["type": "session.created", "session": session])
+        let scenarios = [
+            ("mid-reply", "嗯", false), ("transcript-first", "嗯", false),
+            ("playback-first", "嗯", false), ("request", "改查明天的票", true)
+        ]
+        for (item, transcript, shouldCancel) in scenarios {
+            let clock = FakeTime()
+            let (voice, currentLink) = makeVoice(time: clock)
+            defer { voice.stop() }
+            await voice.start()
+            let session = try XCTUnwrap(OpenAIStub.session)
+            let input = try XCTUnwrap((session["audio"] as? [String: Any])?["input"] as? [String: Any])
+            let detection = try XCTUnwrap(input["turn_detection"] as? [String: Any])
+            let autoInterrupt = try XCTUnwrap(detection["interrupt_response"] as? Bool)
+            XCTAssertEqual(detection["create_response"] as? Bool, false)
+            let link = currentLink()
+            link.play(["type": "session.created", "session": session])
 
-        for (item, transcript, shouldCancel) in [("ack", "嗯", false), ("request", "改查明天的票", true)] {
             let reply = "reply-\(item)"
             link.play(["type": "response.created", "response": ["id": reply]],
                       ["type": "output_audio_buffer.started", "response_id": reply])
@@ -461,6 +466,16 @@ final class VoiceUXSyncTests: XCTestCase {
             XCTAssertFalse(link.sent.dropFirst(firstCommand).contains {
                 ["response.cancel", "output_audio_buffer.clear", "response.create"].contains($0["type"] as? String ?? "")
             })
+            let remainingText = "The rest of \(reply)."
+            let stopped: [String: Any] = ["type": "output_audio_buffer.stopped", "response_id": reply]
+            func finishGeneration() {
+                link.play(["type": "response.output_audio_transcript.done", "response_id": reply, "transcript": remainingText])
+                endReply("completed")
+            }
+            if !shouldCancel, item != "mid-reply", !autoInterrupt {
+                finishGeneration()
+                if item == "playback-first" { link.play(stopped) }
+            }
             link.play(["type": "conversation.item.input_audio_transcription.completed", "item_id": item, "transcript": transcript])
             let commands = link.sent.dropFirst(firstCommand)
             let cancellations = commands.filter { $0["type"] as? String == "response.cancel" }
@@ -478,12 +493,15 @@ final class VoiceUXSyncTests: XCTestCase {
                 XCTAssertTrue(commands.isEmpty)
                 XCTAssertEqual(link.remoteVolume, 1)
                 XCTAssertFalse(voice.interrupted)
-                if !autoInterrupt, cancellations.isEmpty {
-                    link.play(["type": "response.output_audio_transcript.done", "response_id": reply, "transcript": "The rest of the original reply."])
-                    endReply("completed")
-                    link.play(["type": "output_audio_buffer.stopped", "response_id": reply])
+                if item != "playback-first", !autoInterrupt {
+                    XCTAssertEqual(voice.phase, .speaking, "The buffered reply should resume")
+                    if item == "mid-reply" { finishGeneration() }
+                    link.play(stopped)
                 }
-                XCTAssertTrue(voice.lines.contains { $0.role == .poki && $0.text == "The rest of the original reply." })
+                XCTAssertTrue(voice.lines.contains { $0.role == .poki && $0.text == remainingText })
+                XCTAssertEqual(voice.phase, .listening, item)
+                await clock.advance(61)
+                XCTAssertTrue(voice.isOn, "\(item): silence after the reply must not trigger a server timeout")
                 XCTAssertFalse(link.sent.dropFirst(firstCommand).contains { $0["type"] as? String == "response.create" })
             }
         }
