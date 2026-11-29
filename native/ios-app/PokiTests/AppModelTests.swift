@@ -1341,10 +1341,13 @@ final class InProcessPasscodeTests: XCTestCase {
             session.holdNextOpen()
             model.wakeRunner()
             await waitFor("iOS \(system): the open is under way") { self.session.isHoldingOpen }
+            let closesBefore = model.lastInProcessClose?.number ?? 0
             model.pauseRunner(byOwner: true)
-            await waitFor("iOS \(system): the stop closed") { self.model.runnerPaused && self.model.lastInProcessClose != nil }
+            // The close stays under way until the open it overtook has answered (#597).
+            await waitFor("iOS \(system): the stop paused the runner") { self.model.runnerPaused }
 
             session.answer(nil)
+            await waitFor("iOS \(system): the stop closed") { (self.model.lastInProcessClose?.number ?? 0) > closesBefore }
             await waitFor("iOS \(system): the session the late open left on is closed") { !self.session.isOpen }
             XCTAssertFalse(model.hasOpenInProcessSession, "iOS \(system)")
         }
