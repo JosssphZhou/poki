@@ -14,6 +14,12 @@
             "state" : "translated",
             "value" : "點一下 Poki"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhấn vào Poki"
+          }
         }
       }
     },
@@ -29,6 +35,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "選擇模型，以及 Poki 行動前如何徵求你的同意"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chọn mô hình và cách Poki hỏi trước khi hành động"
           }
         }
       }
@@ -46,6 +58,12 @@
             "state" : "translated",
             "value" : "輸入框"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trường nhập"
+          }
         }
       }
     },
@@ -62,6 +80,12 @@
             "state" : "translated",
             "value" : "快捷入口"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Truy cập nhanh"
+          }
         }
       }
     },
@@ -77,6 +101,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ChatGPT 訂閱"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gói đăng ký ChatGPT"
           }
         }
       }
@@ -10030,6 +10060,12 @@
             "state" : "translated",
             "value" : "輸入 Poki 顯示的配對碼。如果在「設定」中沒看到配對碼，回到這裡查看。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhập mã từ Poki. Nếu không thấy mã trong Cài đặt, hãy quay lại đây để xem."
+          }
         }
       }
     },
@@ -10073,6 +10109,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在「設定」中輸入此配對碼。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhập mã này trong Cài đặt."
           }
         }
       }
@@ -16024,6 +16066,12 @@
             "state" : "translated",
             "value" : "無法開始配對，請再試一次。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể bắt đầu ghép nối. Hãy thử lại."
+          }
         }
       }
     },
@@ -16141,6 +16189,12 @@
             "state" : "translated",
             "value" : "配對檔案已儲存"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã lưu tệp ghép nối"
+          }
         }
       }
     },
@@ -16162,6 +16216,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "尚未驗證"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa được xác minh"
           }
         }
       }
@@ -21130,6 +21190,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "點一下**與 Poki 配對**，並輸入 Poki 顯示的配對碼。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhấn **Ghép đôi với Poki** và nhập mã từ Poki."
           }
         }
       }
@@ -47845,6 +47911,12 @@
             "state" : "translated",
             "value" : "Poki 已關閉。先在 Poki 中傳送一項任務，再連接智慧體。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki đang tắt. Hãy gửi một tác vụ trong Poki trước khi kết nối tác nhân."
+          }
         }
       }
     },
@@ -55261,6 +55333,12 @@
             "state" : "translated",
             "value" : "在「設定」中將位置權限設為「永遠」，即可完成此步驟。Poki 從不記錄你的位置。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đặt Vị trí thành Luôn luôn trong Cài đặt để hoàn thành bước này. Poki không bao giờ ghi lại vị trí của bạn."
+          }
         }
       }
     },
@@ -55772,6 +55850,12 @@
             "state" : "translated",
             "value" : "未能恢復本機連線"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không khôi phục được kết nối cục bộ"
+          }
         }
       }
     },
@@ -55787,6 +55871,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "執行 Poki Loopback 捷徑，或重新連線 VPN，然後再試一次。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chạy phím tắt Poki Loopback hoặc kết nối lại VPN, rồi thử lại."
           }
         }
       }
@@ -56744,6 +56834,12 @@
             "state" : "translated",
             "value" : "你使用了%@。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn đã dùng %@."
+          }
         }
       }
     },
@@ -56759,6 +56855,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 操作了這部 iPhone。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ đã thao tác trên iPhone này."
           }
         }
       }
@@ -56776,6 +56878,12 @@
             "state" : "translated",
             "value" : "%1$@ 在 %2$@"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ trong %2$@"
+          }
         }
       }
     },
@@ -56791,6 +56899,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@ 在%2$@中進行了操作。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ đã thao tác trong %2$@."
           }
         }
       }
@@ -56808,6 +56922,12 @@
             "state" : "translated",
             "value" : "在 Poki 的卡片裡更換聊天模型：輕點對話頂部 Poki 的頭像。輸入框聽寫不需要帳戶。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đổi mô hình trò chuyện trên thẻ của Poki: nhấn vào ảnh của Poki ở đầu cuộc trò chuyện. Đọc chính tả trong trường tin nhắn không cần tài khoản."
+          }
         }
       }
     },
@@ -56823,6 +56943,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已換種方式完成"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã hoàn thành bằng cách khác"
           }
         }
       }
@@ -56840,6 +56966,12 @@
             "state" : "translated",
             "value" : "Poki 與這部 iPhone 的連線已中斷。打開 Poki 以重新開啟螢幕歷史。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki đã mất kết nối với iPhone này. Mở Poki để bật lại Lịch sử màn hình."
+          }
         }
       }
     },
@@ -56855,6 +56987,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "記錄"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bản ghi"
           }
         }
       }
@@ -56872,6 +57010,12 @@
             "state" : "translated",
             "value" : "活動記錄列出 Poki 執行的每一步和每次操作確認。讀取記錄列出螢幕記錄何時在讀取、何時停止以及何時略過了某個 App。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhật ký hoạt động liệt kê mọi bước Poki đã thực hiện và mọi lần phê duyệt. Bản ghi quan sát liệt kê các thời điểm Lịch sử màn hình đang đọc, dừng lại hoặc bỏ qua một ứng dụng."
+          }
         }
       }
     },
@@ -56887,6 +57031,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iPhone 重新啟動後首次啟動 Poki Runner 時，iOS 會要求輸入鎖屏密碼以允許自動化操作。只需輸入一次，Poki 無法讀取該密碼。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lần đầu Poki Runner khởi động sau khi khởi động lại, iOS sẽ yêu cầu mật mã của bạn để cho phép tự động hóa. Chỉ cần nhập một lần. Poki không bao giờ nhìn thấy mật mã."
           }
         },
         "en" : {
@@ -56916,6 +57066,12 @@
             "state" : "translated",
             "value" : "重啟後首次開啟 Poki 時，iOS 會要求輸入鎖定畫面密碼以允許自動化。輸入一次即可，Poki 無法讀取密碼。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lần đầu Poki bật sau khi khởi động lại, iOS sẽ yêu cầu mật mã của bạn để cho phép tự động hóa. Chỉ cần nhập một lần. Poki không bao giờ nhìn thấy mật mã."
+          }
         }
       }
     },
@@ -56931,6 +57087,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此 App"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng này"
           }
         }
       }
@@ -56949,6 +57111,12 @@
             "state" : "translated",
             "value" : "感知"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Senses"
+          }
         }
       }
     },
@@ -56964,6 +57132,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法開始聽寫"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể bắt đầu đọc chính tả"
           }
         }
       }
@@ -56981,6 +57155,12 @@
             "state" : "translated",
             "value" : "請在設定中開啟。聽寫無需它也能用。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bật nó trong Cài đặt. Đọc chính tả vẫn hoạt động mà không cần nó."
+          }
         }
       }
     },
@@ -56996,6 +57176,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "對話需要 OpenAI 密鑰。聽寫無需密鑰也能用。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trò chuyện cần khóa OpenAI. Đọc chính tả không cần khóa vẫn hoạt động."
           }
         }
       }
@@ -57013,6 +57199,12 @@
             "state" : "translated",
             "value" : "第 1 步，共 2 步"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bước 1 trên 2"
+          }
         }
       }
     },
@@ -57028,6 +57220,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "第 2 步，共 2 步"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bước 2 trên 2"
           }
         }
       }
@@ -57045,6 +57243,12 @@
             "state" : "translated",
             "value" : "顯示在連接器列表中。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiển thị trong danh sách trình kết nối."
+          }
         }
       }
     },
@@ -57060,6 +57264,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "伺服器接收 MCP 請求的 HTTPS 位址，例如 https://mcp.example.com/mcp。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Địa chỉ HTTPS nơi máy chủ nhận các yêu cầu MCP, ví dụ https://mcp.example.com/mcp."
           }
         }
       }
@@ -57077,6 +57287,12 @@
             "state" : "translated",
             "value" : "正在檢查伺服器"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang kiểm tra máy chủ"
+          }
         }
       }
     },
@@ -57092,6 +57308,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "伺服器檢查"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kiểm tra máy chủ"
           }
         }
       }
@@ -57109,6 +57331,12 @@
             "state" : "translated",
             "value" : "在 Poki 使用其任何工具之前，你需要透過伺服器自己的登入方式登入。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn đăng nhập qua hệ thống đăng nhập riêng của máy chủ trước khi Poki dùng bất kỳ công cụ nào của nó."
+          }
         }
       }
     },
@@ -57124,6 +57352,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Poki 先不登入直接連接，伺服器要求時再請你登入。適合部分工具對所有人開放的伺服器。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki kết nối mà không cần đăng nhập và sẽ yêu cầu bạn đăng nhập khi máy chủ cần. Dành cho các máy chủ có một số công cụ mở cho mọi người."
           }
         }
       }
@@ -57141,6 +57375,12 @@
             "state" : "translated",
             "value" : "適合開放存取的伺服器，或改用請求標頭中 API 密鑰的伺服器。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dành cho các máy chủ truy cập mở, hoặc máy chủ nhận khóa API trong tiêu đề yêu cầu thay thế."
+          }
         }
       }
     },
@@ -57156,6 +57396,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "OAuth 用戶端"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy khách OAuth"
           }
         }
       }
@@ -57173,6 +57419,12 @@
             "state" : "translated",
             "value" : "自動註冊"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tự động đăng ký"
+          }
         }
       }
     },
@@ -57188,6 +57440,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "連接時 Poki 會在伺服器的登入服務中自動註冊。適用於大多數伺服器。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki tự đăng ký với hệ thống đăng nhập của máy chủ khi bạn kết nối. Hoạt động với hầu hết máy chủ."
           }
         }
       }
@@ -57205,6 +57463,12 @@
             "state" : "translated",
             "value" : "使用你自己的 OAuth 用戶端"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng máy khách OAuth của riêng bạn"
+          }
         }
       }
     },
@@ -57220,6 +57484,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你自己在伺服器上註冊的用戶端 ID。除非伺服器要求，否則密鑰留空。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ID máy khách bạn đã tự đăng ký với máy chủ. Để trống khóa bí mật trừ khi máy chủ yêu cầu."
           }
         }
       }
@@ -57237,6 +57507,12 @@
             "state" : "translated",
             "value" : "此伺服器使用用戶端 ID 文件，Poki 暫未發佈。請使用你自己的用戶端。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy chủ này dùng tài liệu ID máy khách, loại mà Poki chưa công bố. Hãy dùng máy khách của riêng bạn."
+          }
         }
       }
     },
@@ -57252,6 +57528,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請求標頭"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tiêu đề yêu cầu"
           }
         }
       }
@@ -57269,6 +57551,12 @@
             "state" : "translated",
             "value" : "隨每個請求與登入憑證一同傳送。值儲存在鑰匙圈中，不會再次顯示。最多四個。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Được gửi kèm mỗi yêu cầu, cùng với thông tin đăng nhập. Các giá trị được lưu trong Chuỗi khóa và không bao giờ hiển thị lại. Tối đa bốn."
+          }
         }
       }
     },
@@ -57284,6 +57572,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "目前的 MCP 傳輸方式。除非伺服器只提供 SSE，否則請使用它。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Phương thức truyền tải MCP hiện tại. Hãy dùng nó trừ khi máy chủ chỉ cung cấp SSE."
           }
         }
       }
@@ -57301,6 +57595,12 @@
             "state" : "translated",
             "value" : "較舊的傳輸方式，位址以 /sse 結尾時會自動選擇。Poki 暫不支援。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một phương thức truyền tải cũ hơn, được tự động chọn khi địa chỉ kết thúc bằng /sse. Poki chưa dùng được nó."
+          }
         }
       }
     },
@@ -57316,6 +57616,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請向伺服器索取它的 Streamable HTTP 位址。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy yêu cầu máy chủ cung cấp địa chỉ Streamable HTTP của nó."
           }
         }
       }
@@ -57333,6 +57639,12 @@
             "state" : "translated",
             "value" : "根據位址自動設定。僅在伺服器文件要求時更改。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Được đặt theo địa chỉ. Chỉ thay đổi khi tài liệu của máy chủ yêu cầu."
+          }
         }
       }
     },
@@ -57348,6 +57660,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只加入你信任的開發者提供的連接器。Poki 無法核實伺服器工具的作用，也無法知道它們是否會改變。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chỉ thêm trình kết nối từ các nhà phát triển bạn tin tưởng. Poki không thể kiểm tra công cụ của máy chủ làm gì, hay chúng có thay đổi hay không."
           }
         }
       }
@@ -57365,6 +57683,12 @@
             "state" : "translated",
             "value" : "裝扮"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trang phục"
+          }
         }
       }
     },
@@ -57380,6 +57704,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜尋 App"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tìm kiếm ứng dụng"
           }
         }
       }
@@ -57397,6 +57727,12 @@
             "state" : "translated",
             "value" : "Poki 如何運作"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cách Poki hoạt động"
+          }
         }
       }
     },
@@ -57412,6 +57748,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "讀取意外中斷"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Việc đọc bị gián đoạn"
           }
         }
       }
@@ -57429,6 +57771,12 @@
             "state" : "translated",
             "value" : "另有 %lld 項"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Còn %lld mục nữa"
+          }
         }
       }
     },
@@ -57444,6 +57792,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安全性"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bảo mật"
           }
         }
       }
@@ -57461,6 +57815,12 @@
             "state" : "translated",
             "value" : "這裡還沒有內容。Poki 和智慧體在這部 iPhone 上做的事會顯示在這裡。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa có gì ở đây. Những việc Poki và các tác nhân làm trên iPhone này sẽ hiển thị tại đây."
+          }
         }
       }
     },
@@ -57476,6 +57836,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "螢幕歷史已停止讀取"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lịch sử màn hình đã dừng đọc"
           }
         }
       }
@@ -57493,6 +57859,12 @@
             "state" : "translated",
             "value" : "決策"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quyết định"
+          }
         }
       }
     },
@@ -57509,6 +57881,12 @@
             "state" : "translated",
             "value" : "決策模型"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mô hình quyết định"
+          }
         }
       }
     },
@@ -57521,6 +57899,12 @@
           }
         },
         "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Intelligence"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apple Intelligence"
@@ -57541,6 +57925,12 @@
             "state" : "translated",
             "value" : "決策"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quyết định"
+          }
         }
       }
     },
@@ -57556,6 +57946,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "小而快的模型效果最好。它在跳出提示或按鈕改名時幫助技能繼續進行，只有答案明確時才會操作，且絕不會點按需要你批准的內容。它會收到任務目標和螢幕上各元素的名稱，不含截圖。同一時間只使用一個決策模型。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một mô hình nhỏ và nhanh hoạt động tốt nhất. Nó giúp kỹ năng tiếp tục khi có lời nhắc chắn đường hoặc một nút đã bị đổi tên, chỉ hành động khi đáp án rõ ràng và không bao giờ nhấn vào thứ cần bạn phê duyệt. Nó nhận được mục tiêu của tác vụ và tên của các phần tử trên màn hình, không kèm ảnh chụp màn hình. Mỗi lần chỉ dùng một mô hình quyết định."
           }
         }
       }
@@ -57573,6 +57969,12 @@
             "state" : "translated",
             "value" : "本機模型"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mô hình cục bộ"
+          }
         }
       }
     },
@@ -57588,6 +57990,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "將此模型用於"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng mô hình này cho"
           }
         }
       }
@@ -57605,6 +58013,12 @@
             "state" : "translated",
             "value" : "這部 iPhone 上的模型。向它們提出的內容不會離開手機。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các mô hình trên iPhone này. Những gì chúng được hỏi không bao giờ rời khỏi điện thoại."
+          }
         }
       }
     },
@@ -57620,6 +58034,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "作為決策模型，它在跳出提示或按鈕改名時幫助技能繼續進行。只有答案明確時才會操作，且絕不會點按需要你批准的內容。同一時間只使用一個決策模型。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Với vai trò mô hình quyết định, nó giúp kỹ năng tiếp tục khi có lời nhắc chắn đường hoặc một nút đã bị đổi tên. Nó chỉ hành động khi đáp án rõ ràng và không bao giờ nhấn vào thứ cần bạn phê duyệt. Mỗi lần chỉ dùng một mô hình quyết định."
           }
         }
       }
@@ -57639,6 +58059,12 @@
             "state" : "translated",
             "value" : "途中修復"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã khắc phục"
+          }
         }
       }
     },
@@ -57654,6 +58080,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下載模型"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tải mô hình"
           }
         }
       }
@@ -57671,6 +58103,12 @@
             "state" : "translated",
             "value" : "取消下載"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hủy tải xuống"
+          }
         }
       }
     },
@@ -57686,6 +58124,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "移除模型"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xóa mô hình"
           }
         }
       }
@@ -57703,6 +58147,12 @@
             "state" : "translated",
             "value" : "未下載"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa tải xuống"
+          }
         }
       }
     },
@@ -57718,6 +58168,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "大小"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kích thước"
           }
         }
       }
@@ -57735,6 +58191,12 @@
             "state" : "translated",
             "value" : "此模型已在這部 iPhone 上並在本機執行。在沒有 Apple Intelligence 的 iPhone 上，螢幕歷史用它來撰寫記錄。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mô hình này nằm trên iPhone này và chạy tại đây. Lịch sử màn hình dùng nó để viết ghi chú trên các iPhone không có Apple Intelligence."
+          }
         }
       }
     },
@@ -57750,6 +58212,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只保留一個已下載的模型，下載此模型會移除之前的那個。在沒有 Apple Intelligence 的 iPhone 上，螢幕歷史用它來撰寫記錄。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chỉ một mô hình đã tải được giữ lại, và tải mô hình này sẽ xóa mô hình trước đó. Lịch sử màn hình dùng nó để viết ghi chú trên các iPhone không có Apple Intelligence."
           }
         }
       }
@@ -57767,6 +58235,12 @@
             "state" : "translated",
             "value" : "需求"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yêu cầu"
+          }
         }
       }
     },
@@ -57782,6 +58256,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "記憶體為 6 GB 的 iPhone"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone có 6 GB bộ nhớ"
           }
         }
       }
@@ -57799,6 +58279,12 @@
             "state" : "translated",
             "value" : "已下載"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã tải xuống"
+          }
         }
       }
     },
@@ -57814,6 +58300,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下載已停止"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã dừng tải xuống"
           }
         }
       }
@@ -57831,6 +58323,12 @@
             "state" : "translated",
             "value" : "繼續下載"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tiếp tục tải xuống"
+          }
         }
       }
     },
@@ -57846,6 +58344,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "連線中斷，下載已停止。已下載的檔案會保留。請重試，最好使用 Wi-Fi。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quá trình tải xuống đã dừng vì mất kết nối. Các tệp đã tải vẫn được giữ. Hãy thử lại, dùng Wi-Fi nếu có thể."
           }
         }
       }
@@ -57863,6 +58367,12 @@
             "state" : "translated",
             "value" : "伺服器沒有傳送檔案，下載已停止。已下載的檔案會保留。請稍後重試。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quá trình tải xuống đã dừng vì máy chủ không gửi tệp. Các tệp đã tải vẫn được giữ. Hãy thử lại sau."
+          }
         }
       }
     },
@@ -57878,6 +58388,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此 iPhone 的可用空間不足以存放此模型。請騰出一些空間後重試。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone này không đủ dung lượng trống cho mô hình này. Hãy giải phóng dung lượng rồi thử lại."
           }
         }
       }
@@ -57895,6 +58411,12 @@
             "state" : "translated",
             "value" : "下載未完成。已下載的檔案會保留。請重試。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quá trình tải xuống chưa hoàn tất. Các tệp đã tải vẫn được giữ. Hãy thử lại."
+          }
         }
       }
     },
@@ -57911,6 +58433,12 @@
             "state" : "translated",
             "value" : "下載在完成前已停止。已下載的檔案會保留。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quá trình tải xuống đã bị dừng trước khi hoàn tất. Các tệp đã tải vẫn được giữ."
+          }
         }
       }
     },
@@ -57926,6 +58454,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此 iPhone 的記憶體不足以執行此模型。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone này không đủ bộ nhớ để chạy mô hình này."
           }
         }
       }
@@ -57944,6 +58478,12 @@
             "state" : "translated",
             "value" : "新增備用位址"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm địa chỉ dự phòng"
+          }
         }
       }
     },
@@ -57960,6 +58500,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新增供應商"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm nhà cung cấp"
           }
         }
       }
@@ -57978,6 +58524,12 @@
             "state" : "translated",
             "value" : "Apple Intelligence 正在下載模型，準備好後即可選擇。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Intelligence đang tải mô hình của nó. Bạn có thể chọn nó khi sẵn sàng."
+          }
         }
       }
     },
@@ -57994,6 +58546,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "這部 iPhone 上的 Apple Intelligence 仍在準備中。在此之前，下載的模型可以在手機上做決定並撰寫感知的紀錄。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Intelligence vẫn đang chuẩn bị trên iPhone này. Trong lúc đó, một mô hình đã tải có thể đưa ra quyết định và viết ghi chú của Senses ngay trên điện thoại."
           }
         }
       }
@@ -58012,6 +58570,12 @@
             "state" : "translated",
             "value" : "這部 iPhone 已關閉 Apple Intelligence。請在設定中開啟，或下載一個模型，在手機上做決定並撰寫感知的紀錄。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Intelligence đang tắt trên iPhone này. Bật nó trong Cài đặt, hoặc tải một mô hình để đưa ra quyết định và viết ghi chú của Senses ngay trên điện thoại."
+          }
         }
       }
     },
@@ -58028,6 +58592,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自動推理會為 Poki 認得的推理模型開啟，例如 GPT-6.1 Sol。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suy luận tự động được bật cho các mô hình Poki biết là mô hình suy luận, chẳng hạn như GPT-6.1 Sol."
           }
         }
       }
@@ -58046,6 +58616,12 @@
             "state" : "translated",
             "value" : "自動會先嘗試 Responses API，位址不支援時改用 Chat Completions。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chế độ Tự động thử Responses API trước và dùng chat completions ở những địa chỉ không có Responses API."
+          }
         }
       }
     },
@@ -58062,6 +58638,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "備用位址"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Địa chỉ dự phòng"
           }
         }
       }
@@ -58080,6 +58662,12 @@
             "state" : "translated",
             "value" : "聊天和決定"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trò chuyện và quyết định"
+          }
         }
       }
     },
@@ -58096,6 +58684,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "聊天、語音和決定"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trò chuyện, thoại và quyết định"
           }
         }
       }
@@ -58114,6 +58708,12 @@
             "state" : "translated",
             "value" : "可在模型頁面的決定或感知中選擇它。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chọn nó trong mục Quyết định hoặc Senses trên trang Mô hình."
+          }
         }
       }
     },
@@ -58130,6 +58730,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "將在更新中推出"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sẽ có trong bản cập nhật"
           }
         }
       }
@@ -58148,6 +58754,12 @@
             "state" : "translated",
             "value" : "刪除供應商"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xóa nhà cung cấp"
+          }
         }
       }
     },
@@ -58164,6 +58776,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下載 %@"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tải %@"
           }
         }
       }
@@ -58182,6 +58800,12 @@
             "state" : "translated",
             "value" : "依服務的命名輸入模型 ID。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhập ID của mô hình đúng như tên dịch vụ đặt cho nó."
+          }
         }
       }
     },
@@ -58198,6 +58822,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在準備"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang chuẩn bị"
           }
         }
       }
@@ -58216,6 +58846,12 @@
             "state" : "translated",
             "value" : "即時語音執行於 Realtime API，OpenAI API 金鑰或自訂端點可以使用它。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thoại trực tiếp chạy trên Realtime API, mà khóa API OpenAI hoặc điểm cuối tùy chỉnh có thể mở."
+          }
         }
       }
     },
@@ -58232,6 +58868,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本機"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cục bộ"
           }
         }
       }
@@ -58250,6 +58892,12 @@
             "state" : "translated",
             "value" : "模型 ID"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ID mô hình"
+          }
         }
       }
     },
@@ -58266,6 +58914,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無模型"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không có mô hình"
           }
         }
       }
@@ -58284,6 +58938,12 @@
             "state" : "translated",
             "value" : "這部 iPhone 上還沒有模型。請在模型中下載一個。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa có mô hình nào trên iPhone này. Hãy tải một mô hình trong mục Mô hình."
+          }
         }
       }
     },
@@ -58300,6 +58960,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "還沒有模型。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa có mô hình nào."
           }
         }
       }
@@ -58318,6 +58984,12 @@
             "state" : "translated",
             "value" : "這部 iPhone 不支援"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không có trên iPhone này"
+          }
         }
       }
     },
@@ -58334,6 +59006,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只保留一個下載的模型，下載這個會移除之前的。下載時請保持 Poki 開啟。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chỉ một mô hình đã tải được giữ lại, và tải mô hình này sẽ xóa mô hình trước đó. Hãy giữ Poki mở trong khi tải."
           }
         }
       }
@@ -58352,6 +59030,12 @@
             "state" : "translated",
             "value" : "只保留一個下載的模型。向本機模型提出的內容不會離開手機。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chỉ một mô hình đã tải được giữ lại. Những gì mô hình cục bộ được hỏi không bao giờ rời khỏi điện thoại."
+          }
         }
       }
     },
@@ -58368,6 +59052,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Poki 使用第一個位址。無法連線時，Poki 會依序嘗試使用相同 API 的下一個位址。自動推理會為 Poki 認得的推理模型開啟。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki dùng địa chỉ đầu tiên. Khi không kết nối được, Poki thử các địa chỉ tiếp theo dùng cùng API, theo thứ tự. Suy luận tự động được bật cho các mô hình Poki biết là mô hình suy luận."
           }
         }
       }
@@ -58386,6 +59076,12 @@
             "state" : "translated",
             "value" : "供應商"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhà cung cấp"
+          }
         }
       }
     },
@@ -58402,6 +59098,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "該位址沒有列出模型。儲存後請在聊天中新增一個。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Địa chỉ này không liệt kê mô hình nào. Sau khi lưu, hãy thêm một mô hình trong mục Trò chuyện."
           }
         }
       }
@@ -58420,6 +59122,12 @@
             "state" : "translated",
             "value" : "這部 iPhone 的記憶體不足以執行下載的模型。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone này không đủ bộ nhớ để chạy một mô hình đã tải."
+          }
         }
       }
     },
@@ -58436,6 +59144,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "這部 iPhone 沒有 Apple Intelligence。下載的模型可以代為做決定並撰寫感知的紀錄。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone này không có Apple Intelligence. Một mô hình đã tải có thể thay thế để đưa ra quyết định và viết ghi chú của Senses."
           }
         }
       }
@@ -58454,6 +59168,12 @@
             "state" : "translated",
             "value" : "這部 iPhone 沒有 Apple Intelligence。下載一個模型，在手機上做決定並撰寫感知的紀錄。下載完成後它會用於決定。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone này không có Apple Intelligence. Hãy tải một mô hình để đưa ra quyết định và viết ghi chú của Senses ngay trên điện thoại. Mô hình sẽ được dùng cho các quyết định sau khi tải xong."
+          }
         }
       }
     },
@@ -58470,6 +59190,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "這個模型在這部 iPhone 上並在本機執行。可在模型頁面的決定或感知中選擇它。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mô hình này nằm trên iPhone này và chạy tại đây. Chọn nó trong mục Quyết định hoặc Senses trên trang Mô hình."
           }
         }
       }
@@ -58488,6 +59214,12 @@
             "state" : "translated",
             "value" : "勾選的模型會出現在模型頁面的聊天和 Poki 卡片中。不長時間思考的快速模型在手機上回答最快。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các mô hình được đánh dấu sẽ xuất hiện trong mục Trò chuyện trên trang Mô hình và trên thẻ của Poki. Các mô hình nhanh, không suy nghĩ dài, trả lời nhanh nhất trên điện thoại."
+          }
         }
       }
     },
@@ -58504,6 +59236,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "勾選的模型會出現在模型頁面的決定中。小而快的模型效果最好。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các mô hình được đánh dấu sẽ xuất hiện trong mục Quyết định trên trang Mô hình. Một mô hình nhỏ và nhanh hoạt động tốt nhất."
           }
         }
       }
@@ -58522,6 +59260,12 @@
             "state" : "translated",
             "value" : "勾選的模型會出現在模型頁面的感知中。感知只在這部 iPhone 上執行。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các mô hình được đánh dấu sẽ xuất hiện trong mục Senses trên trang Mô hình. Senses chỉ chạy trên iPhone này."
+          }
         }
       }
     },
@@ -58538,6 +59282,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "勾選的模型會出現在模型頁面的語音中。即時語音需要 Realtime API。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các mô hình được đánh dấu sẽ xuất hiện trong mục Thoại trên trang Mô hình. Thoại trực tiếp cần Realtime API."
           }
         }
       }
@@ -58556,6 +59306,12 @@
             "state" : "translated",
             "value" : "請在「設定」App 中開啟 Apple Intelligence 後在此使用。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bật Apple Intelligence trong ứng dụng Cài đặt để dùng tại đây."
+          }
         }
       }
     },
@@ -58572,6 +59328,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已關閉"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã tắt"
           }
         }
       }
@@ -58590,6 +59352,12 @@
             "state" : "translated",
             "value" : "將此供應商用於"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng nhà cung cấp này cho"
+          }
         }
       }
     },
@@ -58607,6 +59375,12 @@
             "state" : "translated",
             "value" : "語音需要第一個位址支援 Realtime API。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thoại cần Realtime API ở địa chỉ đầu tiên."
+          }
         }
       }
     },
@@ -58623,6 +59397,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "位址無法連線時，Poki 會依序嘗試這些位址。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi không kết nối được địa chỉ, Poki thử các địa chỉ này theo thứ tự."
           }
         }
       }
@@ -58659,6 +59439,12 @@
             "state" : "translated",
             "value" : "%lld 個模型"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld mô hình"
+          }
         }
       }
     },
@@ -58674,6 +59460,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "顯示就緒"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiển thị mục sẵn sàng"
           }
         }
       }
@@ -58692,6 +59484,12 @@
             "state" : "translated",
             "value" : "每行寫一件要記住的事"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mỗi dòng một điều cần nhớ"
+          }
         }
       }
     },
@@ -58708,6 +59506,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "每一行是一則記憶。刪掉一行就會忘記它。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mỗi dòng là một ký ức. Xóa một dòng để quên nó."
           }
         }
       }
@@ -58726,6 +59530,12 @@
             "state" : "translated",
             "value" : "鎖定後，Poki 不會修改這一頁。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki sẽ không thay đổi trang này khi nó bị khóa."
+          }
         }
       }
     },
@@ -58742,6 +59552,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Poki 會隨著了解更新這一頁，但不會改動你鎖定的行。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki có thể viết lại trang này khi nó học thêm, nhưng không bao giờ sửa dòng bạn đã khóa."
           }
         }
       }
@@ -58760,6 +59576,12 @@
             "state" : "translated",
             "value" : "編輯整頁"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sửa trang"
+          }
         }
       }
     },
@@ -58776,6 +59598,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關於你和 %lld 個 App"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Về bạn và %lld ứng dụng"
           }
         }
       }
@@ -58794,6 +59622,12 @@
             "state" : "translated",
             "value" : "搜尋或問 Poki"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tìm kiếm hoặc hỏi Poki"
+          }
         }
       }
     },
@@ -58810,6 +59644,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "問 Poki"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hỏi Poki"
           }
         }
       }
@@ -58828,6 +59668,12 @@
             "state" : "translated",
             "value" : "新記憶"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ký ức mới"
+          }
         }
       }
     },
@@ -58844,6 +59690,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "編輯記憶"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sửa ký ức"
           }
         }
       }
@@ -58862,6 +59714,12 @@
             "state" : "translated",
             "value" : "編輯技能"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sửa kỹ năng"
+          }
         }
       }
     },
@@ -58878,6 +59736,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "編輯習慣"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sửa thói quen"
           }
         }
       }
@@ -58896,6 +59760,12 @@
             "state" : "translated",
             "value" : "鎖定後，Poki 不會修改或忘記它。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki sẽ không thay đổi hay quên nó khi nó bị khóa."
+          }
         }
       }
     },
@@ -58912,6 +59782,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Poki 了解到新情況時可以更新它。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki có thể cập nhật nó khi học được điều mới."
           }
         }
       }
@@ -58930,6 +59806,12 @@
             "state" : "translated",
             "value" : "Poki 在所有 App 裡都會記得它。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki ghi nhớ nó trong mọi ứng dụng."
+          }
         }
       }
     },
@@ -58946,6 +59828,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已有記憶"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã có ký ức"
           }
         }
       }
@@ -58964,6 +59852,12 @@
             "state" : "translated",
             "value" : "已選擇"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã chọn"
+          }
         }
       }
     },
@@ -58980,6 +59874,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在聊天裡告訴 Poki"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nói với Poki trong Trò chuyện"
           }
         }
       }
@@ -58999,6 +59899,12 @@
             "state" : "translated",
             "value" : "在 %@ 裡，記住"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trong %@, hãy nhớ rằng "
+          }
         }
       }
     },
@@ -59017,6 +59923,12 @@
             "state" : "translated",
             "value" : "記住"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy nhớ rằng "
+          }
         }
       }
     },
@@ -59032,6 +59944,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "10 秒後讀取"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đọc sau 10 giây"
           }
         }
       }
@@ -59049,6 +59967,12 @@
             "state" : "translated",
             "value" : "實驗功能。只有在這裡開始後，Poki 才會讀取前景 App 的文字，並只保存在這台 iPhone 上。開始後請離開 Poki。時間到、iPhone 鎖定，或 iOS 結束 Poki 的背景時間時，讀取就會停止。密碼欄不會被讀取，也不會傳送到任何地方。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một thử nghiệm. Poki chỉ đọc văn bản của ứng dụng phía trước sau khi bạn bắt đầu tại đây, và giữ nó trên iPhone này. Hãy rời Poki sau khi bắt đầu. Một lượt đọc kết thúc khi hết thời gian, khi iPhone khóa, hoặc khi iOS kết thúc thời gian chạy nền của Poki. Các trường mật khẩu bị loại bỏ, và không có gì được gửi đi đâu cả."
+          }
         }
       }
     },
@@ -59064,6 +59988,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "限時讀取"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lượt đọc ngắn"
           }
         }
       }
@@ -59081,6 +60011,12 @@
             "state" : "translated",
             "value" : "開始限時讀取"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bắt đầu lượt đọc ngắn"
+          }
         }
       }
     },
@@ -59096,6 +60032,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "螢幕記錄將文字保存在這台 iPhone 上，不記錄已排除的應用程式和密碼欄。當 Poki 或已連線的代理程式查詢螢幕記錄時，相關文字可能會傳送給所選 AI 服務提供者或已連線的代理程式。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lịch sử màn hình lưu văn bản trên iPhone này và loại bỏ các ứng dụng bị loại trừ cùng các trường mật khẩu. Khi Poki hoặc một tác nhân đã kết nối truy vấn lịch sử, văn bản liên quan có thể được gửi tới nhà cung cấp AI đã chọn hoặc tác nhân đã kết nối đó."
           }
         }
       }
@@ -59114,6 +60056,12 @@
             "state" : "translated",
             "value" : "可用"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khả dụng"
+          }
         }
       }
     },
@@ -59130,6 +60078,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新增自訂連接器"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm trình kết nối tùy chỉnh"
           }
         }
       }
@@ -59148,6 +60102,12 @@
             "state" : "translated",
             "value" : "連接器讓 Poki 直接使用一項服務，無需打開它的 App。在訊息中用 @ 提及即可。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trình kết nối cho phép Poki dùng trực tiếp một dịch vụ mà không cần mở ứng dụng của nó. Nhắc tới một trình kết nối bằng @ trong tin nhắn."
+          }
         }
       }
     },
@@ -59164,6 +60124,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "連接器"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trình kết nối"
           }
         }
       }
@@ -59182,6 +60148,12 @@
             "state" : "translated",
             "value" : "%lld 個帳號"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld tài khoản"
+          }
         }
       }
     },
@@ -59198,6 +60170,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "帳號名稱"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tên tài khoản"
           }
         }
       }
@@ -59216,6 +60194,12 @@
             "state" : "translated",
             "value" : "工作或個人"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Công việc hay Cá nhân"
+          }
         }
       }
     },
@@ -59232,6 +60216,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "權杖"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token"
           }
         }
       }
@@ -59250,6 +60240,12 @@
             "state" : "translated",
             "value" : "建立權杖"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tạo token"
+          }
         }
       }
     },
@@ -59266,6 +60262,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "再新增一個帳號"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm tài khoản khác"
           }
         }
       }
@@ -59284,6 +60286,12 @@
             "state" : "translated",
             "value" : "移除連接器"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xóa trình kết nối"
+          }
         }
       }
     },
@@ -59300,6 +60308,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "伺服器"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy chủ"
           }
         }
       }
@@ -59318,6 +60332,12 @@
             "state" : "translated",
             "value" : "需要處理"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cần chú ý"
+          }
         }
       }
     },
@@ -59334,6 +60354,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 個工具"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld công cụ"
           }
         }
       }
@@ -59352,6 +60378,12 @@
             "state" : "translated",
             "value" : "在每個對話中使用"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng trong mọi cuộc trò chuyện"
+          }
         }
       }
     },
@@ -59368,6 +60400,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "何時詢問"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hỏi trước"
           }
         }
       }
@@ -59386,6 +60424,12 @@
             "state" : "translated",
             "value" : "Poki 可以在任何對話中使用這個帳號。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki có thể dùng tài khoản này trong bất kỳ cuộc trò chuyện nào."
+          }
         }
       }
     },
@@ -59402,6 +60446,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只有訊息用 @ 提及時，Poki 才會使用這個帳號。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki chỉ dùng tài khoản này khi một tin nhắn nhắc tới nó bằng @."
           }
         }
       }
@@ -59420,6 +60470,12 @@
             "state" : "translated",
             "value" : "這個伺服器沒有提供工具。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy chủ này không cung cấp công cụ nào."
+          }
         }
       }
     },
@@ -59436,6 +60492,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "工具"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Công cụ"
           }
         }
       }
@@ -59454,6 +60516,12 @@
             "state" : "translated",
             "value" : "新權杖"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token mới"
+          }
         }
       }
     },
@@ -59470,6 +60538,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "移除帳號"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xóa tài khoản"
           }
         }
       }
@@ -59488,6 +60562,12 @@
             "state" : "translated",
             "value" : "每一步"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mọi bước"
+          }
         }
       }
     },
@@ -59504,6 +60584,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "伺服器的 Streamable HTTP 位址，通常以 /mcp 結尾。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Địa chỉ HTTP streamable của máy chủ, thường kết thúc bằng /mcp."
           }
         }
       }
@@ -59522,6 +60608,12 @@
             "state" : "translated",
             "value" : "登入方式"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đăng nhập bằng"
+          }
         }
       }
     },
@@ -59538,6 +60630,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自訂連接器"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trình kết nối tùy chỉnh"
           }
         }
       }
@@ -59556,6 +60654,12 @@
             "state" : "translated",
             "value" : "這不是一個網址。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Địa chỉ này không phải là địa chỉ web."
+          }
         }
       }
     },
@@ -59572,6 +60676,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請重新登入以使用這個帳號。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đăng nhập lại để dùng tài khoản này."
           }
         }
       }
@@ -59590,6 +60700,12 @@
             "state" : "translated",
             "value" : "在 %2$@ 中使用 %1$@"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng %@ trong %@"
+          }
         }
       }
     },
@@ -59606,6 +60722,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "連接器"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trình kết nối"
           }
         }
       }
@@ -59624,6 +60746,12 @@
             "state" : "translated",
             "value" : "App 和連接器"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng và Trình kết nối"
+          }
         }
       }
     },
@@ -59640,6 +60768,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "相機"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảnh"
           }
         }
       }
@@ -59658,6 +60792,12 @@
             "state" : "translated",
             "value" : "新增連接器"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm trình kết nối"
+          }
         }
       }
     },
@@ -59674,6 +60814,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "管理連接器"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quản lý trình kết nối"
           }
         }
       }
@@ -59692,6 +60838,12 @@
             "state" : "translated",
             "value" : "加入訊息"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm vào tin nhắn"
+          }
         }
       }
     },
@@ -59708,6 +60860,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所有照片"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tất cả ảnh"
           }
         }
       }
@@ -59726,6 +60884,12 @@
             "state" : "translated",
             "value" : "顯示最近的照片"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiển thị ảnh gần đây"
+          }
         }
       }
     },
@@ -59742,6 +60906,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "選擇照片"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chọn ảnh"
           }
         }
       }
@@ -59765,6 +60935,12 @@
             "state" : "translated",
             "value" : "檢查設定"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kiểm tra thiết lập"
+          }
         }
       }
     },
@@ -59786,6 +60962,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "需要 Poki Loopback 捷徑"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cần phím tắt Poki Loopback"
           }
         }
       }
@@ -59809,6 +60991,12 @@
             "state" : "translated",
             "value" : "Poki %@ 來了"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki %@ đã đến"
+          }
         }
       }
     },
@@ -59830,6 +61018,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Poki 使用你自己帳號中的模型思考。本機模型在此 iPhone 上執行，讀取的內容不會離開手機。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki suy nghĩ bằng một mô hình từ tài khoản của chính bạn. Các mô hình cục bộ chạy trên iPhone này và giữ những gì chúng đọc ngay trên máy."
           }
         }
       }
@@ -59853,6 +61047,12 @@
             "state" : "translated",
             "value" : "在一頁裡查看已設定的內容，並開啟新功能。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xem những gì đã thiết lập và bật những tính năng mới, tất cả trên một trang."
+          }
         }
       }
     },
@@ -59874,6 +61074,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你常在早上用%@。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn thường dùng %@ vào buổi sáng."
           }
         }
       }
@@ -59897,6 +61103,12 @@
             "state" : "translated",
             "value" : "你常在下午用%@。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn thường dùng %@ vào buổi chiều."
+          }
         }
       }
     },
@@ -59918,6 +61130,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你常在晚上用%@。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn thường dùng %@ vào buổi tối."
           }
         }
       }
@@ -59941,6 +61159,12 @@
             "state" : "translated",
             "value" : "你常在深夜用%@。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn thường dùng %@ vào ban đêm."
+          }
         }
       }
     },
@@ -59962,6 +61186,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你幾乎每天都用%@。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn dùng %@ gần như mỗi ngày."
           }
         }
       }
@@ -59985,6 +61215,12 @@
             "state" : "translated",
             "value" : "你常用的音樂 App 是%@。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng nhạc bạn thường dùng là %@."
+          }
         }
       }
     },
@@ -60006,6 +61242,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你常用的地圖 App 是%@。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng bản đồ bạn thường dùng là %@."
           }
         }
       }
@@ -60029,6 +61271,12 @@
             "state" : "translated",
             "value" : "你常用的瀏覽器是%@。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trình duyệt bạn thường dùng là %@."
+          }
         }
       }
     },
@@ -60050,6 +61298,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你常用的影片 App 是%@。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng video bạn thường dùng là %@."
           }
         }
       }
@@ -60073,6 +61327,12 @@
             "state" : "translated",
             "value" : "你常用的叫車 App 是%@。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng gọi xe bạn thường dùng là %@."
+          }
         }
       }
     },
@@ -60094,6 +61354,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你常用的外送 App 是%@。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng giao đồ ăn bạn thường dùng là %@."
           }
         }
       }
@@ -60117,6 +61383,12 @@
             "state" : "translated",
             "value" : "你常用的購物 App 是%@。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng mua sắm bạn thường dùng là %@."
+          }
         }
       }
     },
@@ -60138,6 +61410,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你常用的郵件 App 是%@。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng thư bạn thường dùng là %@."
           }
         }
       }
@@ -60161,6 +61439,12 @@
             "state" : "translated",
             "value" : "你常用的聊天 App 是%@。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng nhắn tin bạn thường dùng là %@."
+          }
         }
       }
     },
@@ -60182,6 +61466,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你常用的筆記 App 是%@。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng ghi chú bạn thường dùng là %@."
           }
         }
       }
@@ -60205,6 +61495,12 @@
             "state" : "translated",
             "value" : "你常用的 Podcast App 是%@。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng podcast bạn thường dùng là %@."
+          }
         }
       }
     },
@@ -60226,6 +61522,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%2$lld 天內用了 %1$lld 次"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng %1$lld lần trong %2$lld ngày"
           }
         }
       }
@@ -60249,6 +61551,12 @@
             "state" : "translated",
             "value" : "打開"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mở"
+          }
         }
       }
     },
@@ -60270,6 +61578,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要分享這則螢幕歷史嗎？"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chia sẻ mục này từ Lịch sử màn hình?"
           }
         }
       }
@@ -60293,6 +61607,12 @@
             "state" : "translated",
             "value" : "回答已分享給 Poki 的模型"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Câu trả lời đã được chia sẻ với mô hình của Poki"
+          }
         }
       }
     },
@@ -60314,6 +61634,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回答未分享"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Câu trả lời không được chia sẻ"
           }
         }
       }
@@ -60337,6 +61663,12 @@
             "state" : "translated",
             "value" : "學習習慣"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Học thói quen"
+          }
         }
       }
     },
@@ -60358,6 +61690,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "主頁建議"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gợi ý trên Màn hình chính"
           }
         }
       }
@@ -60381,6 +61719,12 @@
             "state" : "translated",
             "value" : "Poki 可詢問螢幕歷史"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki có thể hỏi Lịch sử màn hình"
+          }
         }
       }
     },
@@ -60402,6 +61746,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "洞察模型"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mô hình phân tích"
           }
         }
       }
@@ -60425,6 +61775,12 @@
             "state" : "translated",
             "value" : "使用歷史"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng lịch sử"
+          }
         }
       }
     },
@@ -60446,6 +61802,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "從螢幕歷史中學到"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã học từ Lịch sử màn hình"
           }
         }
       }
@@ -60469,6 +61831,12 @@
             "state" : "translated",
             "value" : "解鎖以檢視"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mở khóa để xem"
+          }
         }
       }
     },
@@ -60490,6 +61858,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "由這部 iPhone 根據你的螢幕歷史推斷。它們不是筆記，不會被匯出或備份，智慧體只能在這部 iPhone 檢查後取得。滑動可忘記或存為筆記。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Được suy luận trên iPhone này từ Lịch sử màn hình của bạn. Chúng không phải ghi chú. Chúng không được xuất hay sao lưu, và các tác nhân chỉ nhận được chúng qua một lần kiểm tra trên iPhone này. Vuốt để quên một mục hoặc lưu nó thành ghi chú."
           }
         }
       }
@@ -60513,6 +61887,12 @@
             "state" : "translated",
             "value" : "還沒有學到內容"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa học được gì"
+          }
         }
       }
     },
@@ -60535,6 +61915,12 @@
             "state" : "translated",
             "value" : "存為筆記"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lưu thành ghi chú"
+          }
         }
       }
     },
@@ -60550,6 +61936,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請先設定捷徑"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy thiết lập phím tắt trước"
           }
         }
       }
@@ -60567,6 +61959,12 @@
             "state" : "translated",
             "value" : "螢幕歷史透過回環連線讀取這台 iPhone，但它現在是關閉的。上次讀取是在%@。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lịch sử màn hình đọc iPhone này qua loopback, và nó đang tắt. Lần đọc gần nhất là %@."
+          }
         }
       }
     },
@@ -60582,6 +61980,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "螢幕歷史透過回環連線讀取這台 iPhone，但它現在是關閉的。打開它，Poki 才能繼續讀取。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lịch sử màn hình đọc iPhone này qua loopback, và nó đang tắt. Bật nó lên để Poki tiếp tục đọc."
           }
         }
       }
@@ -60599,6 +62003,12 @@
             "state" : "translated",
             "value" : "螢幕歷史透過回環連線讀取這台 iPhone，而在行動網路下 iOS 不允許啟動它。連接 Wi-Fi 後 Poki 會重新打開它。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lịch sử màn hình đọc iPhone này qua loopback, và trên mạng di động iOS không cho phép nó khởi động. Kết nối Wi-Fi và Poki sẽ bật lại nó."
+          }
         }
       }
     },
@@ -60614,6 +62024,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "手動設定"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thiết lập thủ công"
           }
         }
       }
@@ -60631,6 +62047,12 @@
             "state" : "translated",
             "value" : "打開「捷徑」，進入「自動化」。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mở Phím tắt và vào Tự động hóa."
+          }
         }
       }
     },
@@ -60646,6 +62068,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "為 Wi-Fi 加入自動化，選擇「中斷網路連線」，並選擇「立即執行」。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm một tự động hóa cho Wi-Fi, chọn Ngắt kết nối khỏi mạng, và chọn Chạy ngay."
           }
         }
       }
@@ -60663,6 +62091,12 @@
             "state" : "translated",
             "value" : "選擇 Poki Loopback 作為要執行的捷徑。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chọn Poki Loopback làm phím tắt để chạy."
+          }
         }
       }
     },
@@ -60678,6 +62112,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "先在上一頁用「取得捷徑」加入 Poki Loopback，並在詢問時選擇你的 VPN App。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm Poki Loopback bằng nút Lấy phím tắt ở trang trước, và chọn ứng dụng VPN của bạn khi được hỏi."
           }
         }
       }
@@ -60695,6 +62135,12 @@
             "state" : "translated",
             "value" : "在較舊的 iOS 版本上，自動化是「捷徑」中獨立的標籤頁，不會隨分享的捷徑一起加入。按這些步驟加入執行它的自動化。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trên các phiên bản iOS cũ hơn, tự động hóa là một tab riêng trong Phím tắt và không đi kèm phím tắt được chia sẻ. Các bước này thêm tự động hóa chạy nó."
+          }
         }
       }
     },
@@ -60710,6 +62156,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打開回環連線"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bật loopback"
           }
         }
       }
@@ -60727,6 +62179,12 @@
             "state" : "translated",
             "value" : "在 Poki 自己的聊天中，除非某一步明顯與你的要求無關或你已拒絕，否則聊天模型會批准。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mô hình trò chuyện của bạn phê duyệt một bước trong cuộc trò chuyện riêng của Poki, trừ khi bước đó rõ ràng không liên quan đến điều bạn yêu cầu, hoặc bạn đã nói không."
+          }
         }
       }
     },
@@ -60742,6 +62200,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在 Poki 自己的聊天中，某一步直接服務於你的要求時，聊天模型會批准。其餘的會詢問你。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mô hình trò chuyện của bạn phê duyệt một bước trong cuộc trò chuyện riêng của Poki khi bước đó trực tiếp phục vụ điều bạn yêu cầu. Các bước còn lại sẽ hỏi bạn."
           }
         }
       }
@@ -60759,6 +62223,12 @@
             "state" : "translated",
             "value" : "在 Poki 自己的聊天中，只有你明確要求過該操作時，聊天模型才會批准。其餘的會詢問你。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mô hình trò chuyện của bạn chỉ phê duyệt một bước trong cuộc trò chuyện riêng của Poki khi bạn đã yêu cầu đúng hành động đó. Các bước còn lại sẽ hỏi bạn."
+          }
         }
       }
     },
@@ -60774,6 +62244,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "不會自動批准，每項請求都需你回答。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không có gì được phê duyệt tự động. Mỗi yêu cầu đều cần câu trả lời của bạn."
           }
         }
       }
@@ -60791,6 +62267,12 @@
             "state" : "translated",
             "value" : "開啟本機通道"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bật kết nối cục bộ"
+          }
         }
       }
     },
@@ -60806,6 +62288,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Poki 會把螢幕文字儲存在這部 iPhone 上，密碼欄和排除的 App 除外。iPhone 鎖定時暫停記錄。Poki 或代理程式查詢螢幕記錄時，相關文字會傳送給你的 AI 服務供應商或該代理程式。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki lưu văn bản màn hình trên iPhone này, trừ các trường mật khẩu và các ứng dụng bạn loại trừ. Nó tạm dừng khi iPhone bị khóa. Khi Poki hoặc một tác nhân tìm trong lịch sử của bạn, văn bản khớp sẽ được gửi tới nhà cung cấp AI của bạn hoặc tác nhân đó."
           }
         }
       }
@@ -60823,6 +62311,12 @@
             "state" : "translated",
             "value" : "Poki 會了解你在什麼時間用哪些 App，並按時段推薦主頁建議。關於你的每個回答都由這部 iPhone 上的模型檢查，涉及隱私時會先問你。螢幕文字只留在這部 iPhone 上。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki học được bạn dùng ứng dụng nào và khi nào, và đề xuất các gợi ý phù hợp với thời gian trong ngày. Một mô hình trên iPhone này kiểm tra mọi câu trả lời về bạn và hỏi bạn trước khi nội dung là riêng tư. Văn bản màn hình ở lại trên iPhone này."
+          }
         }
       }
     },
@@ -60838,6 +62332,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Poki 會了解你在什麼時間用哪些 App。興趣和建議由你的聊天模型根據摘要和螢幕標題生成。關於你的每個回答仍由這部 iPhone 上的模型檢查，涉及隱私時會先問你。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki học được bạn dùng ứng dụng nào và khi nào. Mô hình trò chuyện của bạn viết các sở thích và ý tưởng gợi ý từ bản tóm tắt và tiêu đề màn hình của bạn. Một mô hình trên iPhone này vẫn kiểm tra mọi câu trả lời về bạn và hỏi bạn trước khi nội dung là riêng tư."
           }
         }
       }
@@ -60855,6 +62355,12 @@
             "state" : "translated",
             "value" : "暫無記憶"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa có ký ức nào"
+          }
         }
       }
     },
@@ -60870,6 +62376,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "磁碟映像已下載，但這台 iPhone 的開發者工具尚不可用。請嘗試開啟「允許 Poki 操作」。如果仍然失敗，請連接電腦，在 Poki Setup 中重新準備這台 iPhone。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disk image đã được tải, nhưng các công cụ nhà phát triển của nó chưa khả dụng trên iPhone này. Hãy thử bật Cho phép Poki hành động. Nếu vẫn không được, kết nối với máy tính và chuẩn bị lại iPhone này trong Poki Setup."
           }
         }
       }
@@ -60887,6 +62399,12 @@
             "state" : "translated",
             "value" : "Poki 無法載入開發者工具。請將這台 iPhone 連接到電腦，在 Poki Setup 中重新準備，然後重新開啟 Poki 並開啟「允許 Poki 操作」。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki không tải được các công cụ nhà phát triển. Kết nối iPhone này với máy tính và chuẩn bị lại trong Poki Setup, rồi mở lại Poki và bật Cho phép Poki hành động."
+          }
         }
       }
     },
@@ -60903,6 +62421,12 @@
             "state" : "translated",
             "value" : "本機模型可用於決定和感知。感知在這部 iPhone 上讀取螢幕並檢查隱私。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các mô hình cục bộ có thể dùng cho các quyết định và cho Senses, tính năng đọc màn hình và kiểm tra quyền riêng tư trên iPhone này."
+          }
         }
       }
     },
@@ -60918,6 +62442,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "每個列表提供下方各供應商中勾選的模型。感知在這部 iPhone 上讀取螢幕並檢查隱私。洞察使用「感知」頁面中選擇的模型。訊息欄中的聽寫不需要模型。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mỗi danh sách cung cấp các mô hình được đánh dấu dưới các nhà cung cấp bên dưới. Senses đọc màn hình và kiểm tra quyền riêng tư trên iPhone này. Phần phân tích của nó dùng mô hình được chọn trên trang Senses. Đọc chính tả trong trường tin nhắn không cần mô hình."
           }
         }
       }
@@ -60941,6 +62471,12 @@
             "state" : "translated",
             "value" : "感知設定"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cài đặt Senses"
+          }
         }
       }
     },
@@ -60962,6 +62498,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "它會檢查回環連線，中斷時自動修復，無論是 Wi-Fi 還是行動網路。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nó kiểm tra loopback và sửa chữa khi loopback hỏng, trên Wi-Fi hay mạng di động."
           }
         }
       }
@@ -60985,6 +62527,12 @@
             "state" : "translated",
             "value" : "螢幕歷史需要 Poki Loopback 捷徑。請在下方加入並執行一次，然後再開啟螢幕歷史。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lịch sử màn hình cần phím tắt Poki Loopback. Thêm nó bên dưới, chạy một lần, rồi bật Lịch sử màn hình."
+          }
         }
       }
     },
@@ -61006,6 +62554,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "螢幕歷史透過回環連線讀取這台 iPhone，而它現在已中斷。Poki Loopback 捷徑會檢查並修復它，任何網路都適用。加入一次即可。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lịch sử màn hình đọc iPhone này qua loopback, và nó đang tắt. Phím tắt Poki Loopback kiểm tra và sửa chữa nó trên mọi mạng. Chỉ cần thêm một lần."
           }
         }
       }
@@ -61029,6 +62583,12 @@
             "state" : "translated",
             "value" : "螢幕歷史透過回環連線讀取這台 iPhone，而它現在已中斷。執行 Poki Loopback 捷徑即可修復。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lịch sử màn hình đọc iPhone này qua loopback, và nó đang tắt. Chạy phím tắt Poki Loopback và nó sẽ sửa chữa loopback."
+          }
         }
       }
     },
@@ -61050,6 +62610,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重新查看設定指南"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xem lại hướng dẫn thiết lập"
           }
         }
       }
@@ -61073,6 +62639,12 @@
             "state" : "translated",
             "value" : "取得除錯套件"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lấy gói gỡ lỗi"
+          }
         }
       }
     },
@@ -61094,6 +62666,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在產生"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang tạo"
           }
         }
       }
@@ -61117,6 +62695,12 @@
             "state" : "translated",
             "value" : "無法產生除錯套件"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể tạo gói gỡ lỗi"
+          }
         }
       }
     },
@@ -61138,6 +62722,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "除錯套件包含供 Poki 維護者使用的記錄和設定，不含金鑰、密碼、聊天、記憶和螢幕文字。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gói gỡ lỗi chứa nhật ký và cài đặt dành cho những người bảo trì Poki. Nó loại bỏ khóa, mật khẩu, cuộc trò chuyện, ký ức và văn bản màn hình."
           }
         }
       }
@@ -61161,6 +62751,12 @@
             "state" : "translated",
             "value" : "加入連接器"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm trình kết nối"
+          }
         }
       }
     },
@@ -61182,6 +62778,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "加入請求標頭"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm tiêu đề yêu cầu"
           }
         }
       }
@@ -61205,6 +62807,12 @@
             "state" : "translated",
             "value" : "正在檢查登入服務"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang kiểm tra nhà cung cấp đăng nhập"
+          }
         }
       }
     },
@@ -61226,6 +62834,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "用戶端 ID"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ID máy khách"
           }
         }
       }
@@ -61249,6 +62863,12 @@
             "state" : "translated",
             "value" : "用戶端密鑰，可選"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khóa bí mật máy khách, Tùy chọn"
+          }
         }
       }
     },
@@ -61270,6 +62890,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "連接"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kết nối"
           }
         }
       }
@@ -61293,6 +62919,12 @@
             "state" : "translated",
             "value" : "正在連接伺服器"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang kết nối tới máy chủ"
+          }
         }
       }
     },
@@ -61314,6 +62946,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已偵測到"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã phát hiện"
           }
         }
       }
@@ -61337,6 +62975,12 @@
             "state" : "translated",
             "value" : "已偵測到。Poki 會自動在伺服器的登入服務中註冊。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã phát hiện. Poki tự đăng ký với hệ thống đăng nhập của máy chủ."
+          }
         }
       }
     },
@@ -61358,6 +63002,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已偵測到。此伺服器需要你自己的用戶端，請在「進階」中設定。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã phát hiện. Máy chủ cần máy khách của riêng bạn, trong mục Nâng cao."
           }
         }
       }
@@ -61381,6 +63031,12 @@
             "state" : "translated",
             "value" : "已偵測到。此伺服器使用用戶端 ID 文件。如果登入失敗，請在「進階」中使用你自己的用戶端。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã phát hiện. Máy chủ dùng tài liệu ID máy khách. Nếu đăng nhập thất bại, dùng máy khách của riêng bạn trong mục Nâng cao."
+          }
         }
       }
     },
@@ -61402,6 +63058,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "尋找和更新任務與專案。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tìm và cập nhật nhiệm vụ và dự án."
           }
         }
       }
@@ -61425,6 +63087,12 @@
             "state" : "translated",
             "value" : "尋找、建立和輸出設計。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tìm, tạo và xuất thiết kế."
+          }
         }
       }
     },
@@ -61446,6 +63114,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "尋找、建立和更新問題與專案。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tìm, tạo và cập nhật vấn đề và dự án."
           }
         }
       }
@@ -61469,6 +63143,12 @@
             "state" : "translated",
             "value" : "標頭名稱"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tên tiêu đề"
+          }
         }
       }
     },
@@ -61490,6 +63170,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "標頭值"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Giá trị tiêu đề"
           }
         }
       }
@@ -61513,6 +63199,12 @@
             "state" : "translated",
             "value" : "查詢客戶、付款和發票。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tra cứu khách hàng, thanh toán và hóa đơn."
+          }
         }
       }
     },
@@ -61534,6 +63226,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在尋找登入設定"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang tra cứu cài đặt đăng nhập"
           }
         }
       }
@@ -61557,6 +63255,12 @@
             "state" : "translated",
             "value" : "無需登入"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không đăng nhập"
+          }
         }
       }
     },
@@ -61578,6 +63282,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只加入你信任的開發者提供的連接器。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chỉ thêm trình kết nối từ các nhà phát triển bạn tin tưởng."
           }
         }
       }
@@ -61601,6 +63311,12 @@
             "state" : "translated",
             "value" : "Poki 暫不支援舊版 SSE 傳輸。請向伺服器索取它的 Streamable HTTP 位址。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki chưa dùng được phương thức truyền tải SSE cũ. Hãy yêu cầu máy chủ cung cấp địa chỉ Streamable HTTP của nó."
+          }
         }
       }
     },
@@ -61622,6 +63338,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "讀取程式碼、問題和拉取請求，並建立新的。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đọc mã, issue và pull request, và mở cái mới."
           }
         }
       }
@@ -61645,6 +63367,12 @@
             "state" : "translated",
             "value" : "SSE（舊版）"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SSE, Cũ"
+          }
         }
       }
     },
@@ -61666,6 +63394,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜尋模型、資料集和 Spaces。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tìm kiếm mô hình, tập dữ liệu và Spaces."
           }
         }
       }
@@ -61689,6 +63423,12 @@
             "state" : "translated",
             "value" : "搜尋、閱讀和編輯你的頁面與資料庫。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tìm kiếm, đọc và ghi các trang và cơ sở dữ liệu của bạn."
+          }
         }
       }
     },
@@ -61710,6 +63450,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已找到伺服器。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã tìm thấy máy chủ."
           }
         }
       }
@@ -61733,6 +63479,12 @@
             "state" : "translated",
             "value" : "立即登入"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đăng nhập ngay"
+          }
         }
       }
     },
@@ -61754,6 +63506,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "需要時再登入"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đăng nhập khi cần"
           }
         }
       }
@@ -61777,6 +63535,12 @@
             "state" : "translated",
             "value" : "登入"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đăng nhập"
+          }
         }
       }
     },
@@ -61795,6 +63559,12 @@
           }
         },
         "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Streamable HTTP"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Streamable HTTP"
@@ -61821,6 +63591,12 @@
             "state" : "translated",
             "value" : "伺服器回傳了 %lld，不像 MCP 伺服器。請檢查位址，它通常以 /mcp 結尾。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy chủ đã trả lời %lld, không phải như một máy chủ MCP. Kiểm tra địa chỉ, địa chỉ thường kết thúc bằng /mcp."
+          }
         }
       }
     },
@@ -61842,6 +63618,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "伺服器沒有回應。請檢查位址和網路連線。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy chủ không trả lời. Kiểm tra địa chỉ và kết nối của bạn."
           }
         }
       }
@@ -61865,6 +63647,12 @@
             "state" : "translated",
             "value" : "伺服器需要登入，但沒有說明登入位置。請在「進階」中使用你自己的用戶端。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy chủ cần đăng nhập nhưng không cho biết ở đâu. Dùng máy khách của riêng bạn trong mục Nâng cao."
+          }
         }
       }
     },
@@ -61886,6 +63674,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "登入服務沒有回應。請重試，或在「進階」中使用你自己的用戶端。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhà cung cấp đăng nhập không trả lời. Hãy thử lại, hoặc dùng máy khách của riêng bạn trong mục Nâng cao."
           }
         }
       }
@@ -61909,6 +63703,12 @@
             "state" : "translated",
             "value" : "傳輸方式"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Phương thức truyền tải"
+          }
         }
       }
     },
@@ -61930,6 +63730,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用你自己的用戶端"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng máy khách của riêng bạn"
           }
         }
       }
@@ -61953,6 +63759,12 @@
             "state" : "translated",
             "value" : "請使用以 https 開頭的位址。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng địa chỉ bắt đầu bằng https."
+          }
         }
       }
     },
@@ -61974,6 +63786,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "處理 Jira 問題和 Confluence 頁面。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Làm việc với issue Jira và trang Confluence."
           }
         }
       }
@@ -61997,6 +63815,12 @@
             "state" : "translated",
             "value" : "%1$@ 帳號 %2$lld"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ Tài khoản %lld"
+          }
         }
       }
     },
@@ -62019,6 +63843,12 @@
             "state" : "translated",
             "value" : "整套裝扮"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trang phục trọn bộ"
+          }
         }
       }
     },
@@ -62035,6 +63865,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "每個供應商都可用於聊天和決定。語音需要 ChatGPT、OpenAI API 金鑰，或支援 Realtime API 的自訂端點。自訂端點可以新增任意多個。本機始終都在。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trò chuyện và quyết định hoạt động với mọi nhà cung cấp. Thoại cần ChatGPT, khóa API OpenAI hoặc điểm cuối tùy chỉnh có Realtime API. Thêm bao nhiêu điểm cuối tùy chỉnh tùy thích. Cục bộ luôn có sẵn."
           }
         }
       }
@@ -62109,6 +63945,12 @@
             "state" : "translated",
             "value" : "離開應用程式時也可在通知中回覆。外部智慧體無對話介面，會顯示「允許」或「不允許」。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi không ở trong Poki, bạn có thể trả lời từ thông báo. Các tác nhân bên ngoài không có trò chuyện, nên các bước của chúng hỏi bằng Cho phép và Không cho phép."
+          }
         }
       }
     },
@@ -62126,6 +63968,12 @@
             "state" : "translated",
             "value" : "在 Claude、Codex 或任意 MCP 用戶端中，將每個智慧體新增為遠端 MCP 伺服器。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm mỗi tác nhân dưới dạng máy chủ MCP từ xa trong Claude, Codex hoặc bất kỳ máy khách MCP nào."
+          }
         }
       }
     },
@@ -62142,6 +63990,12 @@
             "state" : "translated",
             "value" : "Poki 無法載入開發者工具。請將這台 iPhone 連接到電腦，在 Poki Setup 中重新準備，然後重新開啟 Poki。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki không tải được các công cụ nhà phát triển. Kết nối iPhone này với máy tính và chuẩn bị lại trong Poki Setup, rồi mở lại Poki."
+          }
         }
       }
     },
@@ -62157,6 +64011,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "電腦"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy tính"
           }
         }
       },
@@ -62175,6 +64035,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "外部連線 ›"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kết nối bên ngoài ›"
           }
         }
       }
@@ -62198,6 +64064,12 @@
             "state" : "translated",
             "value" : "已分享"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã chia sẻ"
+          }
         }
       }
     },
@@ -62220,6 +64092,12 @@
             "state" : "translated",
             "value" : "未分享"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa chia sẻ"
+          }
         }
       }
     },
@@ -62235,6 +64113,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "操作確認決定 Poki 和智慧體無需你確認就能做什麼。螢幕記錄也在「感知」頁面中。活動記錄保存每一步操作、每次確認和每次螢幕理解變化。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Phê duyệt quyết định những gì Poki và các tác nhân có thể làm mà không cần bạn. Lịch sử màn hình cũng nằm trên trang Senses. Nhật ký hoạt động lưu mọi bước, lần phê duyệt và thay đổi quan sát."
           }
         }
       }
@@ -62252,6 +64136,12 @@
             "state" : "translated",
             "value" : "忘記這台電腦"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quên máy tính này"
+          }
         }
       }
     },
@@ -62268,6 +64158,12 @@
             "state" : "translated",
             "value" : "透過 Poki Setup 安裝了 Poki MCP 的電腦。新電腦在你於此處開啟前無法操作這台 iPhone。關閉後，它會在下一步時停止。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các máy tính có Poki MCP từ Poki Setup. Một máy tính mới không thể hành động trên iPhone này cho đến khi bạn bật nó tại đây. Tắt một máy tính sẽ dừng nó ở bước tiếp theo."
+          }
         }
       }
     },
@@ -62280,6 +64176,12 @@
           }
         },
         "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USB"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "USB"
@@ -62300,6 +64202,12 @@
             "state" : "translated",
             "value" : "Wi-Fi"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wi-Fi"
+          }
         }
       }
     },
@@ -62312,6 +64220,12 @@
           }
         },
         "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki MCP"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Poki MCP"
@@ -62332,6 +64246,12 @@
             "state" : "translated",
             "value" : "等待你開啟，%1$@ 透過 %2$@"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang chờ bạn, %1$@ qua %2$@"
+          }
         }
       }
     },
@@ -62347,6 +64267,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@ 透過 %2$@，%3$@"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ qua %2$@, %3$@"
           }
         }
       }
@@ -62364,6 +64290,12 @@
             "state" : "translated",
             "value" : "更改螢幕記錄的解鎖方式"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thay đổi cách Lịch sử màn hình mở khóa"
+          }
         }
       }
     },
@@ -62379,6 +64311,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請先設定密碼"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy đặt mật mã trước"
           }
         }
       }
@@ -62396,6 +64334,12 @@
             "state" : "translated",
             "value" : "螢幕記錄需要用 iPhone 的 Face ID、Touch ID 或密碼打開。請在「設定 › Face ID 與密碼」中設定密碼後再回來。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lịch sử màn hình mở bằng Face ID, Touch ID hoặc mật mã của iPhone. Đặt mật mã trong Cài đặt › Face ID & Mật mã, rồi quay lại."
+          }
         }
       }
     },
@@ -62411,6 +64355,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "僅用密碼使用感知"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chỉ dùng Senses bằng mật mã"
           }
         }
       }
@@ -62428,6 +64378,12 @@
             "state" : "translated",
             "value" : "未設定 Face ID 或 Touch ID"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không có Face ID hay Touch ID"
+          }
         }
       }
     },
@@ -62443,6 +64399,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "感知會保存你螢幕上顯示過的內容。未設定 Face ID 或 Touch ID 時，任何知道或看到你 iPhone 密碼的人都能打開它，僅憑密碼也能把它交給智慧體。請在「設定」中設定 Face ID 或 Touch ID 以妥善保護。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Senses giữ những gì đã hiện trên màn hình của bạn. Nếu chưa thiết lập Face ID hay Touch ID, bất kỳ ai biết hoặc nhìn thấy mật mã iPhone của bạn đều có thể mở nó, và các tác nhân có thể được cấp quyền chỉ bằng mật mã. Hãy thiết lập Face ID hoặc Touch ID trong Cài đặt để bảo vệ nó đúng cách."
           }
         }
       }
@@ -62460,6 +64422,12 @@
             "state" : "translated",
             "value" : "未設定"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa thiết lập"
+          }
         }
       }
     },
@@ -62475,6 +64443,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "同時允許 iPhone 密碼"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cũng cho phép mật mã iPhone"
           }
         }
       }
@@ -62492,6 +64466,12 @@
             "state" : "translated",
             "value" : "未設定 Face ID 或 Touch ID 時，用 iPhone 密碼打開感知。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi không có Face ID hay Touch ID, mật mã iPhone sẽ mở Senses."
+          }
         }
       }
     },
@@ -62507,6 +64487,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打開感知、清除螢幕記錄和更改這些設定時需要驗證%@。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Senses, việc xóa Lịch sử màn hình và các cài đặt này yêu cầu %@."
           }
         }
       }
@@ -62524,6 +64510,12 @@
             "state" : "translated",
             "value" : "Poki 的%@已關閉。請在「設定 › Poki」中開啟。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ đang tắt đối với Poki. Bật nó trong Cài đặt › Poki."
+          }
         }
       }
     },
@@ -62539,6 +64531,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "這台 iPhone 未設定%1$@，因此只有密碼保護感知。請在「設定 › %2$@與密碼」中設定。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ chưa được thiết lập trên iPhone này, nên chỉ mật mã bảo vệ Senses. Thiết lập nó trong Cài đặt › %@ & Mật mã."
           }
         }
       }
@@ -62556,6 +64554,12 @@
             "state" : "translated",
             "value" : "關閉時，只能用%1$@打開感知。開啟時，%2$@無法使用時會提供「輸入密碼」。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi tắt, chỉ %@ mở được Senses. Khi bật, tùy chọn Nhập mật mã sẽ được cung cấp khi %@ không hoạt động."
+          }
         }
       }
     },
@@ -62571,6 +64575,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "保留"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Giữ lại"
           }
         }
       }
@@ -62588,6 +64598,12 @@
             "state" : "translated",
             "value" : "清除後無法復原。清除前 Poki 會要求驗證%@。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Việc xóa không thể hoàn tác. Poki sẽ yêu cầu %@ trước khi xóa."
+          }
         }
       }
     },
@@ -62603,6 +64619,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你的密碼"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "mật mã của bạn"
           }
         }
       }
@@ -62620,6 +64642,12 @@
             "state" : "translated",
             "value" : "仍然開啟"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vẫn bật"
+          }
         }
       }
     },
@@ -62635,6 +64663,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "清除的內容無法復原。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Những gì đã xóa không thể khôi phục."
           }
         }
       }
@@ -62652,6 +64686,12 @@
             "state" : "translated",
             "value" : "清除螢幕記錄"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xóa Lịch sử màn hình"
+          }
         }
       }
     },
@@ -62667,6 +64707,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "顯示螢幕理解變化"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiển thị thay đổi quan sát"
           }
         }
       }
@@ -62684,6 +64730,12 @@
             "state" : "translated",
             "value" : "螢幕記錄何時在讀取、暫停或略過某個 App。需透過 Face ID、Touch ID 或密碼驗證後顯示。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các thời điểm Lịch sử màn hình đang đọc, tạm dừng hoặc bỏ qua một ứng dụng. Chúng hiển thị sau Face ID, Touch ID hoặc mật mã của bạn."
+          }
         }
       }
     },
@@ -62700,6 +64752,12 @@
             "state" : "translated",
             "value" : "儲存密碼以用於自動解鎖"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lưu mật mã của bạn cho Mở khóa tự động"
+          }
         }
       }
     },
@@ -62715,6 +64773,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按你在鎖定畫面上輸入的方式輸入 iPhone 密碼，數字或字母皆可。Poki 只在鎖定畫面上使用它。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhập mật mã iPhone của bạn đúng như cách bạn nhập trên màn hình khóa, số hoặc chữ. Poki chỉ dùng nó tại đó."
           }
         }
       }
@@ -62733,6 +64797,12 @@
             "state" : "translated",
             "value" : "請重新登入 ChatGPT 以讀取模型列表。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đăng nhập lại vào ChatGPT để đọc danh sách mô hình của nó."
+          }
         }
       }
     },
@@ -62748,6 +64818,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "讓 Poki 保持可用"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Giữ Poki luôn mở được"
           }
         }
       }
@@ -62765,6 +64841,12 @@
             "state" : "translated",
             "value" : "Poki 由免費 Apple 帳號簽名。登入後，Poki 就能在無法打開之前自行續期。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki được ký bằng Tài khoản Apple miễn phí. Hãy đăng nhập để Poki tự gia hạn trước khi nó ngừng mở được."
+          }
         }
       }
     },
@@ -62780,6 +64862,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "登入後 Poki 才能持續打開"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đăng nhập để Poki tiếp tục mở được"
           }
         }
       }
@@ -62797,6 +64885,12 @@
             "state" : "translated",
             "value" : "免費 Apple 帳號為 Poki 簽名 7 天。在這裡登入後，Poki 會自行續期。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tài khoản Apple miễn phí ký cho Poki trong 7 ngày. Đăng nhập tại đây, Poki sẽ tự gia hạn."
+          }
         }
       }
     },
@@ -62812,6 +64906,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Poki 會在簽名到期前自行續期。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki tự gia hạn trước khi chữ ký của nó hết hạn."
           }
         }
       }
@@ -62835,6 +64935,12 @@
             "state" : "translated",
             "value" : "艾洛伊（Alloy）"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alloy"
+          }
         }
       }
     },
@@ -62856,6 +64962,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "生動真誠"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sôi nổi và chân thành"
           }
         }
       }
@@ -62879,6 +64991,12 @@
             "state" : "translated",
             "value" : "林蔭（Arbor）"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arbor"
+          }
         }
       }
     },
@@ -62900,6 +65018,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "吐字清晰有節奏"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rõ ràng và có nhịp điệu"
           }
         }
       }
@@ -62923,6 +65047,12 @@
             "state" : "translated",
             "value" : "阿什（Ash）"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ash"
+          }
         }
       }
     },
@@ -62944,6 +65074,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "民謠（Ballad）"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ballad"
           }
         }
       }
@@ -62967,6 +65103,12 @@
             "state" : "translated",
             "value" : "微風（Breeze）"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Breeze"
+          }
         }
       }
     },
@@ -62988,6 +65130,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "明亮有活力"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tươi sáng và tràn đầy năng lượng"
           }
         }
       }
@@ -63011,6 +65159,12 @@
             "state" : "translated",
             "value" : "清亮好奇"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trong trẻo và tò mò"
+          }
         }
       }
     },
@@ -63032,6 +65186,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "溫和堅定"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Điềm tĩnh và khích lệ"
           }
         }
       }
@@ -63055,6 +65215,12 @@
             "state" : "translated",
             "value" : "平靜克制"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Điềm tĩnh và chừng mực"
+          }
         }
       }
     },
@@ -63076,6 +65242,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "雪松（Cedar）"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cedar"
           }
         }
       }
@@ -63099,6 +65271,12 @@
             "state" : "translated",
             "value" : "更改將在下次即時語音對話生效。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các thay đổi áp dụng cho cuộc trò chuyện thoại tiếp theo của bạn."
+          }
         }
       }
     },
@@ -63120,6 +65298,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "歡快坦率"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vui vẻ và thẳng thắn"
           }
         }
       }
@@ -63143,6 +65327,12 @@
             "state" : "translated",
             "value" : "選擇音色"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chọn giọng nói"
+          }
         }
       }
     },
@@ -63164,6 +65354,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "清亮柔和"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trong trẻo và dịu dàng"
           }
         }
       }
@@ -63187,6 +65383,12 @@
             "state" : "translated",
             "value" : "沉穩直接"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Điềm đạm và trực tiếp"
+          }
         }
       }
     },
@@ -63208,6 +65410,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自信樂觀"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tự tin và lạc quan"
           }
         }
       }
@@ -63231,6 +65439,12 @@
             "state" : "translated",
             "value" : "珊瑚（Coral）"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coral"
+          }
         }
       }
     },
@@ -63252,6 +65466,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "海灣（Cove）"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cove"
           }
         }
       }
@@ -63275,6 +65495,12 @@
             "state" : "translated",
             "value" : "隨和多面"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dễ chịu và linh hoạt"
+          }
         }
       }
     },
@@ -63296,6 +65522,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回聲（Echo）"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Echo"
           }
         }
       }
@@ -63319,6 +65551,12 @@
             "state" : "translated",
             "value" : "餘燼（Ember）"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ember"
+          }
         }
       }
     },
@@ -63340,6 +65578,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "杜松（Juniper）"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Juniper"
           }
         }
       }
@@ -63363,6 +65607,12 @@
             "state" : "translated",
             "value" : "楓葉（Maple）"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maple"
+          }
         }
       }
     },
@@ -63384,6 +65634,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "馬林（Marin）"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Marin"
           }
         }
       }
@@ -63407,6 +65663,12 @@
             "state" : "translated",
             "value" : "柔和富於表現力"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du dương và giàu biểu cảm"
+          }
         }
       }
     },
@@ -63428,6 +65690,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自然清晰"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tự nhiên và rõ ràng"
           }
         }
       }
@@ -63451,6 +65719,12 @@
             "state" : "translated",
             "value" : "中性均衡"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trung tính và cân bằng"
+          }
         }
       }
     },
@@ -63472,6 +65746,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "開朗明快"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cởi mở và lạc quan"
           }
         }
       }
@@ -63495,6 +65775,12 @@
             "state" : "translated",
             "value" : "當聊天帳號選擇 ChatGPT 時，Poki 會使用目前 ChatGPT 登入進行即時語音對話。可從 ChatGPT 官方音色中選擇。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki dùng thông tin đăng nhập ChatGPT này cho thoại trực tiếp khi ChatGPT được chọn làm tài khoản trò chuyện của bạn. Chọn từ các giọng chính thức của ChatGPT."
+          }
         }
       }
     },
@@ -63516,6 +65802,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "賽奇（Sage）"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sage"
           }
         }
       }
@@ -63539,6 +65831,12 @@
             "state" : "translated",
             "value" : "鬆弛幹練"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sành sỏi và thư thái"
+          }
         }
       }
     },
@@ -63560,6 +65858,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "微光（Shimmer）"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shimmer"
           }
         }
       }
@@ -63583,6 +65887,12 @@
             "state" : "translated",
             "value" : "溫和親切"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mượt mà và tự nhiên như trò chuyện"
+          }
         }
       }
     },
@@ -63604,6 +65914,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暖陽（Sol）"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sol"
           }
         }
       }
@@ -63627,6 +65943,12 @@
             "state" : "translated",
             "value" : "音色"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Giọng nói"
+          }
         }
       }
     },
@@ -63648,6 +65970,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "雲杉（Spruce）"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spruce"
           }
         }
       }
@@ -63671,6 +65999,12 @@
             "state" : "translated",
             "value" : "沉靜理智"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chu đáo và điềm tĩnh"
+          }
         }
       }
     },
@@ -63692,6 +66026,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "山谷（Vale）"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vale"
           }
         }
       }
@@ -63715,6 +66055,12 @@
             "state" : "translated",
             "value" : "詩韻（Verse）"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verse"
+          }
         }
       }
     },
@@ -63737,6 +66083,12 @@
             "state" : "translated",
             "value" : "溫暖沉穩"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ấm áp và ổn định"
+          }
         }
       }
     },
@@ -63752,6 +66104,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "訂火車票，還是機票？"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vé tàu, hay vé máy bay?"
           }
         }
       }
@@ -63769,6 +66127,12 @@
             "state" : "translated",
             "value" : "已回答"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã trả lời"
+          }
         }
       }
     },
@@ -63784,6 +66148,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "訂明天去上海的票"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đặt vé đi Thượng Hải vào ngày mai"
           }
         }
       }
@@ -63801,6 +66171,12 @@
             "state" : "translated",
             "value" : "沒有安裝大麥。用網頁版查，還是先去安裝？"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Damai chưa được cài. Tìm trên web, hay cài trước?"
+          }
         }
       }
     },
@@ -63816,6 +66192,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "餓了麼"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ele.me"
           }
         }
       }
@@ -63833,6 +66215,12 @@
             "state" : "translated",
             "value" : "在大麥查週六的演唱會門票"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tìm vé hòa nhạc thứ Bảy trên Damai"
+          }
         }
       }
     },
@@ -63848,6 +66236,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "找到週六的場次"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tìm các suất diễn thứ Bảy"
           }
         }
       }
@@ -63865,6 +66259,12 @@
             "state" : "translated",
             "value" : "查演唱會門票"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tìm vé hòa nhạc"
+          }
         }
       }
     },
@@ -63880,6 +66280,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "機票"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chuyến bay"
           }
         }
       }
@@ -63897,6 +66303,12 @@
             "state" : "translated",
             "value" : "先去安裝"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cài nó trước"
+          }
         }
       }
     },
@@ -63912,6 +66324,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "美團外賣"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Meituan Waimai"
           }
         }
       }
@@ -63929,6 +66347,12 @@
             "state" : "translated",
             "value" : "在 Safari 打開大麥網頁版"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mở trang web của Damai trong Safari"
+          }
         }
       }
     },
@@ -63944,6 +66368,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "點一份常吃的牛肉麵"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đặt món mì bò thường ăn của tôi"
           }
         }
       }
@@ -63961,6 +66391,12 @@
             "state" : "translated",
             "value" : "其他回答"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Câu trả lời khác"
+          }
         }
       }
     },
@@ -63976,6 +66412,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "選座位"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chọn ghế"
           }
         }
       }
@@ -63993,6 +66435,12 @@
             "state" : "translated",
             "value" : "用網頁版查"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tìm trên web"
+          }
         }
       }
     },
@@ -64008,6 +66456,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "推薦"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Được đề xuất"
           }
         }
       }
@@ -64025,6 +66479,12 @@
             "state" : "translated",
             "value" : "火車票"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vé tàu"
+          }
         }
       }
     },
@@ -64040,6 +66500,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在輸入框中輸入回答"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhập câu trả lời vào trường tin nhắn"
           }
         }
       }
@@ -64057,6 +66523,12 @@
             "state" : "translated",
             "value" : "輸入其他回答"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhập câu trả lời khác"
+          }
         }
       }
     },
@@ -64072,6 +66544,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回答問題時無法傳送附件。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể gửi tệp đính kèm cùng câu trả lời."
           }
         }
       }
@@ -64089,6 +66567,12 @@
             "state" : "translated",
             "value" : "京東外賣"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JD Takeaway"
+          }
         }
       }
     },
@@ -64104,6 +66588,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "美團外賣、餓了麼和京東外賣都能點。用哪個？"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Meituan Waimai, Ele.me và JD Takeaway đều giao được. Dùng cái nào?"
           }
         }
       }

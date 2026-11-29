@@ -52,6 +52,12 @@
             "state" : "translated",
             "value" : "加入訊息時，Poki 會顯示你最近的照片，輕點即可傳送。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki hiển thị ảnh gần đây của bạn khi bạn thêm vào tin nhắn, để bạn gửi một ảnh chỉ bằng một lần nhấn."
+          }
         }
       }
     },

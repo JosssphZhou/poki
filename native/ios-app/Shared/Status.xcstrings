@@ -160,6 +160,12 @@
             "state" : "translated",
             "value" : "等待回答"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cần câu trả lời"
+          }
         }
       }
     },
