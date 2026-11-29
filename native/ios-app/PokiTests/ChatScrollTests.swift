@@ -18,6 +18,27 @@ final class ChatScrollTests: XCTestCase {
         feed = nil
     }
 
+    func testOpeningLongTranscriptMountsOnlyNearbyScrollableTables() throws {
+        let columns = (1...10).map { "Column \($0)" }.joined(separator: " | ")
+        let separator = Array(repeating: "---", count: 10).joined(separator: " | ")
+        let entries = (1...120).map { index in
+            ChatEntry(.poki("| \(columns) |\n| \(separator) |\n| \(columns) |\n\nAnswer \(index)"))
+        }
+        let window = try show(ChatTranscript(entries: entries) { EmptyView() })
+        settle { Self.transcriptScroll(in: window).map { $0.contentSize.height > $0.bounds.height } ?? false }
+        let scroll = try XCTUnwrap(Self.transcriptScroll(in: window))
+        settle { self.gap(scroll) < 2 }
+        XCTAssertLessThan(gap(scroll), 2)
+
+        func tableCount(in view: UIView) -> Int {
+            let horizontal = (view as? UIScrollView).map { $0.contentSize.width > $0.bounds.width + 1 } ?? false
+            return view.subviews.reduce(horizontal ? 1 : 0) { $0 + tableCount(in: $1) }
+        }
+        let mounted = tableCount(in: scroll)
+        XCTAssertGreaterThan(mounted, 0, "The visible wide table must be scrollable")
+        XCTAssertLessThan(mounted, entries.count / 2, "Opening at the newest answer mounted \(mounted) wide tables")
+    }
+
     func testHomeScreenDoesNotMountTranscriptScrollViewUntilConversationStarts() throws {
         let saved = UserDefaults.standard.object(forKey: "pokiChat")
         UserDefaults.standard.set("demo", forKey: "pokiChat")

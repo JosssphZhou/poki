@@ -27,6 +27,29 @@ final class PokiMenuTests: XCTestCase {
         }
     }
 
+    func testMountingClosedMenusDoesNotProbeTheAccountStore() throws {
+        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage.storage)
+        ModelKeys.setSelectedProvider(.chatgpt, in: storage.storage)
+        let directory = storage.codexHome
+        for index in 0..<3 {
+            if FileManager.default.fileExists(atPath: directory.path) {
+                try FileManager.default.removeItem(at: directory)
+            }
+            let identifier = "closed-menu-\(index)"
+            let window = try show(
+                PokiMenu(openModel: {}, accessibilityIdentifier: identifier) { Text("Poki") }
+                    .environment(app)
+            )
+            settle { self.menuButton(in: window, identifier: identifier)?.menu != nil }
+            XCTAssertNotNil(menuButton(in: window, identifier: identifier)?.menu)
+            // Looking up this account recreates its home before querying the keychain.
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path),
+                           "Mounting closed menu \(index) probed the account store")
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+    }
+
     func testHomeBearMenuAnchorsBelowAvatarWithoutCoveringFace() throws {
         let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage.storage)
         let bearPlace = CGRect(x: 161, y: 260, width: 80, height: 80)
