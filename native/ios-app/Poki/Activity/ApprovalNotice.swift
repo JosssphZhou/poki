@@ -1,6 +1,18 @@
 import Foundation
 import UserNotifications
 
+protocol NoticeCenter {
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String])
+    func add(_ request: UNNotificationRequest, withCompletionHandler completionHandler: (@Sendable (Error?) -> Void)?)
+}
+
+extension UNUserNotificationCenter: NoticeCenter {}
+
+enum NoticeDelivery {
+    @TaskLocal static var center: @Sendable () -> any NoticeCenter = { UNUserNotificationCenter.current() }
+}
+
 /// A time-sensitive notification that keeps an unanswered approval available after iOS collapses
 /// the island. Without a Live Activity, the notification is the immediate prompt.
 enum ApprovalNotice {
@@ -157,14 +169,15 @@ enum QuestionNotice {
         content.body = String(text.prefix(160))
         content.sound = .default
         content.interruptionLevel = .timeSensitive
-        let center = UNUserNotificationCenter.current()
+        let center = NoticeDelivery.center()
         center.removePendingNotificationRequests(withIdentifiers: [id])
         center.add(UNNotificationRequest(identifier: id, content: content,
-                                         trigger: UNTimeIntervalNotificationTrigger(timeInterval: after, repeats: false)))
+                                         trigger: UNTimeIntervalNotificationTrigger(timeInterval: after, repeats: false)),
+                   withCompletionHandler: nil)
     }
 
     @MainActor static func cancel() {
-        let center = UNUserNotificationCenter.current()
+        let center = NoticeDelivery.center()
         center.removePendingNotificationRequests(withIdentifiers: [id])
         center.removeDeliveredNotifications(withIdentifiers: [id])
     }
