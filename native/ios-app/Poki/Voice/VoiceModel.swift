@@ -974,7 +974,7 @@ final class VoiceModel {
                 if let key { liveScreenDescription = { try await VoiceDirect.describeLiveScreen($0, apiKey: key) } }
                 else { liveScreenDescription = bridge?.liveScreenReader }
                 try await link.connectLive(microphone: microphone, direct: direct) { sdp in
-                    if let key { return try await VoiceDirect.exchangeLiveOffer(sdp, model: token.model, apiKey: key) }
+                    if let key { return try await VoiceDirect.exchangeLiveOffer(sdp, model: token.model, apiKey: key, storage: storage) }
                     guard let bridge else { throw VoiceError.noBridge }
                     return try await bridge.exchangeLiveOffer(sdp)
                 }
@@ -1616,7 +1616,7 @@ final class VoiceModel {
             guard let chat = AskPoki.chat else { phase = .lost(VoiceError.noBridge.words); return }
             if chat.running { lines.append(VoiceLine(role: .note, text: AppLocalization.text(LocalizedStringResource("Poki is still on the last task.")))); phase = .listening; return }
             let before = chat.entries.count
-            chat.send(text)
+            chat.send(spoken: text)
             while chat.running, self.dictation === dictation {
                 do { try await Task.sleep(for: .milliseconds(200)) }
                 catch { return }
