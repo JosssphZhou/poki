@@ -186,10 +186,11 @@ final class BrowserGuardTests: XCTestCase {
             "/second": "<html><title>Second fixture</title><body>Second result</body></html>",
         ])
         let browser = PokiBrowser.shared
+        print("[DEBUG-browser-host] before reopen loop: time=\(ProcessInfo.processInfo.systemUptime); frame=\(browser.webView.frame); parent=\(String(describing: browser.webView.superview.map { type(of: $0) })); windowHidden=\(String(describing: browser.webView.window?.isHidden)); inWindow=\(browser.webView.window != nil)")
         for index in 0..<20 {
             let path = index.isMultiple(of: 2) ? "/first" : "/second"
             let expected = index.isMultiple(of: 2) ? "First result" : "Second result"
-            print("Browser reopen cycle \(index + 1): opening \(path)")
+            print("Browser reopen cycle \(index + 1): opening \(path); time=\(ProcessInfo.processInfo.systemUptime)")
             let answer = await WebTools.perform("web_open", arguments: Self.json(["url": "http://127.0.0.1:\(pages.port)\(path)"]))
             let diagnostic = "\(answer.text)\nBrowser URL: \(browser.url?.absoluteString ?? "nil"); WebKit URL: \(browser.webView.url?.absoluteString ?? "nil"); loading: \(browser.isLoading)/\(browser.webView.isLoading)"
             XCTAssertFalse(answer.isError, diagnostic)
@@ -654,13 +655,16 @@ final class PageServer: @unchecked Sendable {
             let received = received + (data ?? Data())
             if received.range(of: Data("\r\n\r\n".utf8)) != nil {
                 let path = String(decoding: received.prefix(64), as: UTF8.self).split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-                print("[PageFixture] \(self.port) received \(path)")
+                print("[PageFixture] \(self.port) received \(path); time=\(ProcessInfo.processInfo.systemUptime)")
                 let body = self.pages[path] ?? ""
                 let status = self.pages[path] == nil ? "404 Not Found" : "200 OK"
                 let head = "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
                 let response = Data((head + body).utf8)
                 let send: @Sendable () -> Void = {
-                    connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+                    connection.send(content: response, completion: .contentProcessed { error in
+                        print("[DEBUG-page-load] response processed: path=\(path); time=\(ProcessInfo.processInfo.systemUptime); error=\(String(describing: error))")
+                        connection.cancel()
+                    })
                 }
                 if path == self.delayedPath {
                     self.queue.asyncAfter(deadline: .now() + 2, execute: send)
