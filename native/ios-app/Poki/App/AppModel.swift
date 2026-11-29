@@ -748,6 +748,10 @@ final class AppModel {
         }
     }
 
+    /// How long a Stop waits for an open it overtook before it reports the close without it.
+    /// Longer than iOS holds its passcode screen for automation. Tests shorten it.
+    static var lateOpenWait: TimeInterval = 90
+
     func closeInProcess(_ why: String, keepingSession: Bool = false, then: (@MainActor () -> Void)? = nil) {
         guard automationPath == .inProcess else { return }
         autoUnlock.cancelAttempt()
@@ -792,14 +796,22 @@ final class AppModel {
                 if reopen, self.sessionOn { self.wakeRunner(asked: "a phone step arrived while closing") }
             }
         }
-        queue.async { [automation, inProcessOpens] in
+        queue.async { [weak self, automation, inProcessOpens, lateOpenWait = Self.lateOpenWait] in
             if hadOpening {
                 let firstClose = automation.close()
                 // An open can outlive the first close. Keep the model in Closing until the
                 // old opens return and the native session is closed again.
-                inProcessOpens.notify(queue: queue) {
+                if inProcessOpens.wait(timeout: .now() + lateOpenWait) == .success {
                     let lateClose = automation.close()
                     complete(lateClose["closed"] as? Bool == true ? lateClose : firstClose, false)
+                    return
+                }
+                // An open that has not answered by now (iOS can hold its own passcode screen for
+                // about a minute) must not keep Stop from finishing. The close is reported, and
+                // the session that open may still leave on is closed when it answers.
+                complete(firstClose, false)
+                inProcessOpens.notify(queue: queue) {
+                    Task { @MainActor [weak self] in self?.closeLateOpen(why) }
                 }
             } else if keepingSession {
                 let paused = automation.pauseAutomation()

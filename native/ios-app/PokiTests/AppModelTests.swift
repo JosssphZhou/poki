@@ -1334,6 +1334,27 @@ final class InProcessPasscodeTests: XCTestCase {
     }
 
     /// The owner's Stop during an open: the session that opens after it closes on every iOS.
+    func testStopFinishesWhenAnOvertakenOpenNeverAnswersInTime() async {
+        let savedWait = AppModel.lateOpenWait
+        AppModel.lateOpenWait = 0.3
+        defer { AppModel.lateOpenWait = savedWait }
+        useSystem(27)
+        await prepareWithoutPhoneTask()
+        session.holdNextOpen()
+        model.wakeRunner()
+        await waitFor("the open is under way") { self.session.isHoldingOpen }
+        let closesBefore = model.lastInProcessClose?.number ?? 0
+        model.pauseRunner(byOwner: true)
+
+        // The open is still held: Stop must report its close anyway.
+        await waitFor("the stop closed without the open") { (self.model.lastInProcessClose?.number ?? 0) > closesBefore }
+        XCTAssertTrue(session.isHoldingOpen, "The open must still be waiting for this test to mean anything")
+
+        session.answer(nil)
+        await waitFor("the session the late open left on is closed") { !self.session.isOpen }
+        XCTAssertFalse(model.hasOpenInProcessSession)
+    }
+
     func testAnOpenThatAnswersAfterTheOwnersStopIsClosed() async {
         for system in [27, 26] {
             useSystem(system)
