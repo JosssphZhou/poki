@@ -284,18 +284,28 @@ final class BacktapeModel {
                 }
                 defer { meter.cancel() }
                 let (temporary, response) = try await URLSession.shared.download(from: url, delegate: watch)
-                try Task.checkCancellation()
-                guard epoch == requested, choice == picked else { throw CancellationError() }
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                let got = (try? manager.attributesOfItem(atPath: temporary.path)[.size] as? NSNumber)?.int64Value
-                guard got == file.bytes else { throw URLError(.cannotParseResponse) }
-                try manager.moveItem(at: temporary, to: target)
+                try Self.installDownload(temporary, at: target, bytes: file.bytes,
+                                         status: (response as? HTTPURLResponse)?.statusCode,
+                                         current: epoch == requested && choice == picked)
             }
             done += file.bytes
             guard epoch == requested, choice == picked else { throw CancellationError() }
             state = .downloading(min(0.999, Double(done) / Double(total)))
         }
         manager.createFile(atPath: folder.appendingPathComponent(".complete").path, contents: Data())
+    }
+
+    /// Commits one completed transfer only while its model generation still owns it.
+    static func installDownload(_ temporary: URL, at target: URL, bytes: Int64, status: Int?, current: Bool) throws {
+        let manager = FileManager.default
+        // URLSession's completed payload belongs to this operation until it has been moved.
+        defer { try? manager.removeItem(at: temporary) }
+        try Task.checkCancellation()
+        guard current else { throw CancellationError() }
+        guard status == 200 else { throw URLError(.badServerResponse) }
+        let got = (try? manager.attributesOfItem(atPath: temporary.path)[.size] as? NSNumber)?.int64Value
+        guard got == bytes else { throw URLError(.cannotParseResponse) }
+        try manager.moveItem(at: temporary, to: target)
     }
 
     // MARK: Writing
