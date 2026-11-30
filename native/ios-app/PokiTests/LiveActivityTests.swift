@@ -649,10 +649,12 @@ final class LiveActivityTests: XCTestCase {
             let allowStarted = ContinuousClock.now
             _ = try await ApproveActionIntent(approvalID: first.id).perform()
             let allowReturned = ContinuousClock.now
-            let allowPendingAtReturn = app.approvals.contains { $0.id == first.id }
-            let allowResult = await allowTask.value
+            let allowStatus = await app.runTool("status", arguments: "{}")
             let allowElapsed = ContinuousClock.now - allowStarted
-            print("[DEBUG-approval-timing] allow island=\(allowHasIsland) intent=\(allowReturned - allowStarted) total=\(allowElapsed) pendingAtReturn=\(allowPendingAtReturn)")
+            let allowResult = await allowTask.value
+            print("[DEBUG-approval-timing] allow island=\(allowHasIsland) intent=\(allowReturned - allowStarted) receipt=\(allowElapsed) total=\(ContinuousClock.now - allowStarted)")
+            XCTAssertFalse(allowStatus.isError, allowStatus.text)
+            XCTAssertFalse(allowStatus.text.contains("approval waiting on the phone:"), "The core must receive Allow before the intent returns: \(allowStatus.text)")
             XCTAssertFalse(allowResult.isError, allowResult.text)
             XCTAssertLessThan(allowElapsed, .milliseconds(900), "On a device without a Dynamic Island, ApproveActionIntent must resolve before returning instead of waiting behind an unawaited collapse sleep")
 
@@ -671,10 +673,12 @@ final class LiveActivityTests: XCTestCase {
             let denyStarted = ContinuousClock.now
             _ = try await DenyActionIntent(approvalID: second.id).perform()
             let denyReturned = ContinuousClock.now
-            let denyPendingAtReturn = app.approvals.contains { $0.id == second.id }
-            let denyResult = await denyTask.value
+            let denyStatus = await app.runTool("status", arguments: "{}")
             let denyElapsed = ContinuousClock.now - denyStarted
-            print("[DEBUG-approval-timing] deny island=\(denyHasIsland) intent=\(denyReturned - denyStarted) total=\(denyElapsed) pendingAtReturn=\(denyPendingAtReturn)")
+            let denyResult = await denyTask.value
+            print("[DEBUG-approval-timing] deny island=\(denyHasIsland) intent=\(denyReturned - denyStarted) receipt=\(denyElapsed) total=\(ContinuousClock.now - denyStarted)")
+            XCTAssertFalse(denyStatus.isError, denyStatus.text)
+            XCTAssertFalse(denyStatus.text.contains("approval waiting on the phone:"), "The core must receive Deny before the intent returns: \(denyStatus.text)")
             XCTAssertTrue(denyResult.isError || denyResult.text.lowercased().contains("denied") || denyResult.text.lowercased().contains("not"), denyResult.text)
             XCTAssertLessThan(denyElapsed, .milliseconds(900), "On a device without a Dynamic Island, DenyActionIntent must resolve before returning")
         }
