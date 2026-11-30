@@ -838,9 +838,13 @@ final class InProcessPasscodeTests: XCTestCase {
     private func drawEntry(_ window: UIWindow) async {
         window.layoutIfNeeded()
         let drawn = expectation(description: "the entry UI rendered")
-        let frames = SessionEvidenceFrames { drawn.fulfill() }
+        let frames = SessionEvidenceFrames {
+            print("[DEBUG-frame-state] entry frame callback state=\(UIApplication.shared.applicationState.rawValue) key=\(window.isKeyWindow)")
+            drawn.fulfill()
+        }
         let display = CADisplayLink(target: frames, selector: #selector(SessionEvidenceFrames.tick))
         display.add(to: .main, forMode: .common)
+        print("[DEBUG-frame-state] entry before state=\(UIApplication.shared.applicationState.rawValue) key=\(window.isKeyWindow) visible=\(!window.isHidden)")
         await fulfillment(of: [drawn], timeout: 5)
         display.invalidate()
     }

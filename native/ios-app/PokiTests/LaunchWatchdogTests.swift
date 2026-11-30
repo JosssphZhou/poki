@@ -194,7 +194,7 @@ final class LaunchWatchdogTests: XCTestCase {
         defer { window.isHidden = true; model.stopSession() }
 
         let total = tStartupInit + tFrame
-        print("WATCHDOG_TIMING startupInit=\(tStartupInit) frame=\(tFrame) total=\(total)")
+        print("WATCHDOG_TIMING startupInit=\(tStartupInit) frame=\(tFrame) total=\(total) state=\(UIApplication.shared.applicationState.rawValue) scene=\(scene.activationState.rawValue) lowPower=\(ProcessInfo.processInfo.isLowPowerModeEnabled) thermal=\(ProcessInfo.processInfo.thermalState.rawValue)")
         // Startup work (SessionStore, RoutineStore backup, HomeShortcutStore, DiskImageStore, AppModel, ChatModel)
         // previously blocked for >700 ms on 400 sessions + 80 MB DDI; off main thread it stays well under 250 ms.
         XCTAssertLessThan(tStartupInit, .milliseconds(250), "Startup init must stay off the main thread (took \(tStartupInit))")

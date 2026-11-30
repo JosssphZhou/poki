@@ -785,9 +785,13 @@ final class HealthRelayLoopbackTests: XCTestCase {
         window.layoutIfNeeded()
 
         let drawn = expectation(description: "rendered SwiftUI frame")
-        let frames = DisplayFrameObserver { drawn.fulfill() }
+        let frames = DisplayFrameObserver {
+            print("[DEBUG-frame-state] relay frame callback state=\(UIApplication.shared.applicationState.rawValue) key=\(window.isKeyWindow)")
+            drawn.fulfill()
+        }
         let display = CADisplayLink(target: frames, selector: #selector(DisplayFrameObserver.tick))
         display.add(to: .main, forMode: .common)
+        print("[DEBUG-frame-state] relay before state=\(UIApplication.shared.applicationState.rawValue) scene=\(scene.activationState.rawValue) key=\(window.isKeyWindow)")
         await fulfillment(of: [drawn], timeout: 5)
         display.invalidate()
 
