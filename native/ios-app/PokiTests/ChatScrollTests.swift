@@ -18,6 +18,63 @@ final class ChatScrollTests: XCTestCase {
         feed = nil
     }
 
+    func testLongTaskHistoryKeepsRequestAndBubbleBoundariesInLinearWork() {
+        let question = ChatQuestion(id: "size", text: "Which size?", options: [], suggested: false)
+        let plans = (0..<512).map { _ in ChatEntry(.plan([])) }
+        let guest = ChatEntry(.request("Find the meeting", from: "Agent"))
+        let answer = ChatEntry(.answer("Small"))
+        let next = ChatEntry(.you("Next task", delivered: true))
+        let finalPlan = ChatEntry(.plan([]))
+        let entries = [guest] + plans + [ChatEntry(.browser(BrowserVisit())), ChatEntry(.question(question)),
+                                         ChatEntry(.note(.waiting)), answer, next, finalPlan]
+        var visits = 0
+        let layout = TranscriptLayout(entries.lazy.map { entry in
+            visits += 1
+            return entry
+        })
+        XCTAssertLessThanOrEqual(visits, entries.count * 2)
+        XCTAssertEqual(layout.rows.map(\.id), entries.map(\.id))
+        for row in layout.rows[1...plans.count] {
+            let group = layout.groups[row.group]
+            XCTAssertEqual(group.title, "Find the meeting")
+            XCTAssertEqual(group.asker, "Agent")
+            XCTAssertTrue(group.usedBrowser)
+        }
+        let finalGroup = layout.groups[layout.rows.last!.group]
+        XCTAssertEqual(finalGroup.title, "Next task")
+        XCTAssertNil(finalGroup.asker)
+        XCTAssertFalse(finalGroup.usedBrowser)
+        XCTAssertTrue(layout.rows[1].startsRun)
+        XCTAssertFalse(layout.rows[2].startsRun)
+        XCTAssertTrue(layout.rows.first { $0.id == answer.id }!.startsRun)
+        XCTAssertFalse(layout.rows.first { $0.id == next.id }!.startsRun)
+        XCTAssertEqual(layout.lastSent, next.id)
+        XCTAssertEqual(layout.lastOutgoing, next.id)
+        XCTAssertEqual(layout.lastPlan, finalPlan.id)
+        XCTAssertEqual(layout.lastIncoming, finalPlan.id)
+    }
+
+    func testOpeningLongTranscriptMountsOnlyNearbyScrollableTables() throws {
+        let columns = (1...10).map { "Column \($0)" }.joined(separator: " | ")
+        let separator = Array(repeating: "---", count: 10).joined(separator: " | ")
+        let entries = (1...120).map { index in
+            ChatEntry(.poki("| \(columns) |\n| \(separator) |\n| \(columns) |\n\nAnswer \(index)"))
+        }
+        let window = try show(ChatTranscript(entries: entries) { EmptyView() })
+        settle { Self.transcriptScroll(in: window).map { $0.contentSize.height > $0.bounds.height } ?? false }
+        let scroll = try XCTUnwrap(Self.transcriptScroll(in: window))
+        settle { self.gap(scroll) < 2 }
+        XCTAssertLessThan(gap(scroll), 2)
+
+        func tableCount(in view: UIView) -> Int {
+            let horizontal = (view as? UIScrollView).map { $0.contentSize.width > $0.bounds.width + 1 } ?? false
+            return view.subviews.reduce(horizontal ? 1 : 0) { $0 + tableCount(in: $1) }
+        }
+        let mounted = tableCount(in: scroll)
+        XCTAssertGreaterThan(mounted, 0, "The visible wide table must be scrollable")
+        XCTAssertLessThan(mounted, entries.count / 2, "Opening at the newest answer mounted \(mounted) wide tables")
+    }
+
     func testHomeScreenDoesNotMountTranscriptScrollViewUntilConversationStarts() throws {
         let saved = UserDefaults.standard.object(forKey: "pokiChat")
         UserDefaults.standard.set("demo", forKey: "pokiChat")

@@ -665,6 +665,92 @@ private struct RiseIn: ViewModifier {
     }
 }
 
+/// Group facts are shared by all plan cards for one request, including browser visits after a card.
+struct TranscriptLayout {
+    struct Row: Identifiable {
+        let id: UUID
+        let index: Int
+        let group: Int
+        let startsRun: Bool
+    }
+
+    struct Group {
+        var title: String?
+        var asker: String?
+        var usedBrowser = false
+    }
+
+    struct AnimationKey: Equatable {
+        var count: Int
+        var lastID: UUID?
+        var stepCount: Int?
+        var stepState: PlanStep.State?
+        var questionState: ChatQuestion.State?
+    }
+
+    private(set) var rows: [Row] = []
+    private(set) var groups = [Group()]
+    private(set) var lastSent: UUID?
+    private(set) var lastOutgoing: UUID?
+    private(set) var lastIncoming: UUID?
+    private(set) var lastPlan: UUID?
+    private(set) var animationKey: AnimationKey
+
+    init(_ entries: some RandomAccessCollection<ChatEntry>) {
+        animationKey = AnimationKey(count: entries.count, lastID: entries.last?.id)
+        rows.reserveCapacity(entries.count)
+        var previousSide: Bool?
+        var afterSeparator = false
+        for (index, entry) in entries.enumerated() {
+            let incoming = entry.isPoki
+            let startsRun = afterSeparator || previousSide.map { $0 != incoming } == true
+            switch entry.kind {
+            case .you(let title, _):
+                groups.append(Group(title: title))
+                lastSent = entry.id
+                lastOutgoing = entry.id
+            case .request(let title, let from):
+                groups.append(Group(title: title, asker: from))
+                lastOutgoing = entry.id
+            case .answer:
+                lastSent = entry.id
+                lastOutgoing = entry.id
+            case .browser:
+                groups[groups.count - 1].usedBrowser = true
+            case .plan(let steps):
+                lastPlan = entry.id
+                animationKey.stepCount = steps.count
+                animationKey.stepState = steps.last?.state
+            case .question(let question):
+                animationKey.questionState = question.state
+            default: break
+            }
+            if incoming { lastIncoming = entry.id }
+            rows.append(Row(id: entry.id, index: index, group: groups.count - 1, startsRun: startsRun))
+            switch entry.kind {
+            case .note: break
+            case .time, .step: afterSeparator = true
+            default:
+                previousSide = incoming
+                afterSeparator = false
+            }
+        }
+    }
+}
+
+private final class TranscriptLayoutCache {
+    private var entries: [ChatEntry] = []
+    private var cached = TranscriptLayout([])
+
+    func layout(for entries: [ChatEntry]) -> TranscriptLayout {
+        if !self.entries.isTriviallyIdentical(to: entries) {
+            self.entries = entries
+            cached = TranscriptLayout(entries)
+        }
+        return cached
+    }
+}
+
 struct ChatTranscript<Footer: View>: View {
     var entries: [ChatEntry]
     var jump: ConversationSearchJump? = nil
@@ -703,23 +789,21 @@ struct ChatTranscript<Footer: View>: View {
     /// wait until the page has changed (600 ms, ESP-376).
     private var opening: Bool { rise != nil && entries.count <= 2 }
 
-    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var position = ScrollPosition(idType: UUID.self)
     @State private var follow = ChatFollow.newest
 
     private var tracksScroll: Bool { !entries.isEmpty || typing || canRetry || live || Footer.self != EmptyView.self }
 
-    /// Your newest message: when it changes you have just sent one.
-    private var lastSent: UUID? {
-        entries.last { switch $0.kind { case .you, .answer: true; default: false } }?.id
-    }
+    @State private var layoutCache = TranscriptLayoutCache()
 
     var body: some View {
+        let layout = layoutCache.layout(for: entries)
         ScrollView {
-            VStack(spacing: 4) {
+            LazyVStack(spacing: 4) {
                 Spacer(minLength: 0)
-                ForEach(Array(entries.enumerated()), id: \.element.id) { i, entry in
-                    row(entry, at: i).id(entry.id)
-                        .accessibilityIdentifier("chat.entry.\(entry.id)")
+                ForEach(layout.rows) { item in
+                    row(entries[item.index], item: item, layout: layout).id(item.id)
+                        .accessibilityIdentifier("chat.entry.\(item.id)")
                 }
                 if typing {
                     HStack { TypingBubble(); Spacer(minLength: .messageInsetPadding) }
@@ -738,7 +822,7 @@ struct ChatTranscript<Footer: View>: View {
             .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 10)
             .frame(maxWidth: 720)
             .frame(maxWidth: .infinity)
-            .animation(PlanMotion.enter, value: entries)
+            .animation(PlanMotion.enter, value: layout.animationKey)
             .animation(.easeOut(duration: 0.2), value: typing)
         }
         // Opens at the newest message; a short chat starts under the top bar, as the boards draw it
@@ -775,7 +859,7 @@ struct ChatTranscript<Footer: View>: View {
             position.scrollTo(id: jump.entryID, anchor: .center)
             onSearchJumpApplied(jump.requestID)
         }
-        .onChange(of: lastSent) { _, sent in
+        .onChange(of: layout.lastSent) { _, sent in
             if sent != nil { toNewest(animated: false) }
         }
         // Reserve the scroll-to-bottom button's height in the bottom bar while reading back so it
@@ -802,14 +886,15 @@ struct ChatTranscript<Footer: View>: View {
         }
     }
 
-    @ViewBuilder private func row(_ entry: ChatEntry, at i: Int) -> some View {
+    @ViewBuilder private func row(_ entry: ChatEntry, item: TranscriptLayout.Row, layout: TranscriptLayout) -> some View {
+        let i = item.index
         switch entry.kind {
         case .time(let date):
             Text(ChatTime.header(date))
                 .font(.allo(.caption)).foregroundStyle(Color(.secondaryLabel))
                 .padding(.bottom, 6).frame(maxWidth: .infinity)
         case .you(let text, let delivered):
-            let last = isLast(i, poki: false)
+            let last = item.id == layout.lastOutgoing
             VStack(alignment: .trailing, spacing: 4) {
                 if let pictures = entry.attachments {
                     HStack(spacing: 6) {
@@ -830,7 +915,7 @@ struct ChatTranscript<Footer: View>: View {
                         .transition(.opacity)
                 }
             }
-            .padding(.top, startsRun(i) ? 8 : 0)
+            .padding(.top, item.startsRun ? 8 : 0)
             // Your first words rise out of the message field on their own spring. Not as a transition:
             // the list's spring for new rows took a transition over and threw the bubble 40 points
             // past its place.
@@ -840,44 +925,44 @@ struct ChatTranscript<Footer: View>: View {
             // A guest's request: who asked and how above it, and the ink bubble that sets it apart from
             // your grey one. Every request comes through ask_poki, an MCP tool.
             VStack(alignment: .trailing, spacing: 5) {
-                if startsRun(i) || i == 0 {
+                if item.startsRun || i == 0 {
                     Text("\(from) asked over MCP").font(.allo(.caption2, .medium)).foregroundStyle(Color(.secondaryLabel)).padding(.trailing, 4)
                 }
-                MessageBubble(direction: .guest, text: text, tail: isLast(i, poki: false))
+                MessageBubble(direction: .guest, text: text, tail: item.id == layout.lastOutgoing)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.top, startsRun(i) ? 8 : 0)
+            .padding(.top, item.startsRun ? 8 : 0)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         case .poki(let text):
-            MessageBubble(direction: .incoming, text: text, tail: isLast(i, poki: true))
-                .padding(.top, startsRun(i) ? 8 : 0)
+            MessageBubble(direction: .incoming, text: text, tail: item.id == layout.lastIncoming)
+                .padding(.top, item.startsRun ? 8 : 0)
                 .transition(PlanMotion.stepTransition)
         case .question(let question):
             // The options can be tapped only while this question is the active waiting question.
             let open = question.state == .asking && waitingQuestion == question.id
-            QuestionCard(question: question, open: open, tail: isLast(i, poki: true), answer: answer, other: otherAnswer)
-                .padding(.top, startsRun(i) ? 10 : 0)
+            QuestionCard(question: question, open: open, tail: item.id == layout.lastIncoming, answer: answer, other: otherAnswer)
+                .padding(.top, item.startsRun ? 10 : 0)
                 .transition(PlanMotion.stepTransition)
         case .answer(let text):
             // Your answer to Poki's question: your bubble, marked as an answer.
             VStack(alignment: .trailing, spacing: 4) {
-                MessageBubble(direction: .outgoing, text: text, tail: isLast(i, poki: false))
+                MessageBubble(direction: .outgoing, text: text, tail: item.id == layout.lastOutgoing)
                 Text("Answered").font(.caption2.weight(.medium)).foregroundStyle(Color(.secondaryLabel))
                     .padding(.horizontal, 4).padding(.bottom, 8)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.top, startsRun(i) ? 10 : 0)
+            .padding(.top, item.startsRun ? 10 : 0)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         case .plan(let steps):
-            let ask = asking(at: i)
-            let current = live && entry.ended == nil && isLastPlan(i)
-            TaskCard(title: entry.title ?? ask.title, steps: steps,
+            let group = layout.groups[item.group]
+            let current = live && entry.ended == nil && item.id == layout.lastPlan
+            TaskCard(title: entry.title ?? group.title ?? taskTitle ?? AppLocalization.text(LocalizedStringResource("Task")), steps: steps,
                      state: TaskCardState(steps: steps, live: current, waiting: waiting, handedOver: handedOver,
                                           stopped: entry.stopped == true, saveFailed: entry.saveFailed == true || entry.failed == true,
                                           interrupted: entry.interrupted == true, succeeded: current ? nil : entry.succeeded),
                      upcoming: current ? Array((plan ?? []).dropFirst(steps.count)) : [],
                      planned: !current || plan != nil,
-                     asker: ask.from, app: current ? app : entry.app, usedBrowser: ChatEntry.taskUsedBrowser(in: entries, at: i), started: entry.at, shot: current ? shot : nil,
+                     asker: item.group == 0 ? taskAsker : group.asker, app: current ? app : entry.app, usedBrowser: group.usedBrowser, started: entry.at, shot: current ? shot : nil,
                      ended: current ? nil : entry.ended, plannedTotal: entry.total, resultSummary: entry.resultSummary, memoryUse: entry.memoryUse)
                 .contentShape(.contextMenuPreview, .rect(cornerRadius: .cornerRadius, style: .continuous))
 
@@ -916,48 +1001,6 @@ struct ChatTranscript<Footer: View>: View {
                 .padding(.vertical, 4)
                 .transition(PlanMotion.stepTransition)
         }
-    }
-
-    /// What was asked for the task entry `i` belongs to, and by which outside agent (nil when you asked).
-    private func asking(at i: Int) -> (title: String, from: String?) {
-        for entry in entries[...i].reversed() {
-            switch entry.kind {
-            case .you(let text, _): return (text, nil)
-            case .request(let text, let from): return (text, from)
-            default: continue
-            }
-        }
-        return (taskTitle ?? AppLocalization.text(LocalizedStringResource("Task")), taskAsker)
-    }
-
-    /// No plan follows entry `i`: it is the task under way, if one is.
-    private func isLastPlan(_ i: Int) -> Bool {
-        !entries[(i + 1)...].contains { if case .plan = $0.kind { true } else { false } }
-    }
-
-    /// The last bubble from that side in the conversation has the small corner (the boards).
-    private func isLast(_ i: Int, poki: Bool) -> Bool {
-        !entries[(i + 1)...].contains { entry in
-            switch entry.kind {
-            case .poki, .plan, .card, .question: poki
-            case .you, .request, .answer: !poki
-            default: false
-            }
-        }
-    }
-
-    /// A bubble after the other side's (or the time) leaves 10 pt more.
-    private func startsRun(_ i: Int) -> Bool {
-        guard i > 0 else { return false }
-        let mine = entries[i].isPoki
-        for entry in entries[..<i].reversed() {
-            switch entry.kind {
-            case .note: continue
-            case .time, .step: return true
-            default: return entry.isPoki != mine
-            }
-        }
-        return false
     }
 }
 
