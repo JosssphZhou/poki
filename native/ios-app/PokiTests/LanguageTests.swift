@@ -181,13 +181,32 @@ final class LanguageTests: XCTestCase {
     private func notificationCategories(_ center: UNUserNotificationCenter, stage: String) async throws -> Set<UNNotificationCategory> {
         let response = NotificationCategoriesReply()
         let answered = XCTestExpectation(description: "Notification service returned \(stage) categories")
+        let began = ProcessInfo.processInfo.systemUptime
         print("[DEBUG-notification-categories] requesting \(stage)")
         center.getNotificationCategories { categories in
+            print("[DEBUG-notification-categories] callback \(stage) count=\(categories.count) seconds=\(ProcessInfo.processInfo.systemUptime - began)")
             response.store(categories)
             answered.fulfill()
         }
         let result = await XCTWaiter.fulfillment(of: [answered], timeout: 5)
-        print("[DEBUG-notification-categories] \(stage) response=\(result)")
+        print("[DEBUG-notification-categories] \(stage) response=\(result) received=\(response.value != nil)")
+        if result != .completed, stage == "original" {
+            let settingsAnswered = XCTestExpectation(description: "Notification service returned settings after the failed read")
+            center.getNotificationSettings { settings in
+                print("[DEBUG-notification-categories] settings callback authorization=\(settings.authorizationStatus.rawValue)")
+                settingsAnswered.fulfill()
+            }
+            let settingsResult = await XCTWaiter.fulfillment(of: [settingsAnswered], timeout: 5)
+            print("[DEBUG-notification-categories] settings response=\(settingsResult); registering diagnostic actions")
+            ApprovalNotice.registerActions()
+            print("[DEBUG-notification-categories] diagnostic actions registered")
+            do {
+                let probe = try await notificationCategories(center, stage: "after-registration")
+                print("[DEBUG-notification-categories] after-registration has approval=\(probe.contains { $0.identifier == ApprovalNotice.category })")
+            } catch {
+                print("[DEBUG-notification-categories] after-registration read failed")
+            }
+        }
         return try XCTUnwrap(result == .completed ? response.value : nil,
                              "Notification service did not return \(stage) categories: \(result)")
     }
