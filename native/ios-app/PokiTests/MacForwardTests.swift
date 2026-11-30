@@ -220,7 +220,10 @@ final class MacForwardTests: XCTestCase {
             ])
         }
         let runtime = MacForwardRuntime(client: MacForwardClient(transport: transport))
-        let session = await runtime.prepareSession(storage: isolated.storage)
+        let session = await runtime.discoverSession(storage: isolated.storage)
+        XCTAssertFalse(runtime.handlesTool("share_received_file"))
+        runtime.activateSession(session)
+        XCTAssertTrue(runtime.handlesTool("share_received_file"))
         XCTAssertTrue(session.registeredToolNames.contains("share_received_file"))
         XCTAssertTrue(session.voiceToolDefinitions().contains { $0["name"] as? String == "share_received_file" })
         let result = try await fetchFixture(name: "Trip Notes.txt")

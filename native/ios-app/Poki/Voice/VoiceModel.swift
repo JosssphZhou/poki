@@ -1233,8 +1233,7 @@ final class VoiceModel {
             return number
         }
         let bridge = self.bridge
-        func configuration() async throws -> VoiceBridge.Token {
-            let macSnapshot = await macForward.prepareSession(storage: storage)
+        func configuration(macSnapshot: MacForwardSessionSnapshot) async throws -> VoiceBridge.Token {
             if rehearsing { return macForwardRehearsalToken(macTools: macSnapshot) }
             if subscription {
                 usesCodexLive = true
@@ -1433,7 +1432,8 @@ final class VoiceModel {
             }
             return link
         }
-        func recordStartupConfiguration(_ token: VoiceBridge.Token) {
+        func recordStartupConfiguration(_ token: VoiceBridge.Token, macSnapshot: MacForwardSessionSnapshot) {
+            macForward.activateSession(macSnapshot)
             usesLive = token.live == true
             localTools = Set(token.local_tools)
             let mode = resolveStartupMode(for: token)
@@ -1442,8 +1442,8 @@ final class VoiceModel {
             startupTemplateVersion = templateVersion
             log.add("voice", VoiceBehaviorSpec.startupLogLine(templateVersion: templateVersion, mode: mode, commitState: rehearsing ? .queued : .submitted))
         }
-        func connect(_ link: VoiceConnection, _ token: VoiceBridge.Token, direct: Bool) async throws {
-            recordStartupConfiguration(token)
+        func connect(_ link: VoiceConnection, _ token: VoiceBridge.Token, macSnapshot: MacForwardSessionSnapshot, direct: Bool) async throws {
+            recordStartupConfiguration(token, macSnapshot: macSnapshot)
             if subscription {
                 try await link.connectLive(microphone: microphone, direct: direct) { sdp in
                     try await codex.start(offer: sdp)
@@ -1454,7 +1454,7 @@ final class VoiceModel {
                 try await link.connectLive(microphone: microphone, direct: direct) { sdp in
                     if let key {
                         return try await VoiceDirect.exchangeLiveOffer(sdp, model: token.model, apiKey: key,
-                                                                       storage: storage, macTools: macForward.sessionSnapshot)
+                                                                       storage: storage, macTools: macSnapshot)
                     }
                     guard let bridge else { throw VoiceError.noBridge }
                     let answer = try await bridge.exchangeLiveOffer(sdp)
@@ -1488,7 +1488,11 @@ final class VoiceModel {
                     openingSpeechAuthorized = authorized
                 }
             }
-            let token = try await configuration()
+            // The two Realtime paths share one Mac tool list for this voice session.
+            let macSnapshot = await macForward.discoverSession(storage: storage)
+            guard number == session else { return nil }
+            if cancelClaimedSessionIfNeeded() { return nil }
+            let token = try await configuration(macSnapshot: macSnapshot)
             // Ended (End, or the button again) while the key was exchanged.
             guard number == session else { return nil }
             if cancelClaimedSessionIfNeeded() { return nil }
@@ -1513,7 +1517,7 @@ final class VoiceModel {
                         candidate = makeLink(attempt: 2, direct: true, activate: false)
                         race.addDirect(candidate)
                         candidate.useOpeningCapture(openingCapture)
-                        ticket = try await configuration()
+                        ticket = try await configuration(macSnapshot: macSnapshot)
                     } else {
                         candidate = first
                         ticket = token
@@ -1525,13 +1529,13 @@ final class VoiceModel {
                         try race.select(direct: direct)
                         link = candidate
                         connectionAttempt = direct ? 2 : 1
-                        recordStartupConfiguration(ticket)
+                        recordStartupConfiguration(ticket, macSnapshot: macSnapshot)
                         candidate.setRemoteVolume(muted ? 0 : 1)
                     }
                 }
             } else {
                 do {
-                    try await connect(first, token, direct: false)
+                    try await connect(first, token, macSnapshot: macSnapshot, direct: false)
                 } catch VoiceError.noPath {
                     // No path opened: once more, off VPN interfaces (Poki's loopback, a proxy
                     // app) and with a fresh key, before telling the owner.
@@ -1541,12 +1545,12 @@ final class VoiceModel {
                     ready = false
                     phase = .connecting
                     if subscription { codex.stop() }
-                    let retryToken = try await configuration()
+                    let retryToken = try await configuration(macSnapshot: macSnapshot)
                     guard number == session else { return nil }
                     if cancelClaimedSessionIfNeeded() { return nil }
                     let second = makeLink(attempt: 2, direct: true)
                     second.useOpeningCapture(openingCapture)
-                    try await connect(second, retryToken, direct: true)
+                    try await connect(second, retryToken, macSnapshot: macSnapshot, direct: true)
                 }
             }
             guard number == session, liveCloseTimeout == nil, let link else { return nil }

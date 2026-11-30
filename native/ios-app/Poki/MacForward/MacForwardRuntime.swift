@@ -140,38 +140,35 @@ final class MacForwardRuntime {
         Set(VoiceDirect.localTools + [VoiceDirect.cancelCurrentTask, MacReceivedDocument.shareTool])
     }
 
-    func prepareSession(storage: PokiStorage) async -> MacForwardSessionSnapshot {
+    func discoverSession(storage: PokiStorage) async -> MacForwardSessionSnapshot {
         MacReceivedDocument.removeExpired()
-        defer { registeredSessionTools = Set(sessionSnapshot.registeredToolNames) }
-        guard let config = MacForwardStore.load(in: storage) else {
-            sessionSnapshot = .unpaired
-            return .unpaired
-        }
+        guard let config = MacForwardStore.load(in: storage) else { return .unpaired }
         do {
             let tools = try await client.discoverTools(config: config, reservedNames: reservedPhoneToolNames)
             if tools.isEmpty {
                 let error = MacForwardError.protocolError("paired Mac returned no tools")
-                sessionSnapshot = .unavailable(endpoint: config.endpoint, error: error)
                 AppLog.shared.add("voice", "mac forward discovery empty on \(config.endpoint.displayHost)")
-                return sessionSnapshot
+                return .unavailable(endpoint: config.endpoint, error: error)
             }
-            sessionSnapshot = .ready(endpoint: config.endpoint, tools: tools)
             let names = tools.map(\.exposedName).joined(separator: ", ")
             AppLog.shared.add("voice", "mac forward ready on \(config.endpoint.displayHost): \(names)")
-            return sessionSnapshot
+            return .ready(endpoint: config.endpoint, tools: tools)
         } catch let error as MacForwardError {
-            sessionSnapshot = .unavailable(endpoint: config.endpoint, error: error)
             AppLog.shared.add("voice", "mac forward unavailable: \(error.logSummary)")
-            return sessionSnapshot
+            return .unavailable(endpoint: config.endpoint, error: error)
         } catch {
             let wrapped = MacForwardError.unreachable(
                 host: config.endpoint.displayHost,
                 detail: VoiceDirect.scrubSecrets(error.localizedDescription)
             )
-            sessionSnapshot = .unavailable(endpoint: config.endpoint, error: wrapped)
             AppLog.shared.add("voice", "mac forward unavailable: \(wrapped.logSummary)")
-            return sessionSnapshot
+            return .unavailable(endpoint: config.endpoint, error: wrapped)
         }
+    }
+
+    func activateSession(_ snapshot: MacForwardSessionSnapshot) {
+        sessionSnapshot = snapshot
+        registeredSessionTools = Set(snapshot.registeredToolNames)
     }
 
     func handlesTool(_ name: String) -> Bool {
@@ -236,7 +233,7 @@ final class MacForwardRuntime {
     }
 
     func reset() {
-        sessionSnapshot = .unpaired
+        activateSession(.unpaired)
     }
 
     static func describeTool(_ name: String) -> String {
