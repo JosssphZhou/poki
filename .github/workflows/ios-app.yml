@@ -590,7 +590,6 @@ jobs:
             -project native/ios-app/Poki.xcodeproj -scheme Poki -configuration Debug \
             -destination "id=$UDID" -destination-timeout 60 -derivedDataPath build/sim \
             -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
-            -test-iterations 1 \
             -resultBundlePath build/AppTests.xcresult \
             "${test_args[@]}" \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
