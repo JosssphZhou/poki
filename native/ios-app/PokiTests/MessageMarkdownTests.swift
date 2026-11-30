@@ -160,15 +160,11 @@ final class MessageMarkdownTests: XCTestCase {
 
     func testAStreamingTableNeverShowsMarkersOrDropsFinishedCells() async throws {
         let sample = Self.priceAnswer
-        let started = CACurrentMediaTime()
         var header: CGRect?
         for length in 1...sample.count {
             let prefix = String(sample.prefix(length))
             await show(prefix)
             let labels = try Labels(try await screen())
-            if length == 1 || length.isMultiple(of: 40) || length == sample.count {
-                print("[DEBUG-streaming-table] prefix=\(length)/\(sample.count) seconds=\(CACurrentMediaTime() - started)")
-            }
             XCTAssertFalse(labels.text.contains { $0.contains("|") || $0.contains("·") || $0.contains("--") }, "Markers at prefix \(prefix.debugDescription): \(labels.text)")
             // Each row's cells stay on screen from the moment its line ends.
             for (i, row) in Self.priceRows.enumerated() {
