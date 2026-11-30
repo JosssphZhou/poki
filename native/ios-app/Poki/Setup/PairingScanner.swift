@@ -1,12 +1,22 @@
 import SwiftUI
 import VisionKit
 
-/// Scans the pairing code Poki Setup shows on the computer (a `poki://pairing?…` QR code) with the
-/// system's data scanner, so the pairing file arrives without the Camera app or AirDrop.
+/// Scans a Poki pairing QR code (by default `poki://pairing?…` from Poki Setup) with the
+/// system's data scanner, so pairing arrives without leaving Poki.
 struct PairingScanner: UIViewControllerRepresentable {
+    var accepts: (URL) -> Bool = Self.isDevicePairingURL
     var found: (URL) -> Void
 
     @MainActor static var available: Bool { DataScannerViewController.isSupported && DataScannerViewController.isAvailable }
+
+    nonisolated static func isDevicePairingURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "poki" && url.host()?.lowercased() == "pairing"
+    }
+
+    nonisolated static func acceptedURL(from payload: String?, accepts: (URL) -> Bool = isDevicePairingURL) -> URL? {
+        guard let payload, let url = URL(string: payload), accepts(url) else { return nil }
+        return url
+    }
 
     func makeUIViewController(context: UIViewControllerRepresentableContext<Self>) -> DataScannerViewController {
         let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], qualityLevel: .balanced,
@@ -17,20 +27,27 @@ struct PairingScanner: UIViewControllerRepresentable {
         return scanner
     }
 
-    func updateUIViewController(_ scanner: DataScannerViewController, context: UIViewControllerRepresentableContext<Self>) {}
+    func updateUIViewController(_ scanner: DataScannerViewController, context: UIViewControllerRepresentableContext<Self>) {
+        context.coordinator.accepts = accepts
+        context.coordinator.found = found
+    }
 
     static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator) { scanner.stopScanning() }
 
-    func makeCoordinator() -> Coordinator { Coordinator(found: found) }
+    func makeCoordinator() -> Coordinator { Coordinator(accepts: accepts, found: found) }
 
     @MainActor final class Coordinator: NSObject, DataScannerViewControllerDelegate {
-        let found: (URL) -> Void
+        var accepts: (URL) -> Bool
+        var found: (URL) -> Void
         private var done = false
-        init(found: @escaping (URL) -> Void) { self.found = found }
+        init(accepts: @escaping (URL) -> Bool = PairingScanner.isDevicePairingURL, found: @escaping (URL) -> Void) {
+            self.accepts = accepts
+            self.found = found
+        }
 
         func dataScanner(_ scanner: DataScannerViewController, didAdd items: [RecognizedItem], allItems: [RecognizedItem]) {
             for case .barcode(let code) in items {
-                guard !done, let text = code.payloadStringValue, let url = URL(string: text), url.scheme == "poki", url.host() == "pairing" else { continue }
+                guard !done, let url = PairingScanner.acceptedURL(from: code.payloadStringValue, accepts: accepts) else { continue }
                 done = true
                 scanner.stopScanning()
                 found(url)
