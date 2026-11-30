@@ -659,14 +659,11 @@ final class LiveActivityTests: XCTestCase {
             }
             XCTAssertNotNil(scheduledFallback, "Without a Dynamic Island, a fallback approval notification must be scheduled after the Live Activity banner dismisses")
 
-            let allowHasIsland = ActivityController.hasDynamicIsland()
             let allowStarted = ContinuousClock.now
             _ = try await ApproveActionIntent(approvalID: first.id).perform()
-            let allowReturned = ContinuousClock.now
             let allowStatus = await app.runTool("status", arguments: "{}")
             let allowElapsed = ContinuousClock.now - allowStarted
             let allowResult = await allowTask.value
-            print("[DEBUG-approval-timing] allow island=\(allowHasIsland) intent=\(allowReturned - allowStarted) receipt=\(allowElapsed) total=\(ContinuousClock.now - allowStarted)")
             XCTAssertFalse(allowStatus.isError, allowStatus.text)
             XCTAssertFalse(allowStatus.text.contains("approval waiting on the phone:"), "The core must receive Allow before the intent returns: \(allowStatus.text)")
             XCTAssertFalse(allowResult.isError, allowResult.text)
@@ -683,14 +680,11 @@ final class LiveActivityTests: XCTestCase {
             let secondNoticeID = "approval-\(second.id)"
             defer { clearNotice(secondNoticeID) }
 
-            let denyHasIsland = ActivityController.hasDynamicIsland()
             let denyStarted = ContinuousClock.now
             _ = try await DenyActionIntent(approvalID: second.id).perform()
-            let denyReturned = ContinuousClock.now
             let denyStatus = await app.runTool("status", arguments: "{}")
             let denyElapsed = ContinuousClock.now - denyStarted
             let denyResult = await denyTask.value
-            print("[DEBUG-approval-timing] deny island=\(denyHasIsland) intent=\(denyReturned - denyStarted) receipt=\(denyElapsed) total=\(ContinuousClock.now - denyStarted)")
             XCTAssertFalse(denyStatus.isError, denyStatus.text)
             XCTAssertFalse(denyStatus.text.contains("approval waiting on the phone:"), "The core must receive Deny before the intent returns: \(denyStatus.text)")
             XCTAssertTrue(denyResult.isError || denyResult.text.lowercased().contains("denied") || denyResult.text.lowercased().contains("not"), denyResult.text)
