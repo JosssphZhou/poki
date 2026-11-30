@@ -645,10 +645,14 @@ final class LiveActivityTests: XCTestCase {
             }
             XCTAssertNotNil(scheduledFallback, "Without a Dynamic Island, a fallback approval notification must be scheduled after the Live Activity banner dismisses")
 
+            let allowHasIsland = ActivityController.hasDynamicIsland()
             let allowStarted = ContinuousClock.now
             _ = try await ApproveActionIntent(approvalID: first.id).perform()
+            let allowReturned = ContinuousClock.now
+            let allowPendingAtReturn = app.approvals.contains { $0.id == first.id }
             let allowResult = await allowTask.value
             let allowElapsed = ContinuousClock.now - allowStarted
+            print("[DEBUG-approval-timing] allow island=\(allowHasIsland) intent=\(allowReturned - allowStarted) total=\(allowElapsed) pendingAtReturn=\(allowPendingAtReturn)")
             XCTAssertFalse(allowResult.isError, allowResult.text)
             XCTAssertLessThan(allowElapsed, .milliseconds(900), "On a device without a Dynamic Island, ApproveActionIntent must resolve before returning instead of waiting behind an unawaited collapse sleep")
 
@@ -663,10 +667,14 @@ final class LiveActivityTests: XCTestCase {
             let secondNoticeID = "approval-\(second.id)"
             defer { clearNotice(secondNoticeID) }
 
+            let denyHasIsland = ActivityController.hasDynamicIsland()
             let denyStarted = ContinuousClock.now
             _ = try await DenyActionIntent(approvalID: second.id).perform()
+            let denyReturned = ContinuousClock.now
+            let denyPendingAtReturn = app.approvals.contains { $0.id == second.id }
             let denyResult = await denyTask.value
             let denyElapsed = ContinuousClock.now - denyStarted
+            print("[DEBUG-approval-timing] deny island=\(denyHasIsland) intent=\(denyReturned - denyStarted) total=\(denyElapsed) pendingAtReturn=\(denyPendingAtReturn)")
             XCTAssertTrue(denyResult.isError || denyResult.text.lowercased().contains("denied") || denyResult.text.lowercased().contains("not"), denyResult.text)
             XCTAssertLessThan(denyElapsed, .milliseconds(900), "On a device without a Dynamic Island, DenyActionIntent must resolve before returning")
         }
