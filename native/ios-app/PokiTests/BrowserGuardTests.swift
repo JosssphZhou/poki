@@ -198,7 +198,7 @@ final class BrowserGuardTests: XCTestCase {
         let pages = try PageServer(pages: [
             "/first": "<html><title>First fixture</title><body>First result</body></html>",
             "/second": "<html><title>Second fixture</title><body>Second result</body></html>",
-        ])
+        ], logRequests: true)
         let browser = PokiBrowser.shared
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
@@ -655,12 +655,15 @@ final class PageServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "page-server")
     private let pages: [String: String]
     private let delayedPath: String?
+    private let logRequests: Bool
+    private let started = ContinuousClock.now
 
     var port: UInt16 { listener.port?.rawValue ?? 0 }
 
-    init(pages: [String: String], delayedPath: String? = nil) throws {
+    init(pages: [String: String], delayedPath: String? = nil, logRequests: Bool = false) throws {
         self.pages = pages
         self.delayedPath = delayedPath
+        self.logRequests = logRequests
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -676,6 +679,7 @@ final class PageServer: @unchecked Sendable {
     }
 
     private func serve(_ connection: NWConnection) {
+        if logRequests { print("[DEBUG-page-server] accepted port=\(port) elapsed=\(ContinuousClock.now - started)") }
         connection.start(queue: queue)
         read(connection, Data())
     }
@@ -686,12 +690,20 @@ final class PageServer: @unchecked Sendable {
             let received = received + (data ?? Data())
             if received.range(of: Data("\r\n\r\n".utf8)) != nil {
                 let path = String(decoding: received.prefix(64), as: UTF8.self).split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+                if self.logRequests { print("[DEBUG-page-server] headers port=\(self.port) path=\(path) elapsed=\(ContinuousClock.now - self.started)") }
                 let body = self.pages[path] ?? ""
                 let status = self.pages[path] == nil ? "404 Not Found" : "200 OK"
                 let head = "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
                 let response = Data((head + body).utf8)
+                let logRequests = self.logRequests
+                let started = self.started
+                let port = self.port
                 let send: @Sendable () -> Void = {
-                    connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+                    if logRequests { print("[DEBUG-page-server] sending port=\(port) path=\(path) bytes=\(response.count) elapsed=\(ContinuousClock.now - started)") }
+                    connection.send(content: response, completion: .contentProcessed { error in
+                        connection.cancel()
+                        if logRequests { print("[DEBUG-page-server] send callback port=\(port) path=\(path) error=\(String(describing: error)) elapsed=\(ContinuousClock.now - started)") }
+                    })
                 }
                 if path == self.delayedPath {
                     self.queue.asyncAfter(deadline: .now() + 2, execute: send)
