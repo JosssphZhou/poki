@@ -206,6 +206,9 @@ final class HomeShortcutsTests: XCTestCase {
             HomeShortcutStore.shared.refresh(sessions: [], routines: [])
         }
 
+        let prepared = await Task.detached { InProcessWDA.openThroughGate { PKInProcess.shared().prepare() } }.value
+        XCTAssertEqual(prepared["ok"] as? Bool, true, "Prepare real automation before inspecting the shortcut tree: \(prepared)")
+
         func settle(_ stage: String, until done: @escaping @MainActor () -> Bool) async {
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 MainActor.assumeIsolated { done() }
