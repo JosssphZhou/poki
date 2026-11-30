@@ -125,7 +125,7 @@ final class MacForwardTests: XCTestCase {
     }
 
     func testFetchMacDocumentSavesVerifiedBytesAndReturnsAttachmentLocation() async throws {
-        let name = "transfer-\(UUID().uuidString).txt"
+        let name = "Trip 👨‍👩‍👧.txt"
         let result = try await fetchFixture(name: name)
         let receipt = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
         XCTAssertFalse(result.isError)

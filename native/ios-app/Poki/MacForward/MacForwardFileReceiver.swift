@@ -8,6 +8,11 @@ struct MacForwardFileReceiver: Sendable {
     static let maxBytes = 25 * 1024 * 1024
     static let maxResponseBytes = 4 * ((maxBytes + 2) / 3) + 128 * 1024
 
+    // Keep the joiner in composed emoji while rejecting other controls and path separators.
+    private static let invalidFilenameCharacters = CharacterSet.controlCharacters
+        .subtracting(CharacterSet(charactersIn: "\u{200D}"))
+        .union(CharacterSet(charactersIn: "/\\:"))
+
     var requestPhotoAccess: @Sendable () async -> PHAuthorizationStatus = {
         await PHPhotoLibrary.requestAuthorization(for: .addOnly)
     }
@@ -32,7 +37,7 @@ struct MacForwardFileReceiver: Sendable {
         guard let id = payload["fileId"] as? String, id == requestedID,
               let name = payload["name"] as? String, !name.isEmpty, !name.hasPrefix("."),
               name == id.split(separator: "/").last.map(String.init),
-              name.rangeOfCharacter(from: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))) == nil,
+              name.rangeOfCharacter(from: Self.invalidFilenameCharacters) == nil,
               let size = payload["size"] as? Int, size >= 0,
               let digest = payload["sha256"] as? String, let encoded = payload["contentBase64"] as? String
         else { return Self.failure(invalid) }
