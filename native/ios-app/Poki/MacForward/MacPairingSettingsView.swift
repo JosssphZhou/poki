@@ -254,20 +254,67 @@ final class MacPairingManualModel {
     }
 }
 
+@Observable
+@MainActor
+final class MacPairingScanState {
+    var isScannerPresented = false
+    private(set) var scanError: MacForwardPairingFailure?
+    private(set) var isPairingFromScan = false
+
+    func beginScan() {
+        scanError = nil
+        isScannerPresented = true
+    }
+
+    func clearError() {
+        scanError = nil
+    }
+
+    func handleScannedURL(
+        _ url: URL,
+        using voice: VoiceModel,
+        onPaired: (() -> Void)? = nil
+    ) async {
+        guard case .valid(let link) = MacForwardPairingLink.parse(url) else {
+            if case .invalid(let error) = MacForwardPairingLink.parse(url) {
+                scanError = .link(error)
+            }
+            return
+        }
+        isPairingFromScan = true
+        scanError = nil
+        defer { isPairingFromScan = false }
+        do {
+            _ = try await voice.pairMacForward(
+                baseURL: link.baseURL,
+                code: link.code,
+                label: "iPhone",
+                fallbackMacName: link.macName
+            )
+            _ = await voice.probeMacForwardConnection()
+            onPaired?()
+        } catch {
+            scanError = MacForwardPairingFailure.classify(error, fallbackHost: link.endpoint.displayHost)
+        }
+    }
+}
+
 struct MacPairingSettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var discovery: MacForwardDiscovery
     @State private var discoveryToken: UUID?
-    @State private var scannerPresented = false
+    @State private var scanState: MacPairingScanState
     @State private var presentManualEntry = false
     @State private var unpairConfirmPresented = false
-    @State private var scanError: MacForwardPairingFailure?
-    @State private var isPairingFromScan = false
     @State private var now = Date()
 
-    init(discovery: MacForwardDiscovery? = nil) {
+    init(
+        discovery: MacForwardDiscovery? = nil,
+        scanState: MacPairingScanState? = nil
+    ) {
         _discovery = State(initialValue: discovery ?? MacForwardDiscovery())
+        _scanState = State(initialValue: scanState ?? MacPairingScanState())
     }
 
     private var currentConfig: MacForwardConfig? {
@@ -279,6 +326,7 @@ struct MacPairingSettingsView: View {
     }
 
     var body: some View {
+        @Bindable var scanState = scanState
         List {
             switch viewState {
             case .unpaired:
@@ -318,9 +366,13 @@ struct MacPairingSettingsView: View {
             MacPairingManualView(discovery: discovery, preselected: nil)
                 .settingsPage()
         }
-        .sheet(isPresented: $scannerPresented) {
+        .sheet(isPresented: $scanState.isScannerPresented) {
             MacPairingScannerSheet { url in
-                Task { await handleScannedURL(url) }
+                Task {
+                    await scanState.handleScannedURL(url, using: model.voice) {
+                        now = Date()
+                    }
+                }
             }
         }
         .confirmationDialog(
@@ -329,7 +381,7 @@ struct MacPairingSettingsView: View {
             titleVisibility: .visible
         ) {
             Button(AppLocalization.text("Unpair"), role: .destructive) {
-                scanError = nil
+                scanState.clearError()
                 model.voice.clearMacForward()
             }
             Button(AppLocalization.text("Cancel"), role: .cancel) {}
@@ -350,7 +402,7 @@ struct MacPairingSettingsView: View {
             now = Date()
             syncDiscoveryLifecycle()
             if currentConfig != nil {
-                scanError = nil
+                scanState.clearError()
                 Task { await model.voice.probeMacForwardConnectionIfNeeded() }
             }
         }
@@ -384,19 +436,8 @@ struct MacPairingSettingsView: View {
             .accessibilityIdentifier("mac.settings.localNetworkDenied")
         }
 
-        if let scanError {
-            Section {
-                MacAlertBanner(
-                    tone: isLocalNetworkDenied(scanError) ? .amber : .red,
-                    symbol: isLocalNetworkDenied(scanError) ? MacSettingsSymbols.localNetworkDenied : MacSettingsSymbols.warningFill,
-                    message: MacForwardPairingCopy.failureReason(scanError),
-                    showsSettingsAction: isLocalNetworkDenied(scanError),
-                    onRetry: isLocalNetworkDenied(scanError) ? { discovery.restart() } : nil
-                )
-            }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-            .accessibilityIdentifier("mac.settings.scanError")
+        if let scanError = scanState.scanError {
+            scanErrorSection(scanError)
         }
 
         Section {
@@ -431,11 +472,10 @@ struct MacPairingSettingsView: View {
                 MacPrimaryButton(
                     title: "Scan QR Code to Pair",
                     symbol: MacSettingsSymbols.scanQR,
-                    busy: isPairingFromScan,
-                    disabled: isPairingFromScan
+                    busy: scanState.isPairingFromScan,
+                    disabled: scanState.isPairingFromScan
                 ) {
-                    scanError = nil
-                    scannerPresented = true
+                    scanState.beginScan()
                 }
                 .accessibilityIdentifier("mac.settings.scan")
             }
@@ -545,18 +585,8 @@ struct MacPairingSettingsView: View {
         checkedAt: Date,
         isChecking: Bool
     ) -> some View {
-        if let scanError {
-            Section {
-                MacAlertBanner(
-                    tone: isLocalNetworkDenied(scanError) ? .amber : .red,
-                    symbol: isLocalNetworkDenied(scanError) ? "wifi.exclamationmark" : "exclamationmark.triangle.fill",
-                    message: MacForwardPairingCopy.failureReason(scanError),
-                    showsSettingsAction: isLocalNetworkDenied(scanError),
-                    onRetry: nil
-                )
-            }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
+        if let scanError = scanState.scanError {
+            scanErrorSection(scanError)
         }
 
         Section {
@@ -596,6 +626,7 @@ struct MacPairingSettingsView: View {
     private func pairedManagementSection(isChecking: Bool) -> some View {
         Section {
             Button {
+                scanState.clearError()
                 now = Date()
                 Task { await model.voice.probeMacForwardConnection() }
             } label: {
@@ -661,6 +692,10 @@ struct MacPairingSettingsView: View {
             return false
         }()
 
+        if let scanError = scanState.scanError {
+            scanErrorSection(scanError)
+        }
+
         Section {
             MacAlertBanner(
                 tone: .amber,
@@ -704,6 +739,7 @@ struct MacPairingSettingsView: View {
                     busy: isChecking,
                     disabled: isChecking
                 ) {
+                    scanState.clearError()
                     now = Date()
                     Task { await model.voice.probeMacForwardConnection() }
                 }
@@ -712,10 +748,9 @@ struct MacPairingSettingsView: View {
                 MacSecondaryButton(
                     title: "Scan QR Code to Pair",
                     symbol: "qrcode.viewfinder",
-                    disabled: isPairingFromScan
+                    disabled: scanState.isPairingFromScan
                 ) {
-                    scanError = nil
-                    scannerPresented = true
+                    scanState.beginScan()
                 }
                 .accessibilityIdentifier("mac.settings.scan")
 
@@ -738,6 +773,10 @@ struct MacPairingSettingsView: View {
         config: MacForwardConfig,
         checkedAt: Date
     ) -> some View {
+        if let scanError = scanState.scanError {
+            scanErrorSection(scanError)
+        }
+
         Section {
             MacAlertBanner(
                 tone: .red,
@@ -778,11 +817,10 @@ struct MacPairingSettingsView: View {
                 MacPrimaryButton(
                     title: "Scan QR Code to Pair",
                     symbol: MacSettingsSymbols.scanQR,
-                    busy: isPairingFromScan,
-                    disabled: isPairingFromScan
+                    busy: scanState.isPairingFromScan,
+                    disabled: scanState.isPairingFromScan
                 ) {
-                    scanError = nil
-                    scannerPresented = true
+                    scanState.beginScan()
                 }
                 .accessibilityIdentifier("mac.settings.scan")
 
@@ -873,28 +911,21 @@ struct MacPairingSettingsView: View {
         }
     }
 
-    private func handleScannedURL(_ url: URL) async {
-        guard case .valid(let link) = MacForwardPairingLink.parse(url) else {
-            if case .invalid(let error) = MacForwardPairingLink.parse(url) {
-                scanError = .link(error)
-            }
-            return
-        }
-        isPairingFromScan = true
-        scanError = nil
-        defer { isPairingFromScan = false }
-        do {
-            _ = try await model.voice.pairMacForward(
-                baseURL: link.baseURL,
-                code: link.code,
-                label: "iPhone",
-                fallbackMacName: link.macName
+    @ViewBuilder
+    private func scanErrorSection(_ error: MacForwardPairingFailure) -> some View {
+        let localDenied = isLocalNetworkDenied(error)
+        Section {
+            MacAlertBanner(
+                tone: localDenied ? .amber : .red,
+                symbol: localDenied ? MacSettingsSymbols.localNetworkDenied : MacSettingsSymbols.warningFill,
+                message: MacForwardPairingCopy.failureReason(error),
+                showsSettingsAction: localDenied,
+                onRetry: localDenied && currentConfig == nil ? { discovery.restart() } : nil
             )
-            _ = await model.voice.probeMacForwardConnection()
-            now = Date()
-        } catch {
-            scanError = MacForwardPairingFailure.classify(error, fallbackHost: link.endpoint.displayHost)
         }
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+        .accessibilityIdentifier("mac.settings.scanError")
     }
 
     private func isLocalNetworkDenied(_ failure: MacForwardPairingFailure) -> Bool {
