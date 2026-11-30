@@ -10,6 +10,11 @@ Build numbers correspond to the GitHub Actions run number or commit count of the
 
 ## [Unreleased]
 
+Poki Setup 0.2.11.
+
+### Fixed
+- Fixed a crash on Windows when Poki Setup starts or begins an install (#853, #871).
+
 ## [0.5.2] - 2026-11-29
 
 Build 2927. Poki Setup 0.2.10.
