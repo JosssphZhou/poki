@@ -3,7 +3,44 @@ import WebRTC
 import XCTest
 @testable import Poki
 
+private final class ActivationTrace: NSObject, RTCAudioSessionDelegate {
+    private let lock = NSLock()
+    private var events: [Bool] = []
+
+    func audioSession(_ session: RTCAudioSession, willSetActive active: Bool) {
+        lock.withLock { events.append(active) }
+    }
+
+    var changes: [Bool] { lock.withLock { events } }
+}
+
 final class VoiceLinkAudioTests: XCTestCase {
+    @MainActor
+    func testChatStartsOpeningCaptureBeforeAnUnavailableBridgeRejectsTheTalk() async throws {
+        let storage = try IsolatedTestStorage(prefix: "chat-voice")
+        defer { try? storage.tearDown() }
+        URLProtocol.registerClass(BridgeTroubleStub.self)
+        defer { URLProtocol.unregisterClass(BridgeTroubleStub.self) }
+        var startedMicrophone = false
+        let voice = VoiceModel(clearTap: { _, _, _ in .clear }, phoneTool: { _, _, _ in ("", false, nil) },
+                               connection: { event, closed in
+                                   let connection = FakeConnection()
+                                   connection.onEvent = event
+                                   connection.onClosed = closed
+                                   connection.onBeforeStartOpeningCapture = { startedMicrophone = true }
+                                   return connection
+                               }, recentAppAudio: { nil }, storage: storage.storage)
+        XCTAssertTrue(voice.setBridge(BridgeTroubleStub.gone))
+        RootView.openLiveVoice(voice, prepare: {})
+        let rejected = expectation(for: NSPredicate { _, _ in
+            if case .lost = voice.phase { return true }
+            return false
+        }, evaluatedWith: nil)
+        await fulfillment(of: [rejected], timeout: 5)
+        XCTAssertTrue(startedMicrophone, "A slow or unavailable bridge must not delay opening capture")
+        XCTAssertFalse(voice.isOn)
+    }
+
     @MainActor
     func testClosingTalkReleasesAudioAfterRejectedConfiguration() async {
         // Warm up one-time WebRTC audio defaults first so injecting an invalid category exercises
@@ -57,6 +94,9 @@ final class VoiceLinkAudioTests: XCTestCase {
     @MainActor
     func testOpeningCaptureRetryKeepsAudioSessionActiveUntilCaptureReleases() async throws {
         let session = RTCAudioSession.sharedInstance()
+        let trace = ActivationTrace()
+        session.add(trace)
+        defer { session.remove(trace) }
         let first = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
         let capture = try XCTUnwrap(try first.startOpeningCapture(session: 1))
         defer {
@@ -80,6 +120,7 @@ final class VoiceLinkAudioTests: XCTestCase {
 
         _ = capture.audio.stopCapture(session: 1)
         XCTAssertFalse(session.isActive, "Stopping opening capture must release the final RTCAudioSession activation")
+        XCTAssertEqual(trace.changes, [true, false], "Both retry attempts share the opening microphone")
     }
 
     @MainActor
