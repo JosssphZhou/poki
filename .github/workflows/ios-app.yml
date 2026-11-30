@@ -563,8 +563,7 @@ jobs:
           APP_TESTS: ${{ inputs.app_tests || 'All' }}
         run: |
           set -euo pipefail
-          notification_log_pid=
-          trap 'if [ -n "$notification_log_pid" ]; then kill "$notification_log_pid" >/dev/null 2>&1 || true; fi; xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+          trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
           xcrun simctl ui "$UDID" appearance light >/dev/null 2>&1 || true
           # Setup's last item needs location; PokiTests check a simulator with every item done (app-tests.sh).
           xcrun simctl privacy "$UDID" grant location-always nz.zheha.poki
@@ -573,11 +572,6 @@ jobs:
           # simctl privacy cannot set notification or speech-recognition permission.
           command -v applesimutils >/dev/null || brew install wix/brew/applesimutils
           applesimutils --byId "$UDID" --bundle nz.zheha.poki --setPermissions "notifications=YES,speech=NO"
-          xcrun simctl spawn "$UDID" launchctl list > build/app-simulator-services.log 2>&1 || true
-          xcrun simctl spawn "$UDID" log stream --style compact --level debug \
-            --predicate 'process == "usernotificationsd" OR subsystem CONTAINS[c] "usernotifications"' \
-            > build/app-notifications.log 2>&1 &
-          notification_log_pid=$!
           test_args=(-testLanguage en -testRegion US)
           if [ "$APP_TESTS" != All ]; then
             IFS=, read -r -a selections <<< "$APP_TESTS"
@@ -586,6 +580,7 @@ jobs:
             done
           fi
           launch_status=0
+          TEST_RUNNER_POKI_SIMULATOR_DEVELOPER_DIR="$(xcode-select -p)/Platforms/iPhoneSimulator.platform/Developer" \
           xcodebuild test-without-building \
             -project native/ios-app/Poki.xcodeproj -scheme Poki -configuration Debug \
             -destination "id=$UDID" -destination-timeout 60 -derivedDataPath build/sim \
