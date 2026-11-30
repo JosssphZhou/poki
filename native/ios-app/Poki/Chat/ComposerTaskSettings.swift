@@ -19,6 +19,13 @@ struct ComposerTaskSettings: View {
         var id: Self { self }
 
         var title: LocalizedStringResource { "Model" }
+
+        static var simulatorPreview: Self? {
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-pokiShowComposerModelSheet") { return .model }
+            #endif
+            return nil
+        }
     }
 
     struct ModelSelection: Equatable {
@@ -41,8 +48,8 @@ struct ComposerTaskSettings: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var contentHeight: CGFloat?
     @State private var modelVersion = ModelKeys.saved
+    @ScaledMetric(relativeTo: .body) private var approvalIconSize = 22.0
     let kind: Kind
-    let approvalIconSize: CGFloat
     @Binding var previewSelection: ModelSelection?
     let openModelSetup: () -> Void
 
@@ -109,16 +116,16 @@ struct ComposerTaskSettings: View {
                 .accessibilityIdentifier("composer.approval.\(mode.rawValue)")
             }
         } header: {
-            Text("Approvals")
+            Text("Approvals").settingsHeader()
         } footer: {
-            Text(ApprovalCopy.alwaysConfirm)
+            Text(ApprovalCopy.alwaysConfirm).settingsFooter()
         }
         .sensoryFeedback(.selection, trigger: model.approvalMode)
     }
 
     private func approvalDescription(for mode: ApprovalClassifier.Mode) -> some View {
         Text(mode.composerDescription)
-            .font(.subheadline)
+            .font(.allo(.subheadline))
             .foregroundStyle(.secondary)
     }
 
@@ -151,6 +158,7 @@ struct ComposerTaskSettings: View {
         } footer: {
             if providers.isEmpty, previewSelection == nil {
                 Text("Poki needs a model account before it can reply.")
+                    .settingsFooter()
             }
         }
     }
@@ -203,7 +211,7 @@ struct ComposerTaskSettings: View {
                     .accessibilityIdentifier("composer.model.\(provider.rawValue).\(choice.id)")
                 }
             } header: {
-                Text(verbatim: title)
+                Text(verbatim: title).settingsHeader()
             }
         }
     }

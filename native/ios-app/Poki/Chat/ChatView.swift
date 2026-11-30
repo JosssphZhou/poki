@@ -1419,7 +1419,7 @@ struct ComposerInputView: View {
     /// Settings, where the OpenAI key that Talk with Poki needs is added (or Live Voice turned on).
     var openVoiceKey: () -> Void = {}
     var openModel: () -> Void = {}
-    @State private var taskSettings: ComposerTaskSettings.Kind?
+    @State private var taskSettings = ComposerTaskSettings.Kind.simulatorPreview
     @State private var modelPreviewSelection = ComposerTaskSettings.ModelSelection.simulatorPreview
     @State private var resumeEditing: Bool = false
     @State private var showModelSetupAfterDismiss = false
@@ -1481,8 +1481,6 @@ struct ComposerInputView: View {
     @ScaledMetric(relativeTo: .body) private var fieldHeight = 112.0
 
     private var buttonDiameter: CGFloat { min(56, max(36, scaledButtonDiameter)) }
-    /// The approval icons in the model sheet, as large as the composer's glyphs.
-    private var shortcutGlyphSide: CGFloat { buttonHitSide / 2 }
     private var buttonHitSide: CGFloat { max(44, buttonDiameter) }
     private var controlInset: CGFloat { min(8, max(4, scaledControlInset)) }
     private var controlSpacing: CGFloat { min(12, max(6, scaledControlSpacing)) }
@@ -1621,8 +1619,7 @@ struct ComposerInputView: View {
             .coordinateSpace(.named("composer"))
             .animation(.snappy(duration: 0.22), value: mentions.query == nil)
             .sheet(item: $taskSettings, onDismiss: finishTaskSettings) { kind in
-                ComposerTaskSettings(kind: kind, approvalIconSize: shortcutGlyphSide,
-                                     previewSelection: $modelPreviewSelection) {
+                ComposerTaskSettings(kind: kind, previewSelection: $modelPreviewSelection) {
                     showModelSetupAfterDismiss = true
                     resumeEditing = false
                     taskSettings = nil
