@@ -642,6 +642,25 @@ final class LookDoTests: XCTestCase {
         XCTAssertEqual(wda.bodies("POST /wda/dragfromtoforduration").count, 0)
     }
 
+    func testReadingSwipeUsesABoundedDragWithASlowRelease() async {
+        let (core, wda, _) = makeCore()
+        thread(wda)
+        _ = await core.call("look", [:])
+        let result = await core.call("do", ["actions": [["swipe": ["direction": "up", "distance": "scroll"]]]])
+        XCTAssertFalse(result.isError, result.text)
+        let gestures = wda.bodies("POST /wda/pressAndDragWithVelocity")
+        XCTAssertEqual(gestures.count, 1)
+        guard let body = gestures.first, let fromY = body["fromY"]?.double, let toY = body["toY"]?.double else {
+            return XCTFail("no vertical reading swipe sent")
+        }
+        XCTAssertEqual(body["w3c"]?.bool, true)
+        XCTAssertEqual(body["holdDuration"]?.double, 0.25)
+        XCTAssertEqual(body["fromX"]?.double, body["toX"]?.double)
+        XCTAssertLessThan(fromY, 744, "the finger must start above the reply bar")
+        XCTAssertGreaterThan(fromY - toY, 0)
+        XCTAssertLessThan(fromY - toY, 844 * 0.73)
+    }
+
     func testADragStopsBeforeLiftingAndUsesItsOwnSpeed() async {
         let (core, wda, _) = makeCore()
         _ = await core.call("look", [:])
