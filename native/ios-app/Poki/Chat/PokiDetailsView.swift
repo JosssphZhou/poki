@@ -86,6 +86,11 @@ struct PokiDetailsView: View {
                         SettingsRow(title: "Connectors", symbol: "puzzlepiece.extension", value: connectorsValue)
                     }
                     .accessibilityIdentifier("details.connectors")
+                    NavigationLink(value: DetailsRoute.mac) {
+                        SettingsRow(title: "Mac", symbol: "laptopcomputer", value: macRowState.value,
+                                    warns: macRowState.warns, dot: macRowState.dot)
+                    }
+                    .accessibilityIdentifier("details.mac")
                     // Named for what is on it: the dictation button and Poki's voice. Live voice starts in the chat.
                     NavigationLink(value: DetailsRoute.voice) {
                         SettingsRow(title: "Dictation & Mute", symbol: "mic")
@@ -210,6 +215,8 @@ struct PokiDetailsView: View {
                     ModelSettingsView(opensVoiceKey: true)
                 case .connectors:
                     ConnectorsView()
+                case .mac:
+                    MacPairingSettingsView()
                 case .history:
                     ActionLogView(openSession: { id in openSession(id, nil) })
                 case .conversations:
@@ -260,8 +267,20 @@ struct PokiDetailsView: View {
                     .settingsPage()
             }
             .onReceive(NotificationCenter.default.publisher(for: ModelKeys.changed)) { _ in modelVersion += 1 }
+            .task(id: model.voice.macForward.configRevision) {
+                guard !isSample else { return }
+                await model.voice.probeMacForwardConnectionIfNeeded()
+            }
             .sheet(isPresented: Bindable(model.signer).needsCodeSheet) { VerificationCodeSheet() }
         }
+    }
+
+    private var macRowState: MacSettingsHomeRowState {
+        if isSample { return .unpaired }
+        return MacSettingsHomeRowState.resolve(
+            config: model.voice.observedMacForwardConfig,
+            probeState: model.voice.macForward.probeState
+        )
     }
 
     private var hasModel: Bool { isSample || ModelKeys.hasUsableKey(in: model.storage) }
@@ -316,7 +335,7 @@ struct PokiDetailsView: View {
 }
 
 enum DetailsRoute: Hashable {
-    case model, connectors, history, conversations, screenHistory, voice, connection, advanced, agents, updates, approvals, appearance, language, interfaceSize, composer, about
+    case model, connectors, mac, history, conversations, screenHistory, voice, connection, advanced, agents, updates, approvals, appearance, language, interfaceSize, composer, about
     case sessionPreview(String)
     /// Screen History's settings (the page the Senses gear opens too) and Face ID & Passcode.
     case screenHistorySettings, lockSettings
