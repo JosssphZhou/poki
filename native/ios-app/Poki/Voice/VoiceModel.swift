@@ -593,6 +593,8 @@ final class VoiceModel {
     private var link: VoiceConnection?
     private var startupMode: VoiceStartupMode?
     private var startupTemplateVersion: String?
+    var macForward = MacForwardRuntime()
+    var macForwardStorage: PokiStorage { storage }
     private var connectionOpen = false
     private var openingCapture: OpeningVoiceCapture?
     private var openingSpeechAuthorized = false
@@ -1038,7 +1040,7 @@ final class VoiceModel {
     /// A simulator's development build that asked for TalkRehearsal: talks connect to it, with no key.
     var rehearsing: Bool {
         #if DEBUG && targetEnvironment(simulator)
-        TalkRehearsal.asked
+        TalkRehearsal.asked || MacForwardSimulatorSession.isActive
         #else
         false
         #endif
@@ -1118,6 +1120,7 @@ final class VoiceModel {
     /// launch argument, which only the Mac that installs and launches the build can pass. It may set the
     /// bridge and run silent test turns, which use no microphone.
     func openAtLaunch(_ url: URL) {
+        if handleMacForwardLaunch(url) { return }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let value = { (name: String) in items.first { $0.name == name }?.value }
         if let address = value("bridge") { log.add("voice", setBridge(address) ? "bridge set at launch" : "the launch argument's bridge address was not valid") }
@@ -1129,18 +1132,10 @@ final class VoiceModel {
     /// The app's connection: OpenAI's Realtime API, or TalkRehearsal when a simulator build asked for it.
     static let connection: @MainActor (@escaping @MainActor ([String: Any]) -> Void, @escaping @MainActor (String) -> Void) -> VoiceConnection = { onEvent, onClosed in
         #if DEBUG && targetEnvironment(simulator)
+        if MacForwardSimulatorSession.isActive { return MacForwardSimulatorSession.makeConnection(onEvent: onEvent, onClosed: onClosed) }
         if TalkRehearsal.asked { return TalkRehearsal(onEvent: onEvent, onClosed: onClosed) }
         #endif
         return VoiceLink(onEvent: onEvent, onClosed: onClosed)
-    }
-
-    /// Only reached when `rehearsing`.
-    private static var rehearsalToken: VoiceBridge.Token {
-        #if DEBUG && targetEnvironment(simulator)
-        TalkRehearsal.token
-        #else
-        preconditionFailure("a talk with no key and no bridge outside a rehearsal")
-        #endif
     }
 
     private func waitForLiveClose() async {
@@ -1239,7 +1234,8 @@ final class VoiceModel {
         }
         let bridge = self.bridge
         func configuration() async throws -> VoiceBridge.Token {
-            if rehearsing { return Self.rehearsalToken }
+            let macSnapshot = await macForward.prepareSession(storage: storage)
+            if rehearsing { return macForwardRehearsalToken(macTools: macSnapshot) }
             if subscription {
                 usesCodexLive = true
                 try await codex.prepare(onEvent: { [weak self] method, params in
@@ -1392,9 +1388,9 @@ final class VoiceModel {
             if let key, let account {
                 let model = ModelCatalog.voiceModelID(for: account, storage: storage)
                 if microphone, account == .openai, model.hasPrefix("gpt-live-") {
-                    return VoiceBridge.Token(value: nil, model: model, local_tools: VoiceDirect.localTools, live: true)
+                    return VoiceBridge.Token(value: nil, model: model, local_tools: VoiceDirect.localTools + macSnapshot.registeredToolNames, live: true)
                 }
-                return try await VoiceDirect.token(apiKey: key, account: account, storage: storage)
+                return try await VoiceDirect.token(apiKey: key, account: account, storage: storage, macTools: macSnapshot)
             }
             guard let bridge else { throw VoiceError.noBridge }
             return try await bridge.token(preferLive: microphone)
@@ -1456,7 +1452,10 @@ final class VoiceModel {
                 if let key { liveScreenDescription = { try await VoiceDirect.describeLiveScreen($0, apiKey: key) } }
                 else { liveScreenDescription = bridge?.liveScreenReader }
                 try await link.connectLive(microphone: microphone, direct: direct) { sdp in
-                    if let key { return try await VoiceDirect.exchangeLiveOffer(sdp, model: token.model, apiKey: key, storage: storage) }
+                    if let key {
+                        return try await VoiceDirect.exchangeLiveOffer(sdp, model: token.model, apiKey: key,
+                                                                       storage: storage, macTools: macForward.sessionSnapshot)
+                    }
                     guard let bridge else { throw VoiceError.noBridge }
                     let answer = try await bridge.exchangeLiveOffer(sdp)
                     if let reported = answer.templateVersion {
@@ -3633,8 +3632,9 @@ final class VoiceModel {
         }
         calls.append(call)
         let local = localTools.contains(call.name)
+        let localMacTool = local && macForward.handlesTool(call.name)
         let bridge = bridge
-        let callActionHost: VoiceActionHost = local ? .phoneLocal : (bridge != nil ? .macTools : .none)
+        let callActionHost: VoiceActionHost = localMacTool ? .macTools : (local ? .phoneLocal : (bridge != nil ? .macTools : .none))
         let actionIndex = recordActionStart(call: call, actionHost: callActionHost, at: time.moment())
         let turnForCall = clock.turn
         let targetForCall = clock.target
@@ -3688,7 +3688,13 @@ final class VoiceModel {
             var evidenceSourceAt: Date?
             var pendingEvidenceID: String?
             var staleRejected = false
-            if local, Self.phoneTools.contains(call.name) {
+            if localMacTool {
+                dispatchMoment = time.moment()
+                let answer = await callMacForwardTool(name: call.name, arguments: call.arguments)
+                hostDurationMS = VoiceTurnTiming.elapsedMS(from: dispatchMoment, to: time.moment())
+                output = answer.text.count > 6000 ? String(answer.text.prefix(6000)) + "…" : answer.text
+                if answer.failed { state = .failed }
+            } else if local, Self.phoneTools.contains(call.name) {
                 dispatchMoment = time.moment()
                 var answer = await runPhoneToolResult(call.name, arguments: call.arguments, cancellation: operation)
                 hostDurationMS = VoiceTurnTiming.elapsedMS(from: dispatchMoment, to: time.moment())
@@ -4619,7 +4625,7 @@ final class VoiceModel {
         case "go_home": AppLocalization.text(LocalizedStringResource("Going Home"))
         case "look": AppLocalization.text(LocalizedStringResource("Looking at the screen"))
         case "do": AppLocalization.text(LocalizedStringResource("Using the phone"))
-        default: call.name
+        default: MacForwardRuntime.describeTool(call.name)
         }
     }
 

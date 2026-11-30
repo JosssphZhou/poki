@@ -68,6 +68,7 @@ The exact installed versions come from `package-lock.json`. These packages provi
 | [Model Context Protocol TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) | `@modelcontextprotocol/client`, `core`, `server` 2.4.0; `@modelcontextprotocol/node` 2.1.2 | Package metadata declares Apache-2.0. The upstream license also retains MIT for contributions without relicensing consent; its complete text is preserved in [third_party/LICENSE.typescript-sdk](third_party/LICENSE.typescript-sdk). |
 | [sharp](https://github.com/lovell/sharp/tree/51a990faa26ade5586a4934ac9673c98d8893326) | `sharp` and applicable `@img/sharp-*` packages 0.35.5 | Apache-2.0; full text in [third_party/LICENSE.sharp](third_party/LICENSE.sharp). |
 | [Zod](https://github.com/colinhacks/zod/tree/b500a2ee95134f81d74da7911d7378dd2853d042) | `zod` 4.6.7 | MIT; full text in [third_party/LICENSE.zod](third_party/LICENSE.zod). |
+| [uqr](https://github.com/unjs/uqr) | `uqr` 0.1.3 (`poki-cli/package-lock.json`, terminal pairing QR code rendering) | MIT (Copyright Project Nayuki; Copyright 2023 Anthony Fu); full text in [third_party/LICENSE.uqr](third_party/LICENSE.uqr). |
 
 The [dependency inventory](docs/third-party-dependencies.md#npm-packages) names every locked npm package, its source repository, declared license and platform conditions. It includes transitive packages such as Hono, EventSource, jose and cross-spawn.
 
@@ -177,3 +178,7 @@ The desktop app and its core crate ([desktop/](desktop/), AGPL-3.0-only) are wri
 - **Apple root certificate.** `desktop/core/certs/AppleRootCA.der` is Apple Inc.'s public root certificate, used only to pin TLS to Apple's hosts.
 - **Type.** Geist by Vercel, SIL Open Font License 1.1 ([desktop/app/public/fonts/LICENSE-Geist.txt](desktop/app/public/fonts/LICENSE-Geist.txt)).
 - **Shell.** [Tauri 2](https://tauri.app) (MIT/Apache-2.0) with its opener, dialog, clipboard-manager and log plugins; window-vibrancy (MIT); React (MIT); Vite (MIT). Rust crate licences are listed by `cargo license` in `desktop/`.
+
+## pi-computer-use
+
+`poki-cli/vendor/pi-computer-use/` vendors the source tree of [injaneity/pi-computer-use](https://github.com/injaneity/pi-computer-use) at commit `67e9e2f77643f84605b738a3198048a88e92190e` (`main@67e9e2f`), copyright 2026 Zane Chee, under the [MIT license](third_party/LICENSE.pi-computer-use). Each vendored source file retains its upstream origin and MIT license header. The vendored TypeScript layer under `poki-cli/vendor/pi-computer-use/src/` is adapted for the standalone Poki CLI daemon by replacing Pi extension host imports with local types (`src/host.ts`), converting constructor parameter properties to erasable syntax (`src/runtime.ts`, `src/cdp.ts`), and accepting installed macOS helper protocol versions 6 and 7 without re-signing or overwriting the helper app (`src/platform/macos/helper.ts`).

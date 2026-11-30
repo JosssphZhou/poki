@@ -395,6 +395,7 @@ struct RootView: View {
         }))
         // The welcome is an overlay in this window, so one alert serves it and the app.
         .modifier(LinkAskAlert())
+        .modifier(MacPairingStatusBanner())
         .onGeometryChange(for: CGFloat?.self) { geometry in
             let width = geometry.size.width
             guard width >= Self.regularSidebarWidth + 1 + Self.minimumChatWidth else { return nil }
@@ -502,6 +503,15 @@ struct RootView: View {
         AppLog.shared.add("app", "opened by link poki://\(url.host() ?? "")")
         // Pairing is not interrupted: it stays on the pairing step, where the PIN is.
         guard !model.pairingUnderWay else { return }
+        if MacForwardPairingLink.isPairingLink(url) {
+            if whatsNewOpen { whatsNewOpen = false }
+            if !welcoming {
+                detailsOpen = false
+                show(.chat)
+            }
+            _ = model.voice.handleMacPairingLink(url)
+            return
+        }
         let opening = model.open(link: url)
         guard opening != .ignored else { return }
         // During the first run a pairing file or a setup link opens its step there; nothing else moves.
