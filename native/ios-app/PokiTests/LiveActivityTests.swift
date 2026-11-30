@@ -464,16 +464,11 @@ final class LiveActivityTests: XCTestCase {
     }
 
     func testLiveActivityLeavesUpdateNotificationsIntact() async throws {
-        print("[DEBUG-update-notice] begin")
         try await withFinishWindow(dynamicIsland: true) {
-            print("[DEBUG-update-notice] finish window ready")
             try await withSessionApp { app, activities in
-                print("[DEBUG-update-notice] session fixture ready")
                 app.becameActive()
                 app.startSession()
-                print("[DEBUG-update-notice] starting chat activity")
                 await app.chatTaskBegan()
-                print("[DEBUG-update-notice] chat activity started")
                 let activity = try XCTUnwrap(activities().first)
                 XCTAssertEqual(activity.activityState, .active)
 
@@ -528,27 +523,17 @@ final class LiveActivityTests: XCTestCase {
                     try await Task.sleep(for: .milliseconds(20))
                 }
                 XCTAssertEqual(signer.next?.kind, "update")
-                print("[DEBUG-update-notice] signer selected=\(signer.next?.kind ?? "nil") error=\(signer.lastError ?? "none")")
                 signer.isIdle = { true }
                 signer.phone = { ["device_address": "127.0.0.1", "pairing_file": pairing.path, "host_name": "Poki"] }
 
-                let installing = Task {
-                    print("[DEBUG-update-notice] installation task started")
-                    await signer.install()
-                    print("[DEBUG-update-notice] installation task ended error=\(signer.lastError ?? "none")")
-                }
-                print("[DEBUG-update-notice] waiting for local installation connection")
+                let installing = Task { await signer.install() }
                 try await hold.waitForConnection()
-                print("[DEBUG-update-notice] local installation connection accepted; reading pending notifications")
                 let pending = await UNUserNotificationCenter.current().pendingNotificationRequests()
-                print("[DEBUG-update-notice] pending notifications returned count=\(pending.count)")
                 let reopen = try XCTUnwrap(pending.first { $0.identifier == updateID },
                                            "Update reopen notification must remain scheduled while a Dynamic Island activity runs")
                 XCTAssertEqual(reopen.content.title, "Poki Was Updated")
                 hold.closeAll()
-                print("[DEBUG-update-notice] local connection closed; awaiting installation task")
                 await installing.value
-                print("[DEBUG-update-notice] installation await completed")
             }
         }
     }
@@ -730,17 +715,12 @@ final class LiveActivityTests: XCTestCase {
 
     private func withFinishWindow(dynamicIsland: Bool, _ body: () async throws -> Void) async throws {
         let center = UNUserNotificationCenter.current()
-        let preparationStarted = ProcessInfo.processInfo.systemUptime
-        print("[DEBUG-update-notice] reading notification authorization")
         let settings = await center.notificationSettings()
-        print("[DEBUG-update-notice] authorization status=\(settings.authorizationStatus.rawValue) elapsed=\(ProcessInfo.processInfo.systemUptime - preparationStarted)")
         switch settings.authorizationStatus {
         case .authorized, .provisional, .ephemeral:
             break
         default:
-            print("[DEBUG-update-notice] requesting provisional authorization")
-            let authorized = try await center.requestAuthorization(options: [.provisional])
-            print("[DEBUG-update-notice] provisional authorization returned=\(authorized) elapsed=\(ProcessInfo.processInfo.systemUptime - preparationStarted)")
+            _ = try await center.requestAuthorization(options: [.provisional])
         }
         var windowScene: UIWindowScene?
         for _ in 0..<1500 where windowScene == nil {
