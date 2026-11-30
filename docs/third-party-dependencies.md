@@ -70,6 +70,8 @@ It uses [uqr 0.1.3](https://github.com/unjs/uqr) to render terminal pairing code
 [MIT license](../third_party/LICENSE.uqr). The vendored macOS automation helper and its
 license are listed in [Third-party notices](../THIRD_PARTY_NOTICES.md).
 
+The iPhone file receiver adapts the TeamRemote attachment staging and Photos import patterns. It uses Apple's Foundation, CryptoKit, and Photos frameworks.
+
 ## Rust packages
 
 The usage column identifies the normal/build dependency graph for `poki-native` and the separately built upstream `idevice-tools` package on `aarch64-apple-darwin`. This includes `idevice_id`, another binary from that upstream package. `iOS launcher` marks the graph of PokiLauncher (`native/launcher`) on `aarch64-apple-ios`, which the iPhone app ships. Other targets, optional features and development-only dependencies can resolve additional packages; the lockfiles remain authoritative for them.

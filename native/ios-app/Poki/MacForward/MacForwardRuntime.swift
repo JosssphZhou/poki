@@ -22,12 +22,14 @@ enum MacForwardSessionSnapshot: Equatable, Sendable {
         }
     }
 
+    private var canShareDocument: Bool { tools.contains { $0.remoteName == "fetch_mac_file" } }
+
     var registeredToolNames: [String] {
         switch self {
         case .unpaired:
             return []
         case .ready(_, let tools):
-            return tools.map(\.exposedName)
+            return tools.map(\.exposedName) + (canShareDocument ? [MacReceivedDocument.shareTool] : [])
         case .unavailable:
             return [Self.fallbackToolName]
         }
@@ -38,7 +40,7 @@ enum MacForwardSessionSnapshot: Equatable, Sendable {
         case .unpaired:
             return []
         case .ready(_, let tools):
-            return tools.map { $0.voiceFunctionDefinition() }
+            return tools.map { $0.voiceFunctionDefinition() } + (canShareDocument ? [MacReceivedDocument.definition] : [])
         case .unavailable(let endpoint, _):
             return [[
                 "type": "function",
@@ -135,10 +137,11 @@ final class MacForwardRuntime {
     }
 
     var reservedPhoneToolNames: Set<String> {
-        Set(VoiceDirect.localTools + [VoiceDirect.cancelCurrentTask])
+        Set(VoiceDirect.localTools + [VoiceDirect.cancelCurrentTask, MacReceivedDocument.shareTool])
     }
 
     func prepareSession(storage: PokiStorage) async -> MacForwardSessionSnapshot {
+        MacReceivedDocument.removeExpired()
         defer { registeredSessionTools = Set(sessionSnapshot.registeredToolNames) }
         guard let config = MacForwardStore.load(in: storage) else {
             sessionSnapshot = .unpaired
@@ -182,6 +185,9 @@ final class MacForwardRuntime {
             return (MacForwardError.unpaired.modelReport, true, nil)
         }
 
+        if name == MacReceivedDocument.shareTool, handlesTool(name) {
+            return await MacReceivedDocument.present(arguments: arguments)
+        }
         if name == MacForwardSessionSnapshot.fallbackToolName {
             do {
                 let tools = try await client.discoverTools(config: config, reservedNames: reservedPhoneToolNames)

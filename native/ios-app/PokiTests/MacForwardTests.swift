@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import XCTest
 @testable import Poki
 
@@ -121,6 +122,163 @@ final class MacForwardTests: XCTestCase {
         try isolated?.tearDown()
         isolated = nil
         try super.tearDownWithError()
+    }
+
+    func testFetchMacDocumentSavesVerifiedBytesAndReturnsAttachmentLocation() async throws {
+        let name = "Trip 👨‍👩‍👧.txt"
+        let result = try await fetchFixture(name: name)
+        let receipt = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
+        XCTAssertFalse(result.isError)
+        XCTAssertEqual(receipt["saved_to"] as? String, "app_sandbox_share_ready")
+        XCTAssertEqual(receipt["name"] as? String, name)
+        let id = try XCTUnwrap(receipt["share_id"] as? String)
+        XCTAssertNotNil(UUID(uuidString: id))
+        let folder = AppFiles.support.appendingPathComponent("MacReceivedFiles").appendingPathComponent(id)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent(name)
+        XCTAssertEqual(receipt["path"] as? String, "MacReceivedFiles/\(id)/\(name)")
+        XCTAssertTrue((receipt["next_step"] as? String ?? "").contains("share_received_file"))
+        XCTAssertNil(receipt["contentBase64"])
+        XCTAssertEqual(try Data(contentsOf: file), Data("abc".utf8))
+    }
+
+    func testFetchMacImagesImportVerifiedBytesBeforeReturningPhotosLocation() async throws {
+        let library = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: library) }
+        let receiver = MacForwardFileReceiver(requestPhotoAccess: { .authorized }, savePhoto: { file in
+            try FileManager.default.copyItem(at: file, to: library.appendingPathComponent(file.lastPathComponent))
+        })
+        for ext in ["PNG", "jpg", "JPEG", "heic", "WebP", "gif"] {
+            let result = try await fetchFixture(name: "picture.\(ext)", receiver: receiver)
+            let receipt = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
+            XCTAssertFalse(result.isError)
+            XCTAssertEqual(try Data(contentsOf: library.appendingPathComponent("picture.\(ext)")), Data("abc".utf8))
+            XCTAssertEqual(receipt["file_type"] as? String, "image")
+            XCTAssertEqual(receipt["saved_to"] as? String, "photos_latest")
+            XCTAssertEqual(receipt["name"] as? String, "picture.\(ext)")
+            XCTAssertTrue((receipt["next_step"] as? String ?? "").contains("approval"))
+            XCTAssertNil(receipt["contentBase64"])
+        }
+        let denied = MacForwardFileReceiver(requestPhotoAccess: { .denied }, savePhoto: { _ in
+            XCTFail("Denied Photos access must leave the photo library untouched")
+        })
+        let result = try await fetchFixture(name: "picture.png", receiver: denied)
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.text.contains("Settings"))
+        XCTAssertFalse(result.text.contains("photos_latest"))
+    }
+
+    func testInvalidMacTransfersPreserveExistingDocumentAndReportRecovery() async throws {
+        let name = "transfer-\(UUID().uuidString).txt"
+        let original = try await fetchFixture(name: name)
+        let first = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(original.text.utf8)) as? [String: Any])
+        let root = AppFiles.support.appendingPathComponent("MacReceivedFiles")
+        let folder = root.appendingPathComponent(try XCTUnwrap(first["share_id"] as? String))
+        let file = folder.appendingPathComponent(name)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cases: [([String: Any], String)] = [
+            (["sha256": String(repeating: "0", count: 64)], "verification failed"),
+            (["size": 2], "verification failed"),
+            (["contentBase64": "!!!!"], "verification failed"),
+            (["size": 26_214_401], "transfer limit"),
+            (["fileId": "desktop/another.txt"], "does not match"),
+            (["name": "../private.txt"], "does not match"),
+            (["ok": false, "errorCode": "file_not_found"], "List the shared folder"),
+            (["ok": false, "errorCode": "file_too_large"], "smaller file"),
+        ]
+        for (changes, guidance) in cases {
+            let result = try await fetchFixture(name: name, changes: changes)
+            XCTAssertTrue(result.isError)
+            XCTAssertTrue(result.text.contains(guidance), result.text)
+            XCTAssertFalse(result.text.contains("YWJj"))
+            XCTAssertEqual(try Data(contentsOf: file), Data("abc".utf8))
+        }
+        let result = try await fetchFixture(name: name)
+        let receipt = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
+        let secondFolder = root.appendingPathComponent(try XCTUnwrap(receipt["share_id"] as? String))
+        defer { try? FileManager.default.removeItem(at: secondFolder) }
+        XCTAssertNotEqual(folder, secondFolder)
+        XCTAssertEqual(receipt["name"] as? String, name)
+        XCTAssertEqual(try Data(contentsOf: file), Data("abc".utf8))
+        XCTAssertEqual(try Data(contentsOf: secondFolder.appendingPathComponent(name)), Data("abc".utf8))
+    }
+
+    func testShareReceivedDocumentOpensSystemSheetAndRejectsExpiredOrInvalidIDs() async throws {
+        let config = try XCTUnwrap(MacForwardConfig(urlString: "http://localhost:47210", token: "fixture"))
+        try MacForwardStore.save(config, in: isolated.storage)
+        let transport = ScriptedMacTransport { request in
+            let body = try JSONSerialization.jsonObject(with: request.body) as? [String: Any]
+            let result: [String: Any]
+            switch body?["method"] as? String {
+            case "initialize": result = ["capabilities": [:]]
+            case "tools/list": result = ["tools": [["name": "fetch_mac_file"]]]
+            default: throw URLError(.unsupportedURL)
+            }
+            return ScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
+                "jsonrpc": "2.0", "id": body?["id"] ?? 1, "result": result,
+            ])
+        }
+        let runtime = MacForwardRuntime(client: MacForwardClient(transport: transport))
+        let session = await runtime.prepareSession(storage: isolated.storage)
+        XCTAssertTrue(session.registeredToolNames.contains("share_received_file"))
+        XCTAssertTrue(session.voiceToolDefinitions().contains { $0["name"] as? String == "share_received_file" })
+        let result = try await fetchFixture(name: "Trip Notes.txt")
+        let receipt = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
+        let id = try XCTUnwrap(receipt["share_id"] as? String)
+        let folder = AppFiles.support.appendingPathComponent("MacReceivedFiles").appendingPathComponent(id)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let args = #"{"share_id":"\#(id)"}"#
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first)
+        func attachScreen(_ name: String) {
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        attachScreen("Before sharing the document")
+        let (message, failed, _) = await runtime.callTool(name: "share_received_file", arguments: args, storage: isolated.storage)
+        XCTAssertFalse(failed, message)
+        var top = try XCTUnwrap(window.rootViewController)
+        while let child = top.presentedViewController { top = child }
+        let sheet = try XCTUnwrap(top as? UIActivityViewController)
+        attachScreen("System share sheet")
+        await withCheckedContinuation { done in sheet.dismiss(animated: false) { done.resume() } }
+
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: folder.path)
+        let (expired, rejected, _) = await runtime.callTool(name: "share_received_file", arguments: args, storage: isolated.storage)
+        XCTAssertTrue(rejected)
+        XCTAssertTrue(expired.contains("Fetch it again"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        let (_, invalid, _) = await runtime.callTool(name: "share_received_file",
+            arguments: #"{"share_id":"../PokiSetup"}"#, storage: isolated.storage)
+        XCTAssertTrue(invalid)
+    }
+
+    private func fetchFixture(name: String, changes: [String: Any] = [:],
+                              receiver: MacForwardFileReceiver = MacForwardFileReceiver()) async throws -> MacForwardToolCallResult {
+        let fileID = "desktop/\(name)"
+        var payload: [String: Any] = [
+            "ok": true, "fileId": fileID, "name": name, "size": 3,
+            "mimeType": "text/plain", "category": "document",
+            "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "contentBase64": "YWJj",
+        ]
+        payload.merge(changes) { _, changed in changed }
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+        let transport = ScriptedMacTransport { request in
+            ScriptedMacTransport.sseResponse(url: request.url, object: [
+                "jsonrpc": "2.0", "id": 1,
+                "result": ["content": [["type": "text", "text": text]], "isError": payload["ok"] as? Bool == false],
+            ])
+        }
+        let config = try XCTUnwrap(MacForwardConfig(urlString: "http://localhost:47210", token: "fixture"))
+        return try await MacForwardClient(transport: transport, fileReceiver: receiver).callTool(
+            remoteName: "fetch_mac_file", argumentsJSON: #"{"fileId":"\#(fileID)"}"#, config: config
+        )
     }
 
     func testMacForwardConfigPersistsTokenOnlyInKeychainAndRedactsSecrets() throws {

@@ -44,7 +44,7 @@ enum MacForwardError: Error, Equatable, Sendable {
         case .invalidEndpoint(let detail):
             return "error: The paired Mac address is invalid (\(detail)). Nothing ran on the Mac."
         case .unreachable(let host, let detail):
-            return "error: Could not connect to the paired Mac at \(host) (\(detail)). The Mac service may not be running or is unreachable. Tell the user honestly that Poki could not connect to the Mac; do not claim success and do not retry other addresses."
+            return "error: Could not connect to the paired Mac at \(host) (\(detail)). Check that the Mac service is running and both devices are on the same network. Tell the user honestly that Poki could not connect to the Mac; do not claim success and do not retry other addresses."
         case .unauthorized(let host):
             return "error: The paired Mac at \(host) rejected authorization (HTTP 401: invalid or revoked token). Nothing ran on the Mac. Tell the user honestly that the Mac is unauthorized and needs re-pairing; do not claim success."
         case .forbidden(let host):
@@ -91,11 +91,12 @@ final class URLSessionMacForwardTransport: NSObject, MacForwardHTTPTransport, UR
     }()
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request)
+        let (file, response) = try await session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: file) }
         guard let http = response as? HTTPURLResponse else {
             throw MacForwardError.protocolError("non-HTTP response")
         }
-        return (data, http)
+        return (try Data(contentsOf: file, options: .mappedIfSafe), http)
     }
 
     // Never follow redirects so Bearer credentials and tool calls never leave the paired host.
@@ -212,7 +213,9 @@ enum MacForwardWire {
             let rawDescription = (entry["description"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let description: String
-            if rawDescription.isEmpty {
+            if remoteName == "fetch_mac_file" {
+                description = "[Paired Mac] Fetch a fileId from the shared file list, verify its size and SHA-256, and save it on this iPhone. Returns the saved attachment location and next step."
+            } else if rawDescription.isEmpty {
                 description = "[Paired Mac] Run \(remoteName) on the paired Mac."
             } else if rawDescription.hasPrefix("[Paired Mac]") {
                 description = VoiceDirect.scrubSecrets(rawDescription)
@@ -283,15 +286,18 @@ enum MacForwardWire {
 
 final class MacForwardClient: Sendable {
     let transport: any MacForwardHTTPTransport
+    let fileReceiver: MacForwardFileReceiver
     let discoveryTimeout: TimeInterval
     let callTimeout: TimeInterval
 
     init(
         transport: any MacForwardHTTPTransport = URLSessionMacForwardTransport(),
+        fileReceiver: MacForwardFileReceiver = MacForwardFileReceiver(),
         discoveryTimeout: TimeInterval = 5,
         callTimeout: TimeInterval = 45
     ) {
         self.transport = transport
+        self.fileReceiver = fileReceiver
         self.discoveryTimeout = discoveryTimeout
         self.callTimeout = callTimeout
     }
@@ -366,12 +372,24 @@ final class MacForwardClient: Sendable {
             sessionID: nil,
             timeout: callTimeout
         )
+        if remoteName == "fetch_mac_file", data.count > MacForwardFileReceiver.maxResponseBytes {
+            return MacForwardFileReceiver.remoteFailure("file_too_large")
+        }
         let result = try MacForwardWire.extractJSONRPCResult(
             data: data,
             contentType: http.value(forHTTPHeaderField: "Content-Type"),
             expectedID: 1
         )
-        return MacForwardWire.parseCallToolResult(result, toolName: remoteName)
+        if remoteName == "fetch_mac_file" {
+            return await fileReceiver.receive(result, requestedID: arguments["fileId"] as? String)
+        }
+        let output = MacForwardWire.parseCallToolResult(result, toolName: remoteName)
+        if remoteName == "list_mac_files", output.isError,
+           let error = (try? JSONSerialization.jsonObject(with: Data(output.text.utf8))) as? [String: Any],
+           let code = error["errorCode"] as? String {
+            return MacForwardFileReceiver.remoteFailure(code)
+        }
+        return output
     }
 
     func exchangePairingCode(
