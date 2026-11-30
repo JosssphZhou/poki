@@ -221,11 +221,15 @@ final class BrowserGuardTests: XCTestCase {
         for index in 0..<20 {
             let path = index.isMultiple(of: 2) ? "/first" : "/second"
             let expected = index.isMultiple(of: 2) ? "First result" : "Second result"
+            let started = ContinuousClock.now
+            print("[DEBUG-browser-cycle] opening iteration=\(index) path=\(path) isOpen=\(browser.isOpen) browserURL=\(browser.url?.absoluteString ?? "nil") webKitURL=\(browser.webView.url?.absoluteString ?? "nil") loading=\(browser.isLoading)/\(browser.webView.isLoading)")
             let answer = await WebTools.perform("web_open", arguments: Self.json(["url": "http://127.0.0.1:\(pages.port)\(path)"]))
-            let diagnostic = "\(answer.text)\nBrowser URL: \(browser.url?.absoluteString ?? "nil"); WebKit URL: \(browser.webView.url?.absoluteString ?? "nil"); loading: \(browser.isLoading)/\(browser.webView.isLoading); fixture window: \(browser.webView.window === window); frame: \(browser.webView.frame)"
+            let diagnostic = "Iteration: \(index); requested: \(path); expected: \(expected); elapsed: \(ContinuousClock.now - started); isOpen: \(browser.isOpen)\n\(answer.text)\nBrowser URL: \(browser.url?.absoluteString ?? "nil"); WebKit URL: \(browser.webView.url?.absoluteString ?? "nil"); loading: \(browser.isLoading)/\(browser.webView.isLoading); fixture window: \(browser.webView.window === window); frame: \(browser.webView.frame)"
+            print("[DEBUG-browser-cycle] answered \(diagnostic)")
             XCTAssertFalse(answer.isError, diagnostic)
             XCTAssertTrue(answer.text.contains(expected), diagnostic)
             browser.close()
+            print("[DEBUG-browser-cycle] closed iteration=\(index) isOpen=\(browser.isOpen) browserURL=\(browser.url?.absoluteString ?? "nil") webKitURL=\(browser.webView.url?.absoluteString ?? "nil") loading=\(browser.isLoading)/\(browser.webView.isLoading)")
         }
 
         let cleared = expectation(description: "Closing replaces the page with an empty document")
