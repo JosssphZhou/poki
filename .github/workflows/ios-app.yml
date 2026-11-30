@@ -565,8 +565,6 @@ jobs:
           set -euo pipefail
           notification_log_pid=
           trap 'if [ -n "$notification_log_pid" ]; then kill "$notification_log_pid" >/dev/null 2>&1 || true; fi; xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
-          X="$(xcode-select -p)/Platforms/iPhoneSimulator.platform/Developer"
-          APP="$PWD/build/sim/Build/Products/Debug-iphonesimulator/Poki.app"
           xcrun simctl ui "$UDID" appearance light >/dev/null 2>&1 || true
           # Setup's last item needs location; PokiTests check a simulator with every item done (app-tests.sh).
           xcrun simctl privacy "$UDID" grant location-always nz.zheha.poki
@@ -580,31 +578,26 @@ jobs:
             --predicate 'process == "usernotificationsd" OR subsystem CONTAINS[c] "usernotifications"' \
             > build/app-notifications.log 2>&1 &
           notification_log_pid=$!
-          test_args=(-AppleLanguages "(en)" -AppleLocale en_US)
-          if [ "$APP_TESTS" != All ]; then test_args+=(-XCTest "$APP_TESTS"); fi
+          test_args=(-testLanguage en -testRegion US)
+          if [ "$APP_TESTS" != All ]; then
+            IFS=, read -r -a selections <<< "$APP_TESTS"
+            for selection in "${selections[@]}"; do
+              test_args+=("-only-testing:PokiTests/$selection")
+            done
+          fi
           launch_status=0
-          SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$X/usr/lib/libXCTestBundleInject.dylib" \
-          SIMCTL_CHILD_XCTestBundlePath="$APP/PlugIns/PokiTests.xctest" \
-          SIMCTL_CHILD_POKI_SIMULATOR_DEVELOPER_DIR="$X" \
-          SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$X/Library/Frameworks:$X/Library/PrivateFrameworks" \
-          SIMCTL_CHILD_DYLD_LIBRARY_PATH="$X/usr/lib" \
-            xcrun simctl launch --console-pty "$UDID" nz.zheha.poki "${test_args[@]}" \
-            2>&1 | tee build/tests.log | {
-              completed=0
-              while IFS= read -r line; do
-                case "$line" in *"Test Case"*|*"Test Suite"*|*"error:"*|*"Executed"*) printf '%s\n' "$line" ;; esac
-                case "$line" in
-                  "Test Suite 'All tests' passed at "*|"Test Suite 'All tests' failed at "*|\
-                  "Test Suite 'Selected tests' passed at "*|"Test Suite 'Selected tests' failed at "*) completed=1 ;;
-                esac
-                # Bundle injection leaves the host running after XCTest's final summary.
-                if [ "$completed" = 1 ] && [[ "$line" == *"Executed "* ]]; then
-                  xcrun simctl terminate "$UDID" nz.zheha.poki >/dev/null 2>&1 || true
-                  break
-                fi
-              done
-            } || launch_status=$?
-          if ! grep -Eq "^Test Suite '(All|Selected) tests' passed at " build/tests.log \
+          xcodebuild test-without-building \
+            -project native/ios-app/Poki.xcodeproj -scheme Poki -configuration Debug \
+            -destination "id=$UDID" -destination-timeout 60 -derivedDataPath build/sim \
+            -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+            -test-iterations 1 \
+            -resultBundlePath build/AppTests.xcresult \
+            "${test_args[@]}" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
+            2>&1 | tee build/tests.log | grep --line-buffered -E "Test Case|Test Suite|error:|Executed|\*\* TEST" \
+            || launch_status=$?
+          if [ "$launch_status" -ne 0 ] \
+            || ! grep -Eq "^Test Suite '(All|Selected) tests' passed at " build/tests.log \
             || ! grep -Eq 'Executed [1-9][0-9]* tests?,' build/tests.log; then
             echo "PokiTests did not report success (wrapper exited $launch_status). Failures:"
             grep -E "error:|failed \(" build/tests.log | tail -80 || true
@@ -669,3 +662,10 @@ jobs:
           path: |
             build/app-*.log
             build/tests.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-test-results
+          path: build/AppTests.xcresult
+          if-no-files-found: ignore
