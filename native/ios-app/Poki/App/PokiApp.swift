@@ -505,8 +505,7 @@ struct RootView: View {
         guard !model.pairingUnderWay else { return }
         if MacForwardPairingLink.isPairingLink(url) {
             if whatsNewOpen { whatsNewOpen = false }
-            if !welcoming {
-                detailsOpen = false
+            if !welcoming && !detailsOpen {
                 show(.chat)
             }
             _ = model.voice.handleMacPairingLink(url)

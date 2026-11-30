@@ -273,6 +273,7 @@ struct PokiDetailsView: View {
             }
             .sheet(isPresented: Bindable(model.signer).needsCodeSheet) { VerificationCodeSheet() }
         }
+        .modifier(MacPairingStatusBanner())
     }
 
     private var macRowState: MacSettingsHomeRowState {

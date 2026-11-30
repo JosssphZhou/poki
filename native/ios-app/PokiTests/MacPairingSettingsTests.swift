@@ -2,6 +2,7 @@ import Foundation
 import Network
 import SwiftUI
 import UIKit
+import Vision
 import XCTest
 @testable import Poki
 
@@ -45,6 +46,165 @@ private final class SettingsScriptedMacTransport: MacForwardHTTPTransport, @unch
         for (key, value) in headers { allHeaders[key] = value }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: allHeaders)!
         return (data, response)
+    }
+}
+
+private final class LocalLoopbackMacServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "poki.tests.local-mac-server")
+    private let readySemaphore = DispatchSemaphore(value: 0)
+    private(set) var port: UInt16 = 0
+
+    init() throws {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        listener = try NWListener(using: params)
+    }
+
+    func start() throws -> UInt16 {
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            if case .ready = state {
+                self.port = self.listener.port?.rawValue ?? 0
+                self.readySemaphore.signal()
+            } else if case .failed = state {
+                self.readySemaphore.signal()
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.handle(connection)
+        }
+        listener.start(queue: queue)
+        _ = readySemaphore.wait(timeout: .now() + 5)
+        guard port > 0 else {
+            throw NSError(domain: "LocalLoopbackMacServer", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to bind loopback port"])
+        }
+        return port
+    }
+
+    func stop() {
+        listener.cancel()
+    }
+
+    private func handle(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        receive(on: connection, buffer: Data())
+    }
+
+    private func receive(on connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] chunk, _, isComplete, _ in
+            guard let self else { return }
+            var combined = buffer
+            if let chunk { combined.append(chunk) }
+            if let separator = combined.range(of: Data("\r\n\r\n".utf8)) {
+                let headerData = combined[..<separator.lowerBound]
+                let headerText = String(decoding: headerData, as: UTF8.self)
+                let contentLength = Self.parseContentLength(headerText)
+                let bodyStart = separator.upperBound
+                if combined.count - bodyStart >= contentLength {
+                    let bodyData = combined[bodyStart..<(bodyStart + contentLength)]
+                    let response = Self.buildResponse(headerText: headerText, bodyData: Data(bodyData))
+                    connection.send(content: response, completion: .contentProcessed { _ in
+                        connection.cancel()
+                    })
+                    return
+                }
+            }
+            if isComplete {
+                connection.cancel()
+            } else {
+                self.receive(on: connection, buffer: combined)
+            }
+        }
+    }
+
+    private static func parseContentLength(_ headerText: String) -> Int {
+        for line in headerText.split(separator: "\r\n") {
+            let lower = line.lowercased()
+            if lower.hasPrefix("content-length:"),
+               let value = line.split(separator: ":", maxSplits: 1).last?.trimmingCharacters(in: .whitespaces),
+               let length = Int(value) {
+                return length
+            }
+        }
+        return 0
+    }
+
+    private static func buildResponse(headerText: String, bodyData: Data) -> Data {
+        let requestLine = headerText.split(separator: "\r\n").first.map(String.init) ?? ""
+        let parts = requestLine.split(separator: " ")
+        let path = parts.count >= 2 ? String(parts[1]) : "/"
+        let authHeader = headerText
+            .split(separator: "\r\n")
+            .first { $0.lowercased().hasPrefix("authorization:") }
+            .map(String.init) ?? ""
+        let json = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] ?? [:]
+
+        let status: Int
+        let payload: [String: Any]
+        if path == "/pair/exchange" {
+            let code = json["code"] as? String ?? ""
+            switch code {
+            case "MACA-1111-1111":
+                status = 200
+                payload = [
+                    "ok": true,
+                    "token": "poki_0000000000000031.fixture-r101-mac-a",
+                    "tokenId": "0000000000000031",
+                    "label": "iPhone",
+                    "macName": "Mac A",
+                    "mcpPath": "/mcp",
+                ]
+            case "MACB-2222-2222":
+                status = 200
+                payload = [
+                    "ok": true,
+                    "token": "poki_0000000000000032.fixture-r101-mac-b",
+                    "tokenId": "0000000000000032",
+                    "label": "iPhone",
+                    "macName": "Mac B",
+                    "mcpPath": "/mcp",
+                ]
+            case "EXPD-9999-9999":
+                status = 401
+                payload = ["ok": false, "errorCode": "expired_code", "errorMessage": "Pairing code expired."]
+            default:
+                status = 401
+                payload = ["ok": false, "errorCode": "invalid_code", "errorMessage": "Invalid pairing code."]
+            }
+        } else if path == "/mcp" {
+            let method = json["method"] as? String ?? ""
+            let id = json["id"] ?? 1
+            if method == "initialize" {
+                status = 200
+                payload = [
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": ["protocolVersion": "2025-06-18", "capabilities": ["tools": [:]]],
+                ]
+            } else {
+                var tools: [[String: Any]] = [["name": "list_mac_files"], ["name": "fetch_mac_file"]]
+                if authHeader.contains("fixture-r101-mac-b") {
+                    tools.append(["name": "transfer_latest_quote"])
+                }
+                status = 200
+                payload = [
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": ["tools": tools],
+                ]
+            }
+        } else {
+            status = 404
+            payload = ["error": "not_found"]
+        }
+
+        let responseBody = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+        let statusText = status == 200 ? "OK" : (status == 401 ? "Unauthorized" : "Not Found")
+        let headers = "HTTP/1.1 \(status) \(statusText)\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(responseBody.count)\r\nConnection: close\r\n\r\n"
+        var raw = Data(headers.utf8)
+        raw.append(responseBody)
+        return raw
     }
 }
 
@@ -642,6 +802,419 @@ final class MacPairingSettingsTests: XCTestCase {
                 "SF Symbol \(symbol) must exist on iOS"
             )
         }
+    }
+
+    func testScanRePairFailureOnOfflineAndUnauthorizedPagesShowsScanErrorAllowsRescanAndPreservesOriginalMac() async throws {
+        let storage = isolated.storage
+        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage)
+        let chat = ChatModel(app: app)
+        defer { app.stopSession() }
+
+        let lock = NSLock()
+        var probeMode = "offline"
+        var exchangeMode = "expired_code"
+
+        let transport = SettingsScriptedMacTransport { request in
+            if request.url.path() == "/pair/exchange" {
+                switch lock.withLock({ exchangeMode }) {
+                case "expired_code":
+                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
+                        "ok": false, "errorCode": "expired_code", "errorMessage": "Pairing code expired.",
+                    ])
+                case "code_already_used":
+                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
+                        "ok": false, "errorCode": "code_already_used", "errorMessage": "Pairing code already used.",
+                    ])
+                default:
+                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
+                        "ok": true,
+                        "token": "poki_0000000000000021.fixture-mac-b-token",
+                        "macName": "Mac B",
+                        "mcpPath": "/mcp",
+                    ])
+                }
+            }
+            if request.url.host() == "192.168.1.99" {
+                let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
+                let method = body?["method"] as? String ?? ""
+                let id = body?["id"] as? Int ?? 1
+                if method == "initialize" {
+                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
+                        "jsonrpc": "2.0", "id": id, "result": ["capabilities": [:]],
+                    ])
+                }
+                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
+                    "jsonrpc": "2.0", "id": id, "result": ["tools": [["name": "list_mac_files"]]],
+                ])
+            }
+            switch lock.withLock({ probeMode }) {
+            case "unauthorized":
+                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
+                    "jsonrpc": "2.0", "error": ["code": -32001, "message": "Unauthorized"], "id": NSNull(),
+                ])
+            default:
+                throw URLError(.cannotConnectToHost)
+            }
+        }
+        app.voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: transport))
+
+        let originalMacA = try app.voice.configureMacForward(
+            endpoint: "http://192.168.1.40:47210",
+            token: "poki_0000000000000020.fixture-mac-a-token",
+            label: "Mac A"
+        )
+        let scannedQRString = "poki://pair-mac?url=http%3A%2F%2F192.168.1.99%3A47210&code=K7P9-M2X4-N8Q3&name=Mac%20B"
+        let acceptedScanURL = try XCTUnwrap(
+            PairingScanner.acceptedURL(from: scannedQRString, accepts: MacForwardPairingLink.isValidPairingURL)
+        )
+
+        AppLocalization.shared.preference = "zh-Hans"
+
+        // Case 1: State 4a (Unable to Connect / Offline) -> tap Scan QR -> expired code & used code
+        _ = await app.voice.probeMacForwardConnection()
+        let offlineScanState = MacPairingScanState()
+        let offlineWindow = try show(
+            NavigationStack { MacPairingSettingsView(scanState: offlineScanState).settingsPage() }
+                .environment(app)
+                .environment(chat)
+                .environment(\.locale, AppLocalization.locale)
+        )
+        settle {
+            self.accessibilityElement(identifier: "mac.settings.offlineBanner", in: offlineWindow) != nil
+                && self.accessibilityElement(identifier: "mac.settings.scan", in: offlineWindow) != nil
+        }
+        let offlineScanButton = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.scan", in: offlineWindow))
+        XCTAssertTrue(offlineScanButton.accessibilityActivate(), "Scan button on Offline page must activate")
+        settle { offlineScanState.isScannerPresented }
+        XCTAssertTrue(offlineScanState.isScannerPresented, "Tapping Scan QR on Offline page must open scanner sheet")
+
+        offlineScanState.isScannerPresented = false
+        await offlineScanState.handleScannedURL(acceptedScanURL, using: app.voice)
+        settle { self.accessibilityElement(identifier: "mac.settings.scanError", in: offlineWindow) != nil }
+
+        let offlineExpiredBanner = try XCTUnwrap(
+            accessibilityElement(identifier: "mac.settings.scanError", in: offlineWindow),
+            "Offline page must display scan error banner when scanned code is expired"
+        )
+        let offlineExpiredTexts = visibleTexts(in: offlineExpiredBanner)
+        XCTAssertTrue(offlineExpiredTexts.contains { $0.contains("此配对码已过期") }, "Got: \(offlineExpiredTexts)")
+        captureWindow(offlineWindow, named: "r102_offline_scan_expired")
+        XCTAssertEqual(MacForwardStore.load(in: storage), originalMacA, "Failed scan on Offline page must preserve Mac A")
+        XCTAssertEqual(
+            try Keychain.read("macForward.bearerToken", storage: storage),
+            Data(originalMacA.token.utf8),
+            "Failed scan on Offline page must preserve Mac A Keychain token"
+        )
+        XCTAssertFalse(offlineScanState.isPairingFromScan)
+
+        let offlineRescanButton = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.scan", in: offlineWindow))
+        XCTAssertTrue(offlineRescanButton.accessibilityActivate(), "User must be able to re-scan from Offline page")
+        settle { offlineScanState.isScannerPresented }
+        XCTAssertTrue(offlineScanState.isScannerPresented)
+        XCTAssertNil(offlineScanState.scanError, "Starting a re-scan must clear prior scan error")
+
+        lock.withLock { exchangeMode = "code_already_used" }
+        offlineScanState.isScannerPresented = false
+        await offlineScanState.handleScannedURL(acceptedScanURL, using: app.voice)
+        settle {
+            guard let banner = self.accessibilityElement(identifier: "mac.settings.scanError", in: offlineWindow) else { return false }
+            return self.visibleTexts(in: banner).contains { $0.contains("此配对码已使用") }
+        }
+        let offlineUsedBanner = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.scanError", in: offlineWindow))
+        XCTAssertTrue(visibleTexts(in: offlineUsedBanner).contains { $0.contains("此配对码已使用") })
+        XCTAssertEqual(MacForwardStore.load(in: storage), originalMacA)
+
+        // Case 2: State 4b (Credentials Expired / HTTP 401) -> tap Scan QR -> used code & expired code, then valid Mac B
+        lock.withLock { probeMode = "unauthorized" }
+        _ = await app.voice.probeMacForwardConnection()
+        let unauthScanState = MacPairingScanState()
+        let unauthWindow = try show(
+            NavigationStack { MacPairingSettingsView(scanState: unauthScanState).settingsPage() }
+                .environment(app)
+                .environment(chat)
+                .environment(\.locale, AppLocalization.locale)
+        )
+        settle {
+            self.accessibilityElement(identifier: "mac.settings.unauthorizedBanner", in: unauthWindow) != nil
+                && self.accessibilityElement(identifier: "mac.settings.scan", in: unauthWindow) != nil
+        }
+        let unauthScanButton = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.scan", in: unauthWindow))
+        XCTAssertTrue(unauthScanButton.accessibilityActivate(), "Scan button on Credentials Expired page must activate")
+        settle { unauthScanState.isScannerPresented }
+        XCTAssertTrue(unauthScanState.isScannerPresented, "Tapping Scan QR on Credentials Expired page must open scanner sheet")
+
+        unauthScanState.isScannerPresented = false
+        await unauthScanState.handleScannedURL(acceptedScanURL, using: app.voice)
+        settle { self.accessibilityElement(identifier: "mac.settings.scanError", in: unauthWindow) != nil }
+
+        let unauthUsedBanner = try XCTUnwrap(
+            accessibilityElement(identifier: "mac.settings.scanError", in: unauthWindow),
+            "Credentials Expired page must display scan error banner distinct from revoked-token banner"
+        )
+        let unauthUsedTexts = visibleTexts(in: unauthUsedBanner)
+        XCTAssertTrue(unauthUsedTexts.contains { $0.contains("此配对码已使用") }, "Got: \(unauthUsedTexts)")
+        let revokedBanner = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.unauthorizedBanner", in: unauthWindow))
+        XCTAssertTrue(visibleTexts(in: revokedBanner).contains { $0.contains("访问凭证") })
+        captureWindow(unauthWindow, named: "r102_unauth_scan_used")
+        XCTAssertEqual(MacForwardStore.load(in: storage), originalMacA)
+        XCTAssertEqual(try Keychain.read("macForward.bearerToken", storage: storage), Data(originalMacA.token.utf8))
+        XCTAssertFalse(unauthScanState.isPairingFromScan)
+
+        let unauthRescanButton = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.scan", in: unauthWindow))
+        XCTAssertTrue(unauthRescanButton.accessibilityActivate(), "User must be able to re-scan from Credentials Expired page")
+        settle { unauthScanState.isScannerPresented }
+        XCTAssertTrue(unauthScanState.isScannerPresented)
+        XCTAssertNil(unauthScanState.scanError)
+
+        lock.withLock { exchangeMode = "expired_code" }
+        unauthScanState.isScannerPresented = false
+        await unauthScanState.handleScannedURL(acceptedScanURL, using: app.voice)
+        settle {
+            guard let banner = self.accessibilityElement(identifier: "mac.settings.scanError", in: unauthWindow) else { return false }
+            return self.visibleTexts(in: banner).contains { $0.contains("此配对码已过期") }
+        }
+        let unauthExpiredBanner = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.scanError", in: unauthWindow))
+        XCTAssertTrue(visibleTexts(in: unauthExpiredBanner).contains { $0.contains("此配对码已过期") })
+        XCTAssertEqual(MacForwardStore.load(in: storage), originalMacA)
+
+        // Follow-up valid re-scan succeeds, clears error, and switches to Mac B.
+        lock.withLock { exchangeMode = "ok" }
+        await unauthScanState.handleScannedURL(acceptedScanURL, using: app.voice)
+        settle { self.accessibilityElement(identifier: "mac.settings.toolsCount", in: unauthWindow) != nil }
+        XCTAssertNil(unauthScanState.scanError)
+        XCTAssertEqual(MacForwardStore.load(in: storage)?.displayName, "Mac B")
+        XCTAssertEqual(MacForwardStore.load(in: storage)?.token, "poki_0000000000000021.fixture-mac-b-token")
+    }
+
+    func testExternalMacPairingLinkThroughAppEntryKeepsSettingsHomeAndMacDetailOpen() async throws {
+        let priorLiveConfig = MacForwardStore.load(in: .live)
+        MacForwardStore.clear(in: .live)
+        let server = try LocalLoopbackMacServer()
+        let port = try server.start()
+        defer {
+            server.stop()
+            if let priorLiveConfig {
+                try? MacForwardStore.save(priorLiveConfig, in: .live)
+            } else {
+                MacForwardStore.clear(in: .live)
+            }
+        }
+
+        let shotsDir = ProcessInfo.processInfo.environment["POKI_MAC_SHOTS_DIR"]
+        if let shotsDir {
+            try FileManager.default.createDirectory(atPath: shotsDir, withIntermediateDirectories: true)
+        }
+
+        AppLocalization.shared.preference = "zh-Hans"
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hostWindow = try XCTUnwrap(scene.windows.first { $0.rootViewController != nil && $0 !== self.window })
+        hostWindow.makeKeyAndVisible()
+        let rootVC = try XCTUnwrap(hostWindow.rootViewController)
+
+        func openExternalURL(_ urlString: String) async throws {
+            let url = try XCTUnwrap(URL(string: urlString))
+            let opened = await UIApplication.shared.open(url)
+            XCTAssertTrue(opened, "Formal external URL open must succeed for \(urlString)")
+        }
+
+        func renderHostImage() -> UIImage {
+            UIGraphicsImageRenderer(bounds: hostWindow.bounds).image { _ in
+                hostWindow.drawHierarchy(in: hostWindow.bounds, afterScreenUpdates: true)
+            }
+        }
+
+        func captureHost(_ name: String) -> UIImage {
+            let image = renderHostImage()
+            if let shotsDir, let png = image.pngData() {
+                try? png.write(to: URL(fileURLWithPath: shotsDir).appendingPathComponent("\(name).png"))
+            }
+            return image
+        }
+
+        // Open Settings via Poki's formal URL entry, then return to Settings Home.
+        try await openExternalURL("poki://approvals")
+        await settleAsync(for: 4) {
+            rootVC.presentedViewController?.viewIfLoaded?.window != nil
+                && rootVC.presentedViewController?.isBeingPresented == false
+        }
+        let settingsVC = try XCTUnwrap(rootVC.presentedViewController, "Settings fullScreenCover must be presented")
+        if let nav = findNavigationController(in: settingsVC) {
+            nav.popToRootViewController(animated: false)
+        }
+        await settleAsync(for: 3) {
+            self.recognizedStrings(in: renderHostImage()).contains { $0.text == "Mac" }
+        }
+        let initialTexts = recognizedStrings(in: renderHostImage())
+        XCTAssertTrue(initialTexts.contains { $0.text == "Mac" }, "Settings Home must visibly show Mac row; saw: \(initialTexts.map(\.text))")
+
+        let encodedBase = try XCTUnwrap("http://127.0.0.1:\(port)".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed))
+        let urlA = "poki://pair-mac?url=\(encodedBase)&code=MACA-1111-1111&name=Mac%20A"
+        let urlB = "poki://pair-mac?url=\(encodedBase)&code=MACB-2222-2222&name=Mac%20B"
+        let urlExpired = "poki://pair-mac?url=\(encodedBase)&code=EXPD-9999-9999&name=Mac%20Bad"
+
+        // 1. Settings Home: pair Mac A via formal external link -> must STAY on Settings Home and show Mac A.
+        try await openExternalURL(urlA)
+        await settleAsync(for: 4) {
+            MacForwardStore.load(in: .live)?.displayName == "Mac A"
+                && self.recognizedStrings(in: renderHostImage()).contains { $0.text.contains("Mac A") }
+        }
+        XCTAssertTrue(
+            rootVC.presentedViewController === settingsVC,
+            "Opening poki://pair-mac on Settings Home must keep Settings Home open instead of dismissing to Chat"
+        )
+        let homeAImage = captureHost("r101_home_paired_mac_a")
+        let homeATexts = recognizedStrings(in: homeAImage).map(\.text)
+        XCTAssertTrue(homeATexts.contains { $0.contains("设置") }, "Must remain on Settings Home; saw: \(homeATexts)")
+        XCTAssertTrue(homeATexts.contains { $0.contains("Mac A") }, "Settings Home must visibly update to Mac A; saw: \(homeATexts)")
+
+        // 2. Settings Home: switch Mac A -> Mac B via formal external link -> stays on Settings Home and updates to Mac B.
+        try await openExternalURL(urlB)
+        await settleAsync(for: 4) {
+            MacForwardStore.load(in: .live)?.displayName == "Mac B"
+                && self.recognizedStrings(in: renderHostImage()).contains { $0.text.contains("Mac B") }
+        }
+        XCTAssertTrue(rootVC.presentedViewController === settingsVC, "Switching Mac A -> B must keep Settings Home open")
+        let homeBImage = captureHost("r101_home_switched_mac_b")
+        let homeBTexts = recognizedStrings(in: homeBImage).map(\.text)
+        XCTAssertTrue(homeBTexts.contains { $0.contains("Mac B") }, "Settings Home must visibly update to Mac B; saw: \(homeBTexts)")
+        XCTAssertEqual(MacForwardStore.load(in: .live)?.displayName, "Mac B")
+
+        // 3. Settings Home: invalid/expired external link -> stays on Settings Home, shows failure banner, preserves Mac B.
+        try await openExternalURL(urlExpired)
+        await settleAsync(for: 4) {
+            self.recognizedStrings(in: renderHostImage()).contains { $0.text.contains("已过期") }
+        }
+        XCTAssertTrue(rootVC.presentedViewController === settingsVC, "Invalid pairing link must keep Settings Home open")
+        let homeExpiredImage = captureHost("r101_home_expired_preserves_b")
+        let homeExpiredTexts = recognizedStrings(in: homeExpiredImage).map(\.text)
+        XCTAssertTrue(homeExpiredTexts.contains { $0.contains("已过期") }, "Settings Home must visibly show expired-code banner; saw: \(homeExpiredTexts)")
+        XCTAssertTrue(
+            homeExpiredTexts.contains { $0.replacingOccurrences(of: " ", with: "").contains("MacB") },
+            "Settings Home must preserve Mac B; saw: \(homeExpiredTexts)"
+        )
+        XCTAssertEqual(MacForwardStore.load(in: .live)?.displayName, "Mac B")
+
+        // 4. Open Mac Detail Page from Settings Home -> verify Mac B (3 tools) is visible.
+        let macObservation = try XCTUnwrap(
+            recognizedStrings(in: renderHostImage()).first { $0.text == "Mac" },
+            "Must locate visible Mac row on Settings Home"
+        )
+        let collectionView = try XCTUnwrap(findCollectionView(in: settingsVC.view), "Settings Home List must host a UICollectionView")
+        let tapPointInWindow = CGPoint(
+            x: macObservation.boundingBox.midX * hostWindow.bounds.width,
+            y: (1 - macObservation.boundingBox.midY) * hostWindow.bounds.height
+        )
+        let tapPointInList = collectionView.convert(tapPointInWindow, from: hostWindow)
+        let macIndexPath = try XCTUnwrap(
+            collectionView.indexPathForItem(at: tapPointInList),
+            "Must resolve indexPath for visible Mac row at \(tapPointInList)"
+        )
+        collectionView.selectItem(at: macIndexPath, animated: false, scrollPosition: [])
+        collectionView.delegate?.collectionView?(collectionView, didSelectItemAt: macIndexPath)
+        await settleAsync(for: 4) {
+            let texts = self.recognizedStrings(in: renderHostImage()).map(\.text)
+            return texts.contains { $0.contains("连接管理") } && texts.contains { $0.contains("3个就绪") }
+        }
+        let detailBTexts = recognizedStrings(in: renderHostImage()).map(\.text)
+        XCTAssertTrue(detailBTexts.contains { $0.contains("连接管理") }, "Must push into Mac Detail Page; saw: \(detailBTexts)")
+        XCTAssertTrue(detailBTexts.contains { $0.replacingOccurrences(of: " ", with: "").contains("MacB") }, "Mac Detail Page must show Mac B; saw: \(detailBTexts)")
+
+        // 5. Mac Detail Page: switch Mac B -> Mac A via formal external link -> stays on Mac Detail Page and updates to Mac A (2 tools).
+        try await openExternalURL(urlA)
+        await settleAsync(for: 4) {
+            guard MacForwardStore.load(in: .live)?.displayName == "Mac A" else { return false }
+            let texts = self.recognizedStrings(in: renderHostImage()).map(\.text)
+            return texts.contains { $0.contains("连接管理") }
+                && texts.contains { $0.replacingOccurrences(of: " ", with: "").contains("MacA") }
+                && texts.contains { $0.contains("2个就绪") }
+        }
+        XCTAssertTrue(
+            rootVC.presentedViewController === settingsVC,
+            "Opening poki://pair-mac on Mac Detail Page must keep Mac Detail Page open"
+        )
+        let detailAImage = captureHost("r101_detail_switched_mac_a")
+        let detailATexts = recognizedStrings(in: detailAImage).map(\.text)
+        XCTAssertTrue(detailATexts.contains { $0.contains("连接管理") }, "Must stay on Mac Detail Page; saw: \(detailATexts)")
+        XCTAssertTrue(detailATexts.contains { $0.replacingOccurrences(of: " ", with: "").contains("MacA") }, "Mac Detail Page must update to Mac A; saw: \(detailATexts)")
+        XCTAssertTrue(detailATexts.contains { $0.contains("2个就绪") }, "Mac Detail Page must refresh tool count for Mac A; saw: \(detailATexts)")
+        XCTAssertEqual(MacForwardStore.load(in: .live)?.displayName, "Mac A")
+
+        // 6. Mac Detail Page: invalid/expired external link -> stays on Mac Detail Page, shows failure banner, preserves Mac A.
+        try await openExternalURL(urlExpired)
+        await settleAsync(for: 4) {
+            self.recognizedStrings(in: renderHostImage()).contains { $0.text.contains("已过期") }
+        }
+        XCTAssertTrue(rootVC.presentedViewController === settingsVC, "Invalid pairing link must keep Mac Detail Page open")
+        let detailExpiredImage = captureHost("r101_detail_expired_preserves_a")
+        let detailExpiredTexts = recognizedStrings(in: detailExpiredImage).map(\.text)
+        XCTAssertTrue(detailExpiredTexts.contains { $0.contains("已过期") }, "Mac Detail Page must show expired-code failure banner; saw: \(detailExpiredTexts)")
+        XCTAssertTrue(
+            detailExpiredTexts.contains { $0.replacingOccurrences(of: " ", with: "").contains("MacA") },
+            "Mac Detail Page must preserve Mac A; saw: \(detailExpiredTexts)"
+        )
+        XCTAssertEqual(MacForwardStore.load(in: .live)?.displayName, "Mac A")
+        XCTAssertEqual(
+            try Keychain.read("macForward.bearerToken", storage: .live),
+            Data("poki_0000000000000031.fixture-r101-mac-a".utf8)
+        )
+
+        // 7. Ordinary non-pairing link (`poki://chat`) still closes Settings and returns to Chat.
+        try await openExternalURL("poki://chat?text=r101-chat-check")
+        await settleAsync(for: 4) { rootVC.presentedViewController == nil }
+        XCTAssertNil(
+            rootVC.presentedViewController,
+            "Ordinary poki://chat link must retain existing behavior and dismiss Settings to Chat"
+        )
+        _ = captureHost("r101_after_chat_link")
+    }
+
+    private func captureWindow(_ target: UIWindow, named name: String) {
+        guard let shotsDir = ProcessInfo.processInfo.environment["POKI_MAC_SHOTS_DIR"] else { return }
+        try? FileManager.default.createDirectory(atPath: shotsDir, withIntermediateDirectories: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let image = UIGraphicsImageRenderer(bounds: target.bounds).image { _ in
+            target.drawHierarchy(in: target.bounds, afterScreenUpdates: true)
+        }
+        if let png = image.pngData() {
+            try? png.write(to: URL(fileURLWithPath: shotsDir).appendingPathComponent("\(name).png"))
+        }
+    }
+
+    private func recognizedStrings(in image: UIImage) -> [(text: String, boundingBox: CGRect)] {
+        guard let cgImage = image.cgImage else { return [] }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        request.usesLanguageCorrection = false
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        try? handler.perform([request])
+        return (request.results ?? []).compactMap { observation in
+            guard let candidate = observation.topCandidates(1).first else { return nil }
+            return (candidate.string, observation.boundingBox)
+        }
+    }
+
+    private func findCollectionView(in view: UIView) -> UICollectionView? {
+        if let cv = view as? UICollectionView { return cv }
+        for subview in view.subviews {
+            if let cv = findCollectionView(in: subview) { return cv }
+        }
+        return nil
+    }
+
+    private func settleAsync(for seconds: TimeInterval = 2, until done: () -> Bool) async {
+        let end = Date().addingTimeInterval(seconds)
+        while !done(), Date() < end {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    private func findNavigationController(in controller: UIViewController) -> UINavigationController? {
+        if let nav = controller as? UINavigationController { return nav }
+        for child in controller.children {
+            if let nav = findNavigationController(in: child) { return nav }
+        }
+        return nil
     }
 
     func testLightAndDarkModeRenderAllMacSettingsStates() async throws {
