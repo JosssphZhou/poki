@@ -174,7 +174,7 @@ final class AutomationStartupTests: XCTestCase {
 
     func testDownloadedImageIsNotReadyWithoutLoadableDeveloperFrameworks() async throws {
         try XCTSkipUnless(AppModel.onSimulator, "Uses a simulated developer-framework load failure")
-        try XCTSkipUnless(dlopen("/System/Developer/Library/PrivateFrameworks/XCTestSupport.framework/XCTestSupport", RTLD_NOW | RTLD_GLOBAL) == nil,
+        try XCTSkipUnless(!PKInProcess.shared().developerFrameworksAvailable(),
                           "Run scripts/automation-startup-tests.sh to simulate unavailable developer frameworks")
         let directory = AppFiles.ddiDirectory
         let manager = FileManager.default
