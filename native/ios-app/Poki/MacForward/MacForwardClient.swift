@@ -29,6 +29,7 @@ struct MacForwardToolCallResult: Equatable, Sendable {
 enum MacForwardError: Error, Equatable, Sendable {
     case unpaired
     case invalidEndpoint(String)
+    case localNetworkDenied(host: String)
     case unreachable(host: String, detail: String)
     case unauthorized(host: String)
     case forbidden(host: String)
@@ -43,6 +44,8 @@ enum MacForwardError: Error, Equatable, Sendable {
             return "error: No paired Mac is configured. Nothing ran on the Mac. Tell the user honestly that no Mac is paired."
         case .invalidEndpoint(let detail):
             return "error: The paired Mac address is invalid (\(detail)). Nothing ran on the Mac."
+        case .localNetworkDenied(let host):
+            return "error: Local Network access is off for Poki, so Poki could not reach the paired Mac at \(host). Nothing ran on the Mac. Ask the user to enable Local Network for Poki in iOS Settings."
         case .unreachable(let host, let detail):
             return "error: Could not connect to the paired Mac at \(host) (\(detail)). Check that the Mac service is running and both devices are on the same network. Tell the user honestly that Poki could not connect to the Mac; do not claim success and do not retry other addresses."
         case .unauthorized(let host):
@@ -64,6 +67,7 @@ enum MacForwardError: Error, Equatable, Sendable {
         switch self {
         case .unpaired: "unpaired"
         case .invalidEndpoint(let detail): "invalid endpoint (\(detail))"
+        case .localNetworkDenied(let host): "local network denied \(host)"
         case .unreachable(let host, let detail): "unreachable \(host) (\(detail))"
         case .unauthorized(let host): "unauthorized \(host) (401)"
         case .forbidden(let host): "forbidden \(host) (403)"
@@ -477,14 +481,42 @@ final class MacForwardClient: Sendable {
         }
     }
 
+    static func isLocalNetworkDenied(_ error: Error) -> Bool {
+        var current: NSError? = error as NSError
+        var depth = 0
+        while let nsError = current, depth < 8 {
+            depth += 1
+            if nsError.code == -65570 {
+                return true
+            }
+            if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EPERM) {
+                return true
+            }
+            for key in ["_NSURLErrorNWPathKey", NSLocalizedFailureReasonErrorKey, NSDebugDescriptionErrorKey] {
+                if let value = nsError.userInfo[key],
+                   String(describing: value).localizedCaseInsensitiveContains("local network prohibited") {
+                    return true
+                }
+            }
+            current = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
     private func perform(_ request: URLRequest, host: String) async throws -> (Data, HTTPURLResponse) {
         do {
             return try await transport.send(request)
         } catch let error as MacForwardError {
             throw error
         } catch let urlError as URLError {
+            if Self.isLocalNetworkDenied(urlError) {
+                throw MacForwardError.localNetworkDenied(host: host)
+            }
             throw MacForwardError.unreachable(host: host, detail: Self.describeURLError(urlError))
         } catch {
+            if Self.isLocalNetworkDenied(error) {
+                throw MacForwardError.localNetworkDenied(host: host)
+            }
             throw MacForwardError.unreachable(host: host, detail: VoiceDirect.scrubSecrets(error.localizedDescription))
         }
     }

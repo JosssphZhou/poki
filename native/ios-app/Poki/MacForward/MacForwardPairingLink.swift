@@ -33,6 +33,70 @@ struct MacForwardPairingLink: Equatable, Sendable {
         url.scheme?.lowercased() == scheme && url.host()?.lowercased() == host
     }
 
+    static func isValidPairingURL(_ url: URL) -> Bool {
+        if case .valid = parse(url) { return true }
+        return false
+    }
+
+    static func validateEndpoint(from raw: String) -> Result<MacForwardEndpoint, MacForwardPairingLinkError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(.missingURL)
+        }
+        guard !trimmed.utf8.contains(where: { $0 <= 0x20 || $0 == 0x7F }),
+              let parsedRawURL = URL(string: trimmed),
+              let rawComponents = URLComponents(url: parsedRawURL, resolvingAgainstBaseURL: false),
+              isAllowedServerPath(rawComponents.path),
+              let endpoint = MacForwardEndpoint(url: parsedRawURL) else {
+            return .failure(.invalidURL)
+        }
+        return .success(endpoint)
+    }
+
+    static func normalizeManualCode(_ raw: String) -> Result<String, MacForwardPairingLinkError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(.missingCode)
+        }
+        guard isValidPairingCode(trimmed) else {
+            return .failure(.invalidCode)
+        }
+        let compact = String(trimmed.filter { $0 != "-" && $0 != " " }).uppercased()
+        if compact.count == 12 {
+            let first = compact.prefix(4)
+            let middle = compact.dropFirst(4).prefix(4)
+            let last = compact.suffix(4)
+            return .success("\(first)-\(middle)-\(last)")
+        }
+        return .success(compact)
+    }
+
+    static func makeManualLink(
+        urlString: String,
+        codeString: String,
+        macName: String? = nil
+    ) -> Result<MacForwardPairingLink, MacForwardPairingLinkError> {
+        let endpoint: MacForwardEndpoint
+        switch validateEndpoint(from: urlString) {
+        case .success(let value):
+            endpoint = value
+        case .failure(let error):
+            return .failure(error)
+        }
+        let code: String
+        switch normalizeManualCode(codeString) {
+        case .success(let value):
+            code = value
+        case .failure(let error):
+            return .failure(error)
+        }
+        return .success(MacForwardPairingLink(
+            endpoint: endpoint,
+            code: code,
+            macName: sanitizeDisplayName(macName)
+        ))
+    }
+
     static func parse(_ url: URL) -> MacForwardPairingLinkParseResult {
         guard isPairingLink(url) else {
             return .notPairingLink
@@ -42,16 +106,12 @@ struct MacForwardPairingLink: Equatable, Sendable {
             items.first { $0.name == name }?.value
         }
 
-        let rawURL = firstValue("url")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !rawURL.isEmpty else {
-            return .invalid(.missingURL)
-        }
-        guard !rawURL.utf8.contains(where: { $0 <= 0x20 || $0 == 0x7F }),
-              let parsedRawURL = URL(string: rawURL),
-              let rawComponents = URLComponents(url: parsedRawURL, resolvingAgainstBaseURL: false),
-              isAllowedServerPath(rawComponents.path),
-              let endpoint = MacForwardEndpoint(url: parsedRawURL) else {
-            return .invalid(.invalidURL)
+        let endpoint: MacForwardEndpoint
+        switch validateEndpoint(from: firstValue("url") ?? "") {
+        case .success(let value):
+            endpoint = value
+        case .failure(let error):
+            return .invalid(error)
         }
 
         let rawCode = firstValue("code")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -114,6 +174,7 @@ enum MacForwardPairingFailure: Equatable, Sendable {
     case codeExpired
     case codeInvalid
     case rateLimited
+    case localNetworkDenied(host: String)
     case unreachable(host: String)
     case redirectBlocked(host: String)
     case invalidResponse
@@ -134,6 +195,8 @@ enum MacForwardPairingFailure: Equatable, Sendable {
                 case "rate_limited": return .rateLimited
                 default: return .rejected
                 }
+            case .localNetworkDenied(let host):
+                return .localNetworkDenied(host: host)
             case .unreachable(let host, _):
                 return .unreachable(host: host)
             case .redirectBlocked(let host):
@@ -145,6 +208,9 @@ enum MacForwardPairingFailure: Equatable, Sendable {
             case .forbidden, .unauthorized, .httpStatus, .unpaired:
                 return .rejected
             }
+        }
+        if MacForwardClient.isLocalNetworkDenied(error) {
+            return .localNetworkDenied(host: fallbackHost)
         }
         return .storageFailed(host: fallbackHost)
     }
@@ -188,6 +254,8 @@ enum MacForwardPairingCopy {
             return AppLocalization.text(LocalizedStringResource("This pairing code is not valid. Create a new code on your Mac and try again."))
         case .rateLimited:
             return AppLocalization.text(LocalizedStringResource("Too many pairing attempts. Wait a moment and try again."))
+        case .localNetworkDenied:
+            return AppLocalization.text(LocalizedStringResource("Local Network access is off for Poki. Turn on Local Network in Settings to find and connect to your Mac."))
         case .unreachable(let host):
             return AppLocalization.text(LocalizedStringResource("Could not connect to Mac at \(host). Make sure Poki CLI is running on the same network."))
         case .redirectBlocked(let host):
@@ -198,6 +266,34 @@ enum MacForwardPairingCopy {
             return AppLocalization.text(LocalizedStringResource("Your Mac rejected the pairing request."))
         case .storageFailed(let host):
             return AppLocalization.text(LocalizedStringResource("Could not complete pairing with Mac at \(host)."))
+        }
+    }
+
+    static func manualFailureReason(_ failure: MacForwardPairingFailure) -> String {
+        switch failure {
+        case .link(.missingURL):
+            return AppLocalization.text(LocalizedStringResource("Enter the Mac service address."))
+        case .link(.invalidURL):
+            return AppLocalization.text(LocalizedStringResource("Enter a valid Mac service address (http or https)."))
+        case .link(.missingCode):
+            return AppLocalization.text(LocalizedStringResource("Enter the one-time pairing code from your Mac."))
+        case .link(.invalidCode):
+            return AppLocalization.text(LocalizedStringResource("The pairing code format is invalid."))
+        default:
+            return failureReason(failure)
+        }
+    }
+
+    static func codeFieldBadge(for failure: MacForwardPairingFailure) -> String? {
+        switch failure {
+        case .codeExpired:
+            return AppLocalization.text(LocalizedStringResource("Expired"))
+        case .codeAlreadyUsed:
+            return AppLocalization.text(LocalizedStringResource("Used"))
+        case .codeInvalid, .link(.invalidCode):
+            return AppLocalization.text(LocalizedStringResource("Invalid"))
+        default:
+            return nil
         }
     }
 }

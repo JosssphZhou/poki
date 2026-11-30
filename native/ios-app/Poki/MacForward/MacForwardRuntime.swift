@@ -66,19 +66,145 @@ enum MacForwardSessionSnapshot: Equatable, Sendable {
     }
 }
 
+enum MacForwardProbeFailure: Equatable, Sendable {
+    case unauthorized(host: String)
+    case localNetworkDenied(host: String)
+    case unreachable(host: String, detail: String)
+    case forbidden(host: String)
+    case redirectBlocked(host: String)
+    case httpStatus(host: String, code: Int, message: String)
+    case protocolError(String)
+
+    static func classify(_ error: Error, fallbackHost: String) -> MacForwardProbeFailure {
+        if let macError = error as? MacForwardError {
+            switch macError {
+            case .unauthorized(let host):
+                return .unauthorized(host: host)
+            case .localNetworkDenied(let host):
+                return .localNetworkDenied(host: host)
+            case .unreachable(let host, let detail):
+                return .unreachable(host: host, detail: detail)
+            case .forbidden(let host):
+                return .forbidden(host: host)
+            case .redirectBlocked(let host):
+                return .redirectBlocked(host: host)
+            case .httpStatus(let host, let code, let message):
+                return .httpStatus(host: host, code: code, message: message)
+            case .protocolError(let detail):
+                return .protocolError(detail)
+            case .invalidEndpoint(let detail):
+                return .protocolError(detail)
+            case .pairingRejected(let code, let statusCode):
+                return .httpStatus(host: fallbackHost, code: statusCode, message: code)
+            case .unpaired:
+                return .unreachable(host: fallbackHost, detail: "unpaired")
+            }
+        }
+        if MacForwardClient.isLocalNetworkDenied(error) {
+            return .localNetworkDenied(host: fallbackHost)
+        }
+        return .unreachable(host: fallbackHost, detail: VoiceDirect.scrubSecrets(error.localizedDescription))
+    }
+}
+
+struct MacForwardProbeResult: Equatable, Sendable {
+    let endpoint: MacForwardEndpoint
+    let checkedAt: Date
+    let outcome: Outcome
+
+    enum Outcome: Equatable, Sendable {
+        case connected(toolCount: Int)
+        case failed(MacForwardProbeFailure)
+    }
+}
+
+enum MacForwardProbeState: Equatable, Sendable {
+    case idle
+    case checking(endpoint: MacForwardEndpoint, previous: MacForwardProbeResult?)
+    case finished(MacForwardProbeResult)
+
+    func result(for endpoint: MacForwardEndpoint) -> MacForwardProbeResult? {
+        switch self {
+        case .idle:
+            return nil
+        case .checking(let target, let previous):
+            return target == endpoint ? previous : nil
+        case .finished(let result):
+            return result.endpoint == endpoint ? result : nil
+        }
+    }
+
+    func isChecking(_ endpoint: MacForwardEndpoint) -> Bool {
+        if case .checking(let target, _) = self { return target == endpoint }
+        return false
+    }
+}
+
 @Observable
 @MainActor
 final class MacForwardRuntime {
     @ObservationIgnored var client: MacForwardClient
     private(set) var sessionSnapshot: MacForwardSessionSnapshot = .unpaired
     private(set) var pairingStatus: MacForwardPairingStatus = .idle
+    private(set) var configRevision: Int = 0
+    private(set) var probeState: MacForwardProbeState = .idle
     @ObservationIgnored private var registeredSessionTools: Set<String> = []
     @ObservationIgnored private var pairingGeneration = 0
+    @ObservationIgnored private var probeGeneration = 0
     @ObservationIgnored private var activePairingTask: Task<MacForwardPairingStatus, Never>?
     @ObservationIgnored private var autoDismissTask: Task<Void, Never>?
 
     init(client: MacForwardClient = MacForwardClient()) {
         self.client = client
+    }
+
+    func didChangeConfiguration(to config: MacForwardConfig?) {
+        configRevision += 1
+        probeGeneration += 1
+        if config == nil {
+            probeState = .idle
+        } else {
+            probeState = .idle
+        }
+    }
+
+    /// On-demand read-only connectivity probe for Settings. Never mutates `sessionSnapshot` or
+    /// `registeredSessionTools` so an active live voice session's tool table remains untouched.
+    @discardableResult
+    func probeConnection(
+        storage: PokiStorage,
+        now: () -> Date = { Date() }
+    ) async -> MacForwardProbeResult? {
+        guard let config = MacForwardStore.load(in: storage) else {
+            probeGeneration += 1
+            probeState = .idle
+            return nil
+        }
+        probeGeneration += 1
+        let generation = probeGeneration
+        let previous = probeState.result(for: config.endpoint)
+        probeState = .checking(endpoint: config.endpoint, previous: previous)
+
+        let outcome: MacForwardProbeResult.Outcome
+        do {
+            let tools = try await client.discoverTools(config: config, reservedNames: reservedPhoneToolNames)
+            outcome = .connected(toolCount: tools.count)
+            AppLog.shared.add("voice", "mac forward settings probe ok on \(config.endpoint.displayHost): \(tools.count) tools")
+        } catch {
+            let failure = MacForwardProbeFailure.classify(error, fallbackHost: config.endpoint.displayHost)
+            outcome = .failed(failure)
+            let summary = (error as? MacForwardError)?.logSummary ?? "probe failed"
+            AppLog.shared.add("voice", "mac forward settings probe failed on \(config.endpoint.displayHost): \(summary)")
+        }
+
+        let result = MacForwardProbeResult(endpoint: config.endpoint, checkedAt: now(), outcome: outcome)
+        guard !Task.isCancelled,
+              probeGeneration == generation,
+              MacForwardStore.load(in: storage) == config else {
+            return nil
+        }
+        probeState = .finished(result)
+        return result
     }
 
     func setPairingStatus(_ status: MacForwardPairingStatus, autoDismissAfter: Duration? = nil) {
@@ -234,6 +360,7 @@ final class MacForwardRuntime {
 
     func reset() {
         activateSession(.unpaired)
+        didChangeConfiguration(to: nil)
     }
 
     static func describeTool(_ name: String) -> String {

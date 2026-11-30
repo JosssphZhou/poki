@@ -5,6 +5,11 @@ extension VoiceModel {
         MacForwardStore.load(in: macForwardStorage)
     }
 
+    var observedMacForwardConfig: MacForwardConfig? {
+        _ = macForward.configRevision
+        return MacForwardStore.load(in: macForwardStorage)
+    }
+
     var activeMacForwardTools: [MacForwardTool] {
         macForward.sessionSnapshot.tools
     }
@@ -15,6 +20,7 @@ extension VoiceModel {
             throw MacForwardError.invalidEndpoint("invalid Mac URL or empty Bearer token")
         }
         try MacForwardStore.save(config, in: macForwardStorage)
+        macForward.didChangeConfiguration(to: config)
         return config
     }
 
@@ -32,7 +38,24 @@ extension VoiceModel {
             fallbackMacName: fallbackMacName
         )
         try MacForwardStore.save(config, in: macForwardStorage)
+        macForward.didChangeConfiguration(to: config)
         return config
+    }
+
+    @discardableResult
+    func probeMacForwardConnection(
+        now: () -> Date = { Date() }
+    ) async -> MacForwardProbeResult? {
+        await macForward.probeConnection(storage: macForwardStorage, now: now)
+    }
+
+    func probeMacForwardConnectionIfNeeded() async {
+        guard let config = observedMacForwardConfig else { return }
+        if macForward.probeState.isChecking(config.endpoint)
+            || macForward.probeState.result(for: config.endpoint) != nil {
+            return
+        }
+        await probeMacForwardConnection()
     }
 
     @discardableResult

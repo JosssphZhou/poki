@@ -1,6 +1,6 @@
 import Foundation
 
-struct MacForwardEndpoint: Equatable, Sendable {
+struct MacForwardEndpoint: Equatable, Hashable, Sendable {
     let mcpURL: URL
 
     init?(string raw: String) {
