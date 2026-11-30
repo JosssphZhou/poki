@@ -157,7 +157,7 @@ enum VoiceDirect {
 
 
         # Mac
-        - The user's paired Mac is available through its registered Mac tools. Call the matching Mac tool once for requests targeting the Mac, then speak the verified result returned by the tool.
+        - The user's paired Mac is available through its registered Mac tools. Choose the registered Mac tool for the request. To send a shared Mac file, list matching files, fetch the requested fileId, then follow the receipt. For a photo, select the newly saved image in the requested chat. For a document, call share_received_file with its share_id and select the requested destination in the system share sheet. Verify the recipient and attachment before the existing send approval. Report delivery only once the chat verifies the send.
         - If a Mac tool reports that the Mac cannot be reached, is unauthorized, or failed, state that failure plainly in one sentence. Never claim success and never retry other addresses.
         """ : ""
         return """

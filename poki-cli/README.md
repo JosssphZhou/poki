@@ -69,6 +69,30 @@ the process access to the selected folders.
   (`access_denied`, `file_not_found`, `file_too_large`, `file_changed`, or `read_failed`).
   Requests without a valid Bearer token receive HTTP 401.
 
+On iPhone, Poki verifies the requested file ID, byte count, and SHA-256 before saving.
+The phone accepts files up to 25 MiB even when the Mac allows larger transfers. PNG,
+JPEG, HEIC, HEIF, WebP, and GIF images go to Photos after you grant add-only access.
+Documents stay in Poki's private storage. For a sharing request, Poki opens the iPhone
+share sheet with the verified file. Choose the requested app or **Save to Files**.
+Received documents are eligible for removal after 24 hours, on the next voice session,
+document fetch, or share. Each fetch gets its own share ID, including files with the same name.
+Voice receives the attachment location without the file contents. Sending still uses
+the normal approval in the requested chat.
+
+### Try it on iPhone
+
+1. Put a recognizable test photo and a text file with a unique sentence on the Mac desktop.
+   Start the server and create a pairing QR code using the commands above. Scan it on
+   the iPhone and open a new direct voice session in Poki.
+2. Ask Poki to send the named desktop photo to a test recipient in Messages.
+   Allow Photos additions when prompted. Check the photo and recipient before approving
+   the send, then verify the attachment in the recipient's conversation.
+3. Repeat with the text file. The iOS share sheet should show that filename. Choose
+   Messages and verify the recipient before sending, or choose **Save to Files** and
+   open the saved copy to check the sentence. Canceling the sheet should leave it unsent.
+4. Stop the Mac service and ask for a new file. Poki should report the connection
+   problem without opening a previous attachment.
+
 ## Tests
 
 ```bash
