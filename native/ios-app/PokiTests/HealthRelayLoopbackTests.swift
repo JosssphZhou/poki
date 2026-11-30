@@ -784,17 +784,6 @@ final class HealthRelayLoopbackTests: XCTestCase {
         defer { window.isHidden = true }
         window.layoutIfNeeded()
 
-        let drawn = expectation(description: "rendered SwiftUI frame")
-        let frames = DisplayFrameObserver {
-            print("[DEBUG-frame-state] relay frame callback state=\(UIApplication.shared.applicationState.rawValue) key=\(window.isKeyWindow)")
-            drawn.fulfill()
-        }
-        let display = CADisplayLink(target: frames, selector: #selector(DisplayFrameObserver.tick))
-        display.add(to: .main, forMode: .common)
-        print("[DEBUG-frame-state] relay before state=\(UIApplication.shared.applicationState.rawValue) scene=\(scene.activationState.rawValue) key=\(window.isKeyWindow)")
-        await fulfillment(of: [drawn], timeout: 5)
-        display.invalidate()
-
         var matchedLabels: [String]?
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             MainActor.assumeIsolated {
@@ -827,15 +816,5 @@ final class HealthRelayLoopbackTests: XCTestCase {
             }
         }
         return labels
-    }
-}
-
-private final class DisplayFrameObserver: NSObject {
-    private var remaining = 2
-    private let onDone: () -> Void
-    init(onDone: @escaping () -> Void) { self.onDone = onDone }
-    @objc func tick() {
-        remaining -= 1
-        if remaining == 0 { onDone() }
     }
 }

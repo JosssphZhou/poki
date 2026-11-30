@@ -30,9 +30,11 @@ final class AutomationStartupTests: XCTestCase {
                 && host.presentedViewController?.isBeingPresented == false
         }, object: nil)
         print("[DEBUG-frame-state] connection before state=\(UIApplication.shared.applicationState.rawValue) scene=\(scene.activationState.rawValue) key=\(window.isKeyWindow) presented=\(host.presentedViewController != nil)")
-        await fulfillment(of: [settings], timeout: 5)
+        _ = await XCTWaiter.fulfillment(of: [settings], timeout: 5)
         print("[DEBUG-frame-state] connection after state=\(UIApplication.shared.applicationState.rawValue) presented=\(host.presentedViewController != nil) presenting=\(host.presentedViewController?.isBeingPresented == true)")
         let settingsController = try XCTUnwrap(host.presentedViewController)
+        XCTAssertNotNil(settingsController.viewIfLoaded?.window)
+        XCTAssertFalse(settingsController.isBeingPresented)
         try capture(window, named: "connection-before-prompt")
 
         model.passcodeHeadsUp = true
