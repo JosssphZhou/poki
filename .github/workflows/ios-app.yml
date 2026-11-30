@@ -575,6 +575,10 @@ jobs:
           # simctl privacy cannot set notification or speech-recognition permission.
           command -v applesimutils >/dev/null || brew install wix/brew/applesimutils
           applesimutils --byId "$UDID" --bundle nz.zheha.poki --setPermissions "notifications=YES,speech=NO"
+          # Permission setup restarts SpringBoard; boot the whole simulator before querying its services.
+          xcrun simctl shutdown "$UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
           xcrun simctl spawn "$UDID" launchctl list > build/app-simulator-services.log 2>&1 || true
           xcrun simctl spawn "$UDID" log stream --style compact --level debug \
             --predicate 'process == "usernotificationsd" OR subsystem CONTAINS[c] "usernotifications"' \
