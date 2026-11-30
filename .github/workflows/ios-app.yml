@@ -571,10 +571,10 @@ jobs:
           # Setup's last item needs location; PokiTests check a simulator with every item done (app-tests.sh).
           xcrun simctl privacy "$UDID" grant location-always nz.zheha.poki
           xcrun simctl privacy "$UDID" revoke microphone nz.zheha.poki
-          # Session and dictation tests must not leave system permission alerts over later UI tests.
-          # simctl privacy cannot set notification or speech-recognition permission.
+          # Diagnostic control: keep speech alerts off and leave notification permission untouched.
           command -v applesimutils >/dev/null || brew install wix/brew/applesimutils
-          applesimutils --byId "$UDID" --bundle nz.zheha.poki --setPermissions "notifications=YES,speech=NO"
+          applesimutils --byId "$UDID" --bundle nz.zheha.poki --setPermissions "speech=NO"
+          xcrun simctl help privacy > build/app-simulator-privacy-help.log 2>&1 || true
           xcrun simctl spawn "$UDID" launchctl list > build/app-simulator-services.log 2>&1 || true
           xcrun simctl spawn "$UDID" log stream --style compact --level debug \
             --predicate 'process == "usernotificationsd" OR subsystem CONTAINS[c] "usernotifications"' \
