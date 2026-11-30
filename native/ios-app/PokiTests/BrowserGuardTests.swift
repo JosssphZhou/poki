@@ -218,6 +218,11 @@ final class BrowserGuardTests: XCTestCase {
             previousWindow?.makeKey()
         }
         XCTAssertTrue(browser.webView.window === window, "The browser fixture must be displayed before loading a page")
+        let preparationStarted = ContinuousClock.now
+        let document = try await browser.webView.evaluateJavaScript("({readyState: document.readyState, href: location.href})") as? [String: String]
+        print("[DEBUG-browser-cycle] fixture document=\(String(describing: document)) elapsed=\(ContinuousClock.now - preparationStarted)")
+        XCTAssertEqual(document?["readyState"], "complete", "The displayed blank document must respond before the navigation cycle")
+        XCTAssertEqual(document?["href"], "about:blank", "The fixture must start from the closed browser document")
         for index in 0..<20 {
             let path = index.isMultiple(of: 2) ? "/first" : "/second"
             let expected = index.isMultiple(of: 2) ? "First result" : "Second result"
