@@ -27,7 +27,7 @@ final class HistoryLock: ObservableObject {
         case deviceLocked
     }
 
-    struct Biometrics: Equatable {
+    struct Biometrics: Equatable, Sendable {
         var ready: Bool
         var name: String
         var blockedOrDeniedOnHardware: Bool
@@ -36,8 +36,8 @@ final class HistoryLock: ObservableObject {
     /// What the lock reads from outside Poki's memory: the iPhone's Face ID or Touch ID, whether a
     /// passcode is set, the system prompt, and Poki's settings.
     struct Boundary {
-        var biometrics: @MainActor () -> Biometrics
-        var passcodeSet: @MainActor () -> Bool
+        var biometrics: @Sendable () -> Biometrics
+        var passcodeSet: @Sendable () -> Bool
         /// The system prompt. `passcode`: the passcode is offered too (and is the way in without a biometric).
         var evaluate: @MainActor (_ reason: String, _ passcode: Bool) async -> Bool
         /// Poki's PIN and its set-up mark, from before Nov 21 2026, removed once.
@@ -50,7 +50,7 @@ final class HistoryLock: ObservableObject {
     @Published private(set) var passcodeOn: Bool
     /// The owner read the warning that, without Face ID or Touch ID, only the passcode guards history.
     @Published private(set) var riskAccepted: Bool
-    @Published private(set) var biometrics: Biometrics
+    @Published private(set) var biometrics = Biometrics(ready: false, name: "Face ID", blockedOrDeniedOnHardware: false)
     /// A system prompt is up: rows that lead behind the lock wait instead of asking twice.
     @Published private(set) var asking = false
 
@@ -61,7 +61,8 @@ final class HistoryLock: ObservableObject {
     private var protectedDataUnavailable = false
     /// The prompt in flight. Locking while it is up makes its answer stale.
     private var attempt: UUID?
-    private var passcodeSet: Bool
+    private var pendingAssessment: Task<Void, Never>?
+    private var passcodeSet = false
     static let riskKey = "history.lock.noBiometricsAccepted"
     static let passcodeKey = "history.lock.passcode"
     private static let forgotPINKey = "history.lock.pinRemoved"
@@ -82,13 +83,10 @@ final class HistoryLock: ObservableObject {
         self.agentGrantChanged = agentGrantChanged
         riskAccepted = boundary.defaults.bool(forKey: Self.riskKey)
         passcodeOn = boundary.defaults.object(forKey: Self.passcodeKey) as? Bool ?? false
-        biometrics = boundary.biometrics()
-        passcodeSet = boundary.passcodeSet()
         if !boundary.defaults.bool(forKey: Self.forgotPINKey) {
             boundary.forgetPIN()
             boundary.defaults.set(true, forKey: Self.forgotPINKey)
         }
-        apply(settled(.locked))
         let center = NotificationCenter.default
         subscriptions.observers = [
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -108,13 +106,18 @@ final class HistoryLock: ObservableObject {
                 }
             },
             center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.refresh() }
+                Task { @MainActor in
+                    guard let self else { return }
+                    if self.pendingAssessment != nil { self.scheduleAssessment() }
+                    else { self.refresh() }
+                }
             },
         ]
         // Not documented for apps; coming back to the foreground reads Face ID again either way.
         notify_register_dispatch("com.apple.BiometricKit.enrollmentChanged", &subscriptions.enrollmentToken, DispatchQueue.main) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
+        scheduleAssessment()
     }
 
     var unlocked: Bool { state == .unlocked }
@@ -203,16 +206,36 @@ final class HistoryLock: ObservableObject {
         relock()
     }
 
-    /// Reads the iPhone again, as when Poki comes back from Settings.
+    private func scheduleAssessment() {
+        pendingAssessment?.cancel()
+        let readBiometrics = boundary.biometrics
+        let readPasscode = boundary.passcodeSet
+        pendingAssessment = Task { [weak self] in
+            let (bio, code) = await Task.detached { (readBiometrics(), readPasscode()) }.value
+            guard !Task.isCancelled, let self else { return }
+            self.pendingAssessment = nil
+            self.updateAvailability(bio, passcode: code)
+        }
+    }
+
+    func waitForAssessment() async {
+        while let pendingAssessment { await pendingAssessment.value }
+    }
+
+    /// User actions check current policy before choosing or presenting a system prompt.
     func refresh() {
-        let bio = boundary.biometrics()
+        pendingAssessment?.cancel()
+        pendingAssessment = nil
+        updateAvailability(boundary.biometrics(), passcode: boundary.passcodeSet())
+    }
+
+    private func updateAvailability(_ bio: Biometrics, passcode code: Bool) {
         if biometrics != bio { biometrics = bio }
         // With a biometric back, a later loss of it asks for the warning again.
         if bio.ready, riskAccepted {
             riskAccepted = false
             boundary.defaults.removeObject(forKey: Self.riskKey)
         }
-        let code = boundary.passcodeSet()
         if passcodeSet != code { passcodeSet = code }
         apply(settled(state))
     }
@@ -227,6 +250,7 @@ final class HistoryLock: ObservableObject {
     /// What `state` becomes given what the iPhone has now.
     private func settled(_ state: State) -> State {
         if protectedDataUnavailable { return .deviceLocked }
+        if pendingAssessment != nil { return .locked }
         if !biometrics.ready && !passcodeSet { return .unavailable }
         switch state {
         case .unlocked: return .unlocked
@@ -322,7 +346,8 @@ struct HistoryGate<Content: View>: View {
             }
         }
         .task(id: phase) {
-            guard phase == .active, !open, !lock.unavailable, !lock.needsRiskAcknowledgement else { return }
+            await lock.waitForAssessment()
+            guard !Task.isCancelled, phase == .active, !open, !lock.unavailable, !lock.needsRiskAcknowledgement else { return }
             if await lock.open() == false, !lock.unlocked { dismiss() }
         }
     }
@@ -411,6 +436,7 @@ struct UnlockLink<Label: View>: View {
     var body: some View {
         Button {
             Task {
+                await lock.waitForAssessment()
                 // No passcode at all, or the warning to read first: the page itself says so.
                 if (whenOff && !capture.enabled) || lock.unavailable || lock.needsRiskAcknowledgement {
                     go()

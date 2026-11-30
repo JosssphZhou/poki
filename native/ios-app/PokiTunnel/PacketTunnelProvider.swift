@@ -28,20 +28,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         packetFlow.readPackets { packets, protocols in
             self.packets.async {
                 guard self.running else { return }
-                var reflected: [Data] = []
-                for (packet, family) in zip(packets, protocols) where family.int32Value == AF_INET {
-                    if let packet = LoopbackPacket.reflect(packet) { reflected.append(packet) }
-                }
-                if !reflected.isEmpty {
-                    guard self.packetFlow.writePackets(reflected, withProtocols: Array(repeating: NSNumber(value: AF_INET), count: reflected.count)) else {
-                        self.running = false
-                        self.cancelTunnelWithError(NSError(domain: "PokiLoopback", code: 1,
-                            userInfo: [NSLocalizedDescriptionKey: "The local connection stopped accepting packets. Reconnect in Poki's Setup."]))
-                        return
-                    }
+                let written = autoreleasepool { self.reflectPackets(packets, protocols: protocols) }
+                guard written else {
+                    self.running = false
+                    self.cancelTunnelWithError(NSError(domain: "PokiLoopback", code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "The local connection stopped accepting packets. Reconnect in Poki's Setup."]))
+                    return
                 }
                 self.readPackets()
             }
         }
+    }
+
+    private func reflectPackets(_ packets: [Data], protocols: [NSNumber]) -> Bool {
+        var reflected: [Data] = []
+        for (packet, family) in zip(packets, protocols) where family.int32Value == AF_INET {
+            if let packet = LoopbackPacket.reflect(packet) { reflected.append(packet) }
+        }
+        guard !reflected.isEmpty else { return true }
+        let families = Array(repeating: NSNumber(value: AF_INET), count: reflected.count)
+        return packetFlow.writePackets(reflected, withProtocols: families)
     }
 }
