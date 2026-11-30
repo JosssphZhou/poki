@@ -661,6 +661,26 @@ final class LookDoTests: XCTestCase {
         XCTAssertLessThan(fromY - toY, 844 * 0.73)
     }
 
+    func testReadingSwipeStopsWhenTheRunnerDoesNotSupportPointerActions() async {
+        let (core, wda, _) = makeCore()
+        thread(wda)
+        wda.set("POST /wda/pressAndDragWithVelocity") { body in
+            // FakeWDA presents a single-finger W3C drag to its fixture as a press-drag.
+            if body?["w3c"]?.bool == true {
+                return (404, ["value": ["error": "unknown command", "message": "Unhandled endpoint"]])
+            }
+            return (200, ["value": .null])
+        }
+        _ = await core.call("look", [:])
+        let result = await core.call("do", ["actions": [["swipe": ["direction": "up", "distance": "scroll"]]]])
+
+        XCTAssertTrue(result.isError, result.text)
+        let gestures = wda.bodies("POST /wda/pressAndDragWithVelocity")
+        XCTAssertFalse(gestures.isEmpty)
+        XCTAssertTrue(gestures.allSatisfy { $0["w3c"]?.bool == true }, "A reading swipe must never send a flick")
+        XCTAssertTrue(wda.bodies("POST /wda/dragfromtoforduration").isEmpty)
+    }
+
     func testADragStopsBeforeLiftingAndUsesItsOwnSpeed() async {
         let (core, wda, _) = makeCore()
         _ = await core.call("look", [:])
