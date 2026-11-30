@@ -471,15 +471,15 @@ jobs:
           else:
               sys.exit("no available iOS runtime supports both iPhone Pro and iPad Pro 11")
           ' "$(xcrun --sdk iphonesimulator --show-sdk-version)")
-          UDID=$(xcrun simctl create poki-smoke "$TYPE" "$RUNTIME")
           {
-            echo "UDID=$UDID"
             echo "RUNTIME=$RUNTIME"
             echo "TYPE=$TYPE"
             echo "PADTYPE=$PADTYPE"
           } >> "$GITHUB_ENV"
-          xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b
-          xcrun simctl install "$UDID" "$APP"
+          native/ios-app/scripts/inprocess-sim/retry-flaky.sh \
+            native/ios-app/scripts/agent-chat-simulator.sh "$RUNTIME" "$TYPE" "$APP" poki-smoke
+          UDID=$(sed -n 's/^UDID=//p' "$GITHUB_ENV" | tail -1)
+          test -n "$UDID"
           if [ "$APP_TESTS" != All ]; then exit 0; fi
           mkdir -p out/simulator
           xcrun simctl launch "$UDID" nz.zheha.poki
