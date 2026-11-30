@@ -729,9 +729,19 @@ final class LiveActivityTests: XCTestCase {
     }
 
     private func withFinishWindow(dynamicIsland: Bool, _ body: () async throws -> Void) async throws {
-        print("[DEBUG-update-notice] requesting provisional authorization")
-        let authorized = try await UNUserNotificationCenter.current().requestAuthorization(options: [.provisional])
-        print("[DEBUG-update-notice] provisional authorization returned=\(authorized)")
+        let center = UNUserNotificationCenter.current()
+        let preparationStarted = ProcessInfo.processInfo.systemUptime
+        print("[DEBUG-update-notice] reading notification authorization")
+        let settings = await center.notificationSettings()
+        print("[DEBUG-update-notice] authorization status=\(settings.authorizationStatus.rawValue) elapsed=\(ProcessInfo.processInfo.systemUptime - preparationStarted)")
+        switch settings.authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+            break
+        default:
+            print("[DEBUG-update-notice] requesting provisional authorization")
+            let authorized = try await center.requestAuthorization(options: [.provisional])
+            print("[DEBUG-update-notice] provisional authorization returned=\(authorized) elapsed=\(ProcessInfo.processInfo.systemUptime - preparationStarted)")
+        }
         var windowScene: UIWindowScene?
         for _ in 0..<1500 where windowScene == nil {
             windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
