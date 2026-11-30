@@ -213,11 +213,16 @@ final class HomeShortcutsTests: XCTestCase {
             HomeShortcutStore.shared.refresh(sessions: [], routines: [])
         }
 
-        func settle(until done: @escaping @MainActor () -> Bool) async {
+        func settle(_ stage: String, until done: @escaping @MainActor () -> Bool) async {
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 MainActor.assumeIsolated { done() }
             }, object: nil)
-            _ = await XCTWaiter.fulfillment(of: [ready], timeout: 3)
+            let result = await XCTWaiter.fulfillment(of: [ready], timeout: 3)
+            print("[DEBUG-shortcut-language] stage=\(stage) wait=\(result) preference=\(AppLocalization.shared.preference) language=\(AppLocalization.language) sessions=\(SessionStore.shared.sessions.count)")
+            for shortcut in HomeShortcutStore.shared.shortcuts where ["com.tencent.xin", "com.tinyspeck.chatlyio", "com.apple.MobileSMS"].contains(shortcut.app) {
+                let label = accessibilityElement(in: window, identifier: "home.idea." + shortcut.app)?.accessibilityLabel ?? "nil"
+                print("[DEBUG-shortcut-language] app=\(shortcut.app) model=\(shortcut.prompt) label=\(label)")
+            }
         }
         func accessibilityElement(in root: NSObject, identifier: String) -> NSObject? {
             var pending = [root]
@@ -239,12 +244,12 @@ final class HomeShortcutsTests: XCTestCase {
             return nil
         }
 
-        await settle {
+        await settle("zh-Hans") {
             accessibilityElement(in: window, identifier: "home.idea.com.tencent.xin")?.accessibilityLabel?.hasPrefix("微信") == true
         }
         _ = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.tencent.xin"), "Show the initial Chinese home page before changing its language")
         AppLocalization.shared.preference = "en"
-        await settle {
+        await settle("en") {
             accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio")?.accessibilityLabel?.hasPrefix("Slack") == true
         }
         let slack = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.tinyspeck.chatlyio"))
@@ -252,7 +257,7 @@ final class HomeShortcutsTests: XCTestCase {
         XCTAssertEqual(picked.last, "Slack Tell the team I’m late")
 
         AppLocalization.shared.preference = "zh-Hant"
-        await settle {
+        await settle("zh-Hant") {
             accessibilityElement(in: window, identifier: "home.idea.com.apple.MobileSMS")?.accessibilityLabel?.hasPrefix("訊息") == true
         }
         let messages = try XCTUnwrap(accessibilityElement(in: window, identifier: "home.idea.com.apple.MobileSMS"))
