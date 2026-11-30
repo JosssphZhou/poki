@@ -751,6 +751,10 @@ private final class TranscriptLayoutCache {
     }
 }
 
+private final class TranscriptScrollGeometry {
+    var frame = ChatFollow.Frame.zero
+}
+
 struct ChatTranscript<Footer: View>: View {
     var entries: [ChatEntry]
     var jump: ConversationSearchJump? = nil
@@ -795,14 +799,21 @@ struct ChatTranscript<Footer: View>: View {
     private var tracksScroll: Bool { !entries.isEmpty || typing || canRetry || live || Footer.self != EmptyView.self }
 
     @State private var layoutCache = TranscriptLayoutCache()
+    @State private var scrollGeometry = TranscriptScrollGeometry()
 
     var body: some View {
         let layout = layoutCache.layout(for: entries)
         ScrollView {
+            // Keep LazyVStack full-width at x = 0 so `.scrollTargetLayout()` has zero leading inset;
+            // each child applies the 16 pt horizontal padding and 720 pt centered reading column.
             LazyVStack(spacing: 4) {
                 Spacer(minLength: 0)
                 ForEach(layout.rows) { item in
-                    row(entries[item.index], item: item, layout: layout).id(item.id)
+                    row(entries[item.index], item: item, layout: layout)
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: 720)
+                        .frame(maxWidth: .infinity)
+                        .id(item.id)
                         .accessibilityIdentifier("chat.entry.\(item.id)")
                 }
                 if typing {
@@ -810,17 +821,25 @@ struct ChatTranscript<Footer: View>: View {
                         .padding(.top, 10)
                         .transition(opening ? .opacity.animation(HomeMotion.paced(.easeOut(duration: 0.15).delay(0.56)))
                                             : .opacity.combined(with: .scale(scale: 0.8, anchor: .bottomLeading)))
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: 720)
+                        .frame(maxWidth: .infinity)
                 }
                 if canRetry {
                     Button("Try Again", systemImage: "arrow.clockwise", action: retry)
                         .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(Color(.label))
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4).padding(.bottom, 6)
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: 720)
+                        .frame(maxWidth: .infinity)
                 }
-                footer()
+                Group { footer() }
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
             }
             .scrollTargetLayout()
-            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 10)
-            .frame(maxWidth: 720)
+            .padding(.top, 12).padding(.bottom, 10)
             .frame(maxWidth: .infinity)
             .animation(PlanMotion.enter, value: layout.animationKey)
             .animation(.easeOut(duration: 0.2), value: typing)
@@ -840,10 +859,11 @@ struct ChatTranscript<Footer: View>: View {
         // covered its task card, and a reader further up was dragged down by every reply.
         .defaultScrollAnchor(tracksScroll && follow != .reading ? .bottom : nil, for: .sizeChanges)
         .onScrollGeometryChange(for: ChatFollow.Frame.self, of: ChatFollow.Frame.init) { old, new in
+            scrollGeometry.frame = new
             guard tracksScroll else { return }
             let next = follow.after(old, new)
             follow = next.follow
-            if next.scroll { position.scrollTo(edge: .bottom) }
+            if next.scroll { scrollToBottom(in: new) }
         }
         // Your finger stops the chat on its way down to the newest: from there on you are reading.
         .onScrollPhaseChange { _, phase, context in
@@ -877,12 +897,20 @@ struct ChatTranscript<Footer: View>: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
+    private func scrollToBottom(in frame: ChatFollow.Frame) {
+        guard frame.visible > 0 else { return }
+        // Scroll by explicit coordinates instead of `scrollTo(edge: .bottom)`, which shifts
+        // `contentOffset.x` to LazyVStack's leading inset under `.scrollTargetLayout()`.
+        position.scrollTo(x: 0, y: frame.bottomY)
+    }
+
     private func toNewest(animated: Bool) {
         follow = .reaching
+        let frame = scrollGeometry.frame
         if animated {
-            withAnimation(.snappy(duration: 0.35)) { position.scrollTo(edge: .bottom) }
+            withAnimation(.snappy(duration: 0.35)) { scrollToBottom(in: frame) }
         } else {
-            position.scrollTo(edge: .bottom)
+            scrollToBottom(in: frame)
         }
     }
 
@@ -1017,6 +1045,15 @@ enum ChatFollow: Equatable {
         var content: CGFloat
         var visible: CGFloat
 
+        static let zero = Frame(offset: 0, top: 0, content: 0, visible: 0)
+
+        init(offset: CGFloat, top: CGFloat, content: CGFloat, visible: CGFloat) {
+            self.offset = offset
+            self.top = top
+            self.content = content
+            self.visible = visible
+        }
+
         init(_ geometry: ScrollGeometry) {
             offset = geometry.contentOffset.y
             top = geometry.contentInsets.top
@@ -1026,6 +1063,9 @@ enum ChatFollow: Equatable {
 
         /// The end of the conversation is within a few points of the message field.
         var atEnd: Bool { offset + top + visible >= content - 24 }
+
+        /// Content-space vertical offset that brings the end of the transcript to the bottom of the viewport.
+        var bottomY: CGFloat { max(0, content - visible) }
     }
 
     /// After the geometry changed. What grew or shrank (a reply, a card, the keyboard) brings the newest

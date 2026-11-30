@@ -274,6 +274,94 @@ final class ChatScrollTests: XCTestCase {
         )
     }
 
+    func testScrollingToNewestKeepsTranscriptHorizontallyCenteredAcrossWidths() throws {
+        let cases: [(name: String, size: CGSize)] = [
+            ("iPhone", CGSize(width: 402, height: 874)),
+            ("iPad", CGSize(width: 1000, height: 874)),
+        ]
+
+        for testCase in cases {
+            let size = testCase.size
+
+            // 1. Short conversation (under viewport height): sending a message triggers toNewest(animated: false).
+            let time = ChatEntry(.time(Date()))
+            let firstSent = ChatEntry(.you("Open GitHub and star the repository.", delivered: false))
+            var completedPlan = ChatEntry(.plan([PlanStep("Starred repository", state: .done)]))
+            completedPlan.title = "Star GitHub Repository"
+            completedPlan.app = "com.github.stormcrow"
+            completedPlan.ended = Date()
+            completedPlan.succeeded = true
+            let reply = ChatEntry(.poki("You already starred the repository, so Poki left it as is."))
+            let shortFeed = Feed(entries: [time, firstSent, completedPlan, reply])
+            self.feed = shortFeed
+
+            let shortRoot = try show(Host(feed: shortFeed).environment(\.accessibilityEnabled, true), size: size)
+            settle { Self.transcriptScroll(in: shortRoot).map { $0.bounds.width >= size.width - 1 && $0.contentSize.height > 100 } ?? false }
+            let shortScroll = try XCTUnwrap(Self.transcriptScroll(in: shortRoot))
+            XCTAssertEqual(shortScroll.bounds.width, size.width, accuracy: 1, "\(testCase.name): scroll view width")
+
+            shortFeed.entries.append(ChatEntry(.you("Thanks!", delivered: true)))
+            pump(0.6)
+            XCTAssertEqual(
+                shortScroll.contentOffset.x, 0, accuracy: 0.5,
+                "\(testCase.name): short transcript shifted horizontally after sending a message (contentOffset=\(shortScroll.contentOffset))"
+            )
+
+            // 2. Long scrollable conversation: opening, streaming/question growth, back-to-newest button,
+            // and sending while reading back must all reach the bottom with zero horizontal offset.
+            let longFeed = Feed()
+            self.feed = longFeed
+            let longRoot = try show(Host(feed: longFeed).environment(\.accessibilityEnabled, true), size: size)
+            settle { Self.transcriptScroll(in: longRoot).map { $0.contentSize.height > 2000 && $0.bounds.width >= size.width - 1 } ?? false }
+            let longScroll = try XCTUnwrap(Self.transcriptScroll(in: longRoot))
+            settle { self.gap(longScroll) < 2 }
+            XCTAssertLessThan(gap(longScroll), 2, "\(testCase.name): long transcript must open at bottom")
+            XCTAssertEqual(
+                longScroll.contentOffset.x, 0, accuracy: 0.5,
+                "\(testCase.name): initial open shifted horizontally (contentOffset=\(longScroll.contentOffset))"
+            )
+
+            let question = ChatQuestion(
+                id: "confirm-branch",
+                text: "Which branch should Poki inspect next?",
+                options: [ChatQuestion.Option(label: "main"), ChatQuestion.Option(label: "release/0.5")],
+                suggested: true
+            )
+            longFeed.entries.append(ChatEntry(.question(question)))
+            longFeed.entries.append(ChatEntry(.poki("Streaming update with extra lines to trigger geometry-change auto scroll.\nSecond line.\nThird line.")))
+            settle(for: 5) { self.gap(longScroll) < 2 }
+            pump(0.3)
+            XCTAssertLessThan(gap(longScroll), 2, "\(testCase.name): growing content must keep scrolling to bottom")
+            XCTAssertEqual(
+                longScroll.contentOffset.x, 0, accuracy: 0.5,
+                "\(testCase.name): geometry-change scroll shifted horizontally (contentOffset=\(longScroll.contentOffset))"
+            )
+
+            readBack(longScroll)
+            XCTAssertGreaterThan(gap(longScroll), 400, "\(testCase.name): reading back must leave bottom")
+            settle { Self.button(in: longRoot, id: "chat.latest") != nil }
+            let latest = try XCTUnwrap(Self.button(in: longRoot, id: "chat.latest"), "\(testCase.name): back-to-newest button missing")
+            XCTAssertTrue(latest.accessibilityActivate(), "\(testCase.name): back-to-newest button must activate")
+            settle(for: 5) { self.gap(longScroll) < 2 }
+            pump(0.5)
+            XCTAssertLessThan(gap(longScroll), 2, "\(testCase.name): animated scroll-to-newest must reach bottom")
+            XCTAssertEqual(
+                longScroll.contentOffset.x, 0, accuracy: 0.5,
+                "\(testCase.name): animated scroll-to-newest shifted horizontally (contentOffset=\(longScroll.contentOffset))"
+            )
+
+            readBack(longScroll)
+            longFeed.entries.append(ChatEntry(.you("Check the latest status now.", delivered: false)))
+            settle(for: 5) { self.gap(longScroll) < 2 }
+            pump(0.5)
+            XCTAssertLessThan(gap(longScroll), 2, "\(testCase.name): sending while reading back must scroll to newest")
+            XCTAssertEqual(
+                longScroll.contentOffset.x, 0, accuracy: 0.5,
+                "\(testCase.name): sending while reading back shifted horizontally (contentOffset=\(longScroll.contentOffset))"
+            )
+        }
+    }
+
     func testHomeComposerKeepsItsMarginsInTheDuoLeftPane() throws {
         let (reference, actual) = try duoHomeComposerFrames(size: CGSize(width: 469, height: 669), inDuoSplitView: true)
         XCTAssertEqual(actual.minX, reference.minX, accuracy: 1, "The left safe area moved the composer")
@@ -437,6 +525,7 @@ final class ChatScrollTests: XCTestCase {
         pump(1)
         let scroll = try XCTUnwrap(Self.transcriptScroll(in: window))
         XCTAssertLessThan(gap(scroll), 2, "The task card must stay in view above the approval card and the keyboard")
+        XCTAssertEqual(scroll.contentOffset.x, 0, accuracy: 0.5, "Auto-scrolling the conversation must not shift it horizontally (contentOffset=\(scroll.contentOffset))")
     }
 
     // MARK: Fixture
@@ -460,6 +549,20 @@ final class ChatScrollTests: XCTestCase {
         window.makeKeyAndVisible()
         self.window = window
         return window
+    }
+
+    private func show(_ page: some View, size: CGSize) throws -> UIView {
+        let container = UIViewController()
+        let root = UIHostingController(rootView: page)
+        container.addChild(root)
+        root.view.frame = CGRect(origin: .zero, size: size)
+        container.view.addSubview(root.view)
+        root.didMove(toParent: container)
+        let window = try show(Color.clear)
+        window.rootViewController = container
+        root.view.setNeedsLayout()
+        root.view.layoutIfNeeded()
+        return root.view
     }
 
     /// The user drags up to read back toward the start of the conversation.
@@ -530,9 +633,13 @@ final class ChatScrollTests: XCTestCase {
     private final class Feed: ObservableObject {
         @Published var jump: ConversationSearchJump?
         @Published var appliedJump: UUID?
-        @Published var entries: [ChatEntry] = (0..<30).flatMap { i in
-            [ChatEntry(.you("Question \(i): what is on my calendar this afternoon?", delivered: true)),
-             ChatEntry(.poki("Answer \(i): a design review at three and a call with the bank at five."))]
+        @Published var entries: [ChatEntry]
+
+        init(entries: [ChatEntry]? = nil) {
+            self.entries = entries ?? (0..<30).flatMap { i in
+                [ChatEntry(.you("Question \(i): what is on my calendar this afternoon?", delivered: true)),
+                 ChatEntry(.poki("Answer \(i): a design review at three and a call with the bank at five."))]
+            }
         }
     }
 
