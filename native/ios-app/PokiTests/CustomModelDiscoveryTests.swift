@@ -250,6 +250,25 @@ final class CustomModelDiscoveryTests: XCTestCase {
         XCTAssertEqual(CustomProviders.provider(provider.id)?.primary?.sent, .chatCompletions)
     }
 
+    func testNewCustomEndpointDiscoversAModelBeforeTestingConnection() async {
+        let endpoint = CustomEndpoint(url: address, api: .responses)
+        let draft = CustomProvider(endpoints: [endpoint], model: "")
+        ModelServerStub.responder = { request, body in
+            if request.url?.path == "/v1/models" {
+                return (200, "application/json", #"{"data":[{"id":"discovered-model"}]}"#)
+            }
+            let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+            if request.url?.path == "/v1/responses", json?["model"] as? String == "discovered-model" {
+                return (200, "text/event-stream", #"data: {"type":"response.completed","response":{"status":"completed"}}"# + "\n\n")
+            }
+            return (404, "application/json", #"{"error":{"message":"Unexpected request"}}"#)
+        }
+
+        let probe = await CustomProviders.testConnection(to: endpoint, key: "", draft: draft)
+        XCTAssertTrue(probe.result.passed)
+        XCTAssertNil(CustomProviders.provider(draft.id))
+    }
+
     func testDiscardingAProbedDraftModelLeavesTheSavedModelAbleToChat() async throws {
         let endpoint = CustomEndpoint(url: address, found: .chatCompletions)
         let saved = CustomProvider(endpoints: [endpoint], model: "original-model")

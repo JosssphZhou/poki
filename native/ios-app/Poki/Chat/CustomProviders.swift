@@ -159,7 +159,14 @@ enum CustomProviders {
 
     @MainActor
     static func testConnection(to endpoint: CustomEndpoint, key: String, draft: CustomProvider, storage: PokiStorage = .live) async -> (result: ConnectionCheck.Result, api: CustomAPIStyle) {
-        let model = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let configuredModel = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model: String
+        if configuredModel.isEmpty {
+            model = (try? await ModelCatalog.fetchCustom(address: endpoint.normalized, key: key))?.first ?? ""
+        } else {
+            model = configuredModel
+        }
+        guard !Task.isCancelled else { return (.failed(status: nil, reason: nil), endpoint.api) }
         let run = await ConnectionCheck.runCustom(url: endpoint.normalized, key: key, modelID: model,
                                                   api: endpoint.api, reasoning: draft.reasoning)
         guard !Task.isCancelled, run.result.passed, endpoint.api == .automatic, let saved = provider(draft.id, storage: storage),
