@@ -117,8 +117,8 @@ Brief acknowledgments such as “嗯” and “好的” leave the current reply
 
 function sessionConfig({ effort = 'low', vad = 'server_vad', voice = 'marin', language, manualTurns = false } = {}) {
   const turn = vad === 'semantic_vad'
-    ? { type: 'semantic_vad', eagerness: 'high', create_response: !manualTurns, interrupt_response: true }
-    : { type: 'server_vad', silence_duration_ms: 450, prefix_padding_ms: 300, threshold: 0.5, create_response: !manualTurns, interrupt_response: true };
+    ? { type: 'semantic_vad', eagerness: 'high', create_response: !manualTurns, interrupt_response: false }
+    : { type: 'server_vad', silence_duration_ms: 450, prefix_padding_ms: 300, threshold: 0.5, create_response: !manualTurns, interrupt_response: false };
   return {
     type: 'realtime',
     model: usesLive ? 'gpt-realtime-2.1' : model,
