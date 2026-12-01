@@ -101,8 +101,12 @@ final class BrowserGuardTests: XCTestCase {
         let pages = try PageServer(pages: [
             "/first": "<html><title>First</title></html>",
             "/second": "<html><title>Second</title></html>",
-        ])
+        ], logRequests: true)
         let browser = PokiBrowser()
+        browser.didAllowMainFrameForTesting = {
+            print("[DEBUG-browser-fresh] allowed serverElapsed=\(pages.elapsed)")
+        }
+        defer { browser.didAllowMainFrameForTesting = nil }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
@@ -117,8 +121,15 @@ final class BrowserGuardTests: XCTestCase {
             previousWindow?.makeKey()
         }
         XCTAssertTrue(browser.webView.window === window, "The browser fixture must be displayed before loading a page")
+        let preparationStarted = ContinuousClock.now
+        print("[DEBUG-browser-fresh] preparing serverElapsed=\(pages.elapsed)")
+        let documentState = try await browser.webView.evaluateJavaScript("document.readyState") as? String
+        print("[DEBUG-browser-fresh] document=\(String(describing: documentState)) elapsed=\(ContinuousClock.now - preparationStarted) serverElapsed=\(pages.elapsed)")
+        XCTAssertEqual(documentState, "complete", "The fixture's new content process must answer before testing navigation")
         let first = try XCTUnwrap(URL(string: "http://127.0.0.1:\(pages.port)/first"))
+        let opened = ContinuousClock.now
         await browser.open(first)
+        print("[DEBUG-browser-fresh] opened elapsed=\(ContinuousClock.now - opened) serverElapsed=\(pages.elapsed)")
         XCTAssertEqual(browser.url?.path, "/first",
                        "WebKit URL: \(String(describing: browser.webView.url)); loading: \(browser.isLoading)/\(browser.webView.isLoading); local fixtures: \(BrowserAddress.allowsLocal)")
         browser.taskStopped()
