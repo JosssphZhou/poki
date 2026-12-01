@@ -75,6 +75,10 @@ final class SensesHabitsTests: XCTestCase {
         XCTAssertNil(SensesHabits.usualApp(for: "play jazz music in Apple Music", habits: [habit], names: names))
         XCTAssertNil(SensesHabits.usualApp(for: "play jazz music", habits: [habit], names: names, notes: ["Always use Apple Music for songs"]))
         XCTAssertNotNil(SensesHabits.usualApp(for: "play jazz music", habits: [habit], names: names, notes: ["I like jazz music"]))
+        for note in ["Jazz music makes me happy", "I like jazz music because it helps me focus"] {
+            XCTAssertNotNil(SensesHabits.usualApp(for: "play jazz music", habits: [habit], names: names, notes: [note]), note)
+        }
+        XCTAssertNil(SensesHabits.usualApp(for: "play jazz music", habits: [habit], names: names, notes: ["Use my local player for music"]))
         XCTAssertNil(SensesHabits.usualApp(for: "set a timer", habits: [habit], names: names))
     }
 }
