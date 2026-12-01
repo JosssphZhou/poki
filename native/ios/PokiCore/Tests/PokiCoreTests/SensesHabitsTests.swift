@@ -71,7 +71,7 @@ final class SensesHabitsTests: XCTestCase {
         for task in ["听我口述并记下来", "聽我口述並記下來"] {
             XCTAssertNil(SensesHabits.usualApp(for: task, habits: [habit], names: { _, _ in false }), task)
         }
-        for task in ["我想听歌", "我想聽周杰倫", "听我口述并记下来，再放一首歌"] {
+        for task in ["我想听歌", "我想聽周杰倫", "我想听听写给黄淮", "我想聽聽寫給黃淮", "听我口述并记下来，再放一首歌"] {
             XCTAssertEqual(SensesHabits.usualApp(for: task, habits: [habit], names: { _, _ in false })?.app, habit.app, task)
         }
     }

@@ -88,7 +88,7 @@ public enum SensesCategory: String, CaseIterable, Codable, Sendable {
         if self == .music {
             // A listening verb attached to dictation does not describe a music request.
             query = query.replacingOccurrences(
-                of: "[听聽]\\s*(?:我(?:的)?\\s*)?(?:口述|听写|聽寫|[说說]話|[说說]一段)",
+                of: "[听聽]\\s*(?:我(?:的)?\\s*)?(?:口述|[说說]話|[说說]一段)",
                 with: " ",
                 options: .regularExpression
             )
