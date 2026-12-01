@@ -1,33 +1,67 @@
 #if targetEnvironment(simulator)
 import Darwin
+import os
 import Security
 import XCTest
 @testable import Poki
 
 @MainActor
 final class AutoUnlockTests: XCTestCase {
-    func testRunnerLocalUnlockStaysOffWithASavedPasscode() async throws {
+    func testRunnerLocalUnlockStaysOffWithASavedPasscodeWhileTheExperimentIsOff() async throws {
+        let (model, native) = try runnerModelWithASavedPasscode(experiment: false)
+        defer { tearDown(model) }
+
+        let unlocked = await model.host.unlockForLocalTask(timeout: 8)
+        XCTAssertFalse(unlocked, "An existing opt-in must not unlock the phone while the experiment is off")
+        XCTAssertFalse(native.isOpen, "The disabled feature must not leave an unlock session open")
+        XCTAssertEqual(native.submissions, 0, "The passcode must not be submitted while the experiment is off")
+        XCTAssertFalse(model.supportsAutoUnlock, "The setting stays hidden while the experiment is off")
+    }
+
+    func testRunnerLocalUnlockSubmitsTheSavedPasscodeOnceTheExperimentIsOn() async throws {
+        let (model, native) = try runnerModelWithASavedPasscode(experiment: true)
+        defer { tearDown(model) }
+
+        let unlocked = await model.host.unlockForLocalTask(timeout: 8)
+        XCTAssertTrue(unlocked, "A saved opt-in unlocks for a local task once the experiment is on")
+        XCTAssertEqual(native.submissions, 1, "One attempt only")
+        XCTAssertFalse(native.isOpen, "The temporary unlock session must be closed afterwards")
+    }
+
+    func testTurningTheExperimentOffStopsTheNextUnlockWithoutARelaunch() async throws {
+        let (model, native) = try runnerModelWithASavedPasscode(experiment: true)
+        defer { tearDown(model) }
+
+        model.automaticUnlockExperiment = false
+        let unlocked = await model.host.unlockForLocalTask(timeout: 8)
+        XCTAssertFalse(unlocked)
+        XCTAssertEqual(native.submissions, 0)
+        XCTAssertFalse(AppModel.automaticUnlockAvailable, "The task prompt follows the same switch")
+    }
+
+    private func runnerModelWithASavedPasscode(experiment: Bool) throws -> (AppModel, UnlockSession) {
         let native = UnlockSession()
         let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: native)
         try XCTSkipUnless(model.automationPath == .runner, "Launch the test host with -automationPath runner")
         try XCTSkipUnless(!model.autoUnlock.enabled, "This simulator already has an automatic unlock configuration")
-        defer {
-            try? model.autoUnlock.disable()
-            model.stopSession()
-            UserDefaults.standard.removeObject(forKey: "relayAddress")
-            UserDefaults.standard.removeObject(forKey: "relayEnabled")
-            UserDefaults.standard.removeObject(forKey: "wantsOn")
-        }
+        model.automaticUnlockExperiment = experiment
         model.setup.loopback = .proxy
         model.loopback.simulate(.working(ms: 9))
         _ = model.setRelay("https://relay.invalid")
         model.startSession()
         XCTAssertTrue(model.sessionOn)
         try model.autoUnlock.save("046215")
+        return (model, native)
+    }
 
-        let unlocked = await model.host.unlockForLocalTask(timeout: 8)
-        XCTAssertFalse(unlocked, "An existing opt-in must not unlock the phone while Automatic Unlock is unavailable")
-        XCTAssertFalse(native.isOpen, "The disabled feature must not leave an unlock session open")
+    private func tearDown(_ model: AppModel) {
+        try? model.autoUnlock.disable()
+        model.automaticUnlockExperiment = false
+        model.stopSession()
+        UserDefaults.standard.removeObject(forKey: AppModel.automaticUnlockExperimentKey)
+        UserDefaults.standard.removeObject(forKey: "relayAddress")
+        UserDefaults.standard.removeObject(forKey: "relayEnabled")
+        UserDefaults.standard.removeObject(forKey: "wantsOn")
     }
 
     func testFailedPasscodeDeletionKeepsAutomaticUnlockOnUntilRetrySucceeds() throws {
@@ -140,8 +174,11 @@ private final class UnlockSession: InProcessAutomation, @unchecked Sendable {
     func prepare() -> [String: Any] { session.prepare() }
     func close() -> [String: Any] { session.close() }
     func pauseAutomation() -> [String: Any] { session.pauseAutomation() }
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    var submissions: Int { count.withLock { $0 } }
     func submitUnlockPasscode(_ passcode: String, timeout: TimeInterval, allowed: @escaping () -> Bool) -> PKUnlockResult {
-        isOpen && passcode == "046215" && allowed() ? .unlocked : .unavailable
+        count.withLock { $0 += 1 }
+        return isOpen && passcode == "046215" && allowed() ? .unlocked : .unavailable
     }
 }
 #endif

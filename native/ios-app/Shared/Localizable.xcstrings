@@ -50181,6 +50181,22 @@
           }
         }
       }
+    },
+    "Off by default. Shows Automatic Unlock in Connection settings and the status menu. Once you save your passcode there, Poki can unlock this iPhone for tasks you start in Poki." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认关闭。在“连接”设置和状态菜单中显示“自动解锁”。在那里保存密码后，Poki 可以为你发起的任务解锁这台 iPhone。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預設關閉。在「連線」設定和狀態選單中顯示「自動解鎖」。在那裡儲存密碼後，Poki 可以為你發起的任務解鎖這部 iPhone。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

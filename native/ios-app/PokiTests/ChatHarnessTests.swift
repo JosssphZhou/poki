@@ -5318,6 +5318,7 @@ private actor PasteReceiptTransport: HTTPTransport {
 
 final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
     private let session: FakeAutomation
+    let reportsLockBeforeSession: Bool
     private let beforeRequest: (@Sendable () async -> Void)?
     private let beforePathRequest: (@Sendable (String) async -> Void)?
     private let screenLabel: @Sendable () -> String
@@ -5337,8 +5338,10 @@ final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
          activeApp: @escaping @Sendable () -> (bundleID: String, name: String) = { ("com.apple.Preferences", "Settings") },
          unavailableApp: String? = nil,
          onRefusal: (@Sendable (String) -> Void)? = nil,
+         reportsLockBeforeSession: Bool = false,
          screenLabel: @escaping @Sendable () -> String = { "General" }) {
         self.session = session
+        self.reportsLockBeforeSession = reportsLockBeforeSession
         self.screenLabel = screenLabel
         self.beforeRequest = beforeRequest
         self.beforePathRequest = beforePathRequest
@@ -5352,6 +5355,9 @@ final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
         let path = url.path.replacingOccurrences(of: #"^/session/[^/]+"#, with: "", options: .regularExpression)
         await beforeRequest?()
         await beforePathRequest?(path)
+        if path == "/wda/locked", reportsLockBeforeSession {
+            return (200, (["value": .bool(session.isScreenLocked)] as JSON).data())
+        }
         guard session.isOpen else { throw URLError(.cannotConnectToHost) }
         let value: JSON
         switch path {
