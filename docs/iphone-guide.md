@@ -66,7 +66,7 @@ Check the new note in Notes: the title must be "Poki Demo" and the body must con
 
 **Do I need my own model account?** Yes. Sign in with a ChatGPT Plus or Pro plan, or paste an API key from Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, or OpenCode Go, or use your own OpenAI-compatible server. Talking with Poki also needs a voice model key. See [What you need](#what-you-need).
 
-**Where do I add OpenCode Go?** In Poki, open **Settings → Models → Add Provider → Custom Endpoint**. Give it a name such as OpenCode Go, enter `https://opencode.ai/inference/go/openai/v1` under **Address**, and paste your Go API key. Use **Test Connection**, then **Save**. Open the saved provider and enable the models you want to use for text chat. See [OpenCode Go endpoints](https://opencode.ai/docs/console/go/#endpoints).
+**Where do I add OpenCode Go?** In Poki, open **Settings → Models → Add Provider → Custom Endpoint**. Give it a name such as OpenCode Go, enter `https://opencode.ai/inference/go/openai/v1` under **Address**, and paste your Go API key. Tap **Save**, then tap **Done** if the editor stays open. Open the saved provider and enable the models you want to use for text chat. The connection test in the editor needs a model ID and may report “The test didn’t finish” during the initial save. See [OpenCode Go endpoints](https://opencode.ai/docs/console/go/#endpoints).
 
 **No update shows up, for example on a network in mainland China. What now?** Poki looks for updates on GitHub, and some networks cannot reach it or hit GitHub's 403 and 429 limits. Try another network or proxy node, or update from the computer with Renew in Poki Setup. See [Update Poki](#update-poki).
 
