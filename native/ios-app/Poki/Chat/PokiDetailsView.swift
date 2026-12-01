@@ -1058,6 +1058,7 @@ struct AboutSettingsView: View {
             } footer: {
                 if matchingRelease != nil {
                     Text("Review what’s new in this version anytime.")
+                        .settingsFooter()
                 }
             }
         }

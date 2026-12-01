@@ -142,8 +142,10 @@ struct ChatGPTSignIn: View {
                         Link("Continue to ChatGPT", destination: authorization.url)
                     } header: {
                         Text("Device Code")
+                            .settingsHeader()
                     } footer: {
                         Text("Enter this code on the ChatGPT page to sign in for text chat and live voice.")
+                            .settingsFooter()
                     }
                 } else {
                     Section {
@@ -158,6 +160,7 @@ struct ChatGPTSignIn: View {
                         }
                     } footer: {
                         Text("Use your ChatGPT subscription for text chat and live voice. Your sign-in stays in this iPhone’s Keychain.")
+                            .settingsFooter()
                     }
                     Section {
                         DisclosureGroup("Other Sign-In Methods") {

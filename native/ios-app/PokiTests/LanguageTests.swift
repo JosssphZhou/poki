@@ -107,7 +107,7 @@ final class LanguageTests: XCTestCase {
                 Text("Settings")
                     .navigationDestination(for: Bool.self) { _ in ComposerSettingsView() }
             }), "Input Field", "输入框", "輸入框"),
-            (AnyView(ComposerTaskSettings(kind: .model, approvalIconSize: 22, previewSelection: .constant(nil),
+            (AnyView(ComposerTaskSettings(kind: .model, previewSelection: .constant(nil),
                                          openModelSetup: {})), "Model", "模型", "模型"),
         ]
 
