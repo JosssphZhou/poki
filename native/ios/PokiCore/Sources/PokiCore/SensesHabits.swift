@@ -301,8 +301,10 @@ public enum SensesHabits {
             // A note naming an app of this kind, or about this kind of thing and saying which app to use
             // ("以后都用某某放歌", "always use X for songs"), is the owner's choice and comes first.
             let chooses: (String) -> Bool = { note in
-                category.apps.contains { names(note, $0) }
-                    || (category.isAbout(note) && ["用", "app", "use"].contains { note.lowercased().contains($0) })
+                if category.apps.contains(where: { names(note, $0) }) { return true }
+                guard category.isAbout(note) else { return false }
+                let words = note.lowercased().split { !$0.isLetter && !$0.isNumber }
+                return note.contains("用") || words.contains("app") || words.contains("use")
             }
             if notes.contains(where: chooses) { continue }
             return habit
