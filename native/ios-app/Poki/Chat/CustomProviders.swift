@@ -170,7 +170,7 @@ enum CustomProviders {
         let run = await ConnectionCheck.runCustom(url: endpoint.normalized, key: key, modelID: model,
                                                   api: endpoint.api, reasoning: draft.reasoning)
         guard !Task.isCancelled, run.result.passed, endpoint.api == .automatic, let saved = provider(draft.id, storage: storage),
-              saved.model == model, saved.reasoning == draft.reasoning else { return run }
+              saved.model == configuredModel, saved.reasoning == draft.reasoning else { return run }
         let keyData = try? (Keychain.read(keyAccount(saved.id), storage: storage) ?? Data())
         let savedKey = keyData.flatMap { String(data: $0, encoding: .utf8) }
         guard savedKey?.trimmingCharacters(in: .whitespacesAndNewlines) == key.trimmingCharacters(in: .whitespacesAndNewlines) else { return run }
