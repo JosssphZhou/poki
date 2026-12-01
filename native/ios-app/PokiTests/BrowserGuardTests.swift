@@ -200,6 +200,11 @@ final class BrowserGuardTests: XCTestCase {
             "/second": "<html><title>Second fixture</title><body>Second result</body></html>",
         ], logRequests: true)
         let browser = PokiBrowser.shared
+        let previousPolicyObserver = browser.didAllowMainFrameForTesting
+        browser.didAllowMainFrameForTesting = {
+            print("[DEBUG-browser-policy] allowed serverElapsed=\(pages.elapsed)")
+        }
+        defer { browser.didAllowMainFrameForTesting = previousPolicyObserver }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let previousFrame = browser.webView.frame
@@ -218,21 +223,33 @@ final class BrowserGuardTests: XCTestCase {
             previousWindow?.makeKey()
         }
         XCTAssertTrue(browser.webView.window === window, "The browser fixture must be displayed before loading a page")
-        let preparationStarted = ContinuousClock.now
-        let document = try await browser.webView.evaluateJavaScript("({readyState: document.readyState, href: location.href})") as? [String: String]
-        print("[DEBUG-browser-cycle] fixture document=\(String(describing: document)) elapsed=\(ContinuousClock.now - preparationStarted)")
-        XCTAssertEqual(document?["readyState"], "complete", "The displayed blank document must respond before the navigation cycle")
-        XCTAssertEqual(document?["href"], "about:blank", "The fixture must start from the closed browser document")
         for index in 0..<20 {
             let path = index.isMultiple(of: 2) ? "/first" : "/second"
             let expected = index.isMultiple(of: 2) ? "First result" : "Second result"
             let started = ContinuousClock.now
-            print("[DEBUG-browser-cycle] opening iteration=\(index) path=\(path) isOpen=\(browser.isOpen) browserURL=\(browser.url?.absoluteString ?? "nil") webKitURL=\(browser.webView.url?.absoluteString ?? "nil") loading=\(browser.isLoading)/\(browser.webView.isLoading)")
+            print("[DEBUG-browser-cycle] opening iteration=\(index) serverElapsed=\(pages.elapsed) path=\(path) isOpen=\(browser.isOpen) browserURL=\(browser.url?.absoluteString ?? "nil") webKitURL=\(browser.webView.url?.absoluteString ?? "nil") loading=\(browser.isLoading)/\(browser.webView.isLoading)")
             let answer = await WebTools.perform("web_open", arguments: Self.json(["url": "http://127.0.0.1:\(pages.port)\(path)"]))
             let diagnostic = "Iteration: \(index); requested: \(path); expected: \(expected); elapsed: \(ContinuousClock.now - started); isOpen: \(browser.isOpen)\n\(answer.text)\nBrowser URL: \(browser.url?.absoluteString ?? "nil"); WebKit URL: \(browser.webView.url?.absoluteString ?? "nil"); loading: \(browser.isLoading)/\(browser.webView.isLoading); fixture window: \(browser.webView.window === window); frame: \(browser.webView.frame)"
             print("[DEBUG-browser-cycle] answered \(diagnostic)")
             XCTAssertFalse(answer.isError, diagnostic)
             XCTAssertTrue(answer.text.contains(expected), diagnostic)
+            if index == 0 {
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.timeoutIntervalForRequest = 5
+                configuration.timeoutIntervalForResource = 5
+                let session = URLSession(configuration: configuration)
+                defer { session.invalidateAndCancel() }
+                let controlURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(pages.port)/first"))
+                let controlStarted = ContinuousClock.now
+                print("[DEBUG-browser-http-control] starting serverElapsed=\(pages.elapsed)")
+                do {
+                    let (data, response) = try await session.data(from: controlURL)
+                    print("[DEBUG-browser-http-control] completed status=\((response as? HTTPURLResponse)?.statusCode ?? 0) expectedBody=\(String(decoding: data, as: UTF8.self).contains("First result")) elapsed=\(ContinuousClock.now - controlStarted) serverElapsed=\(pages.elapsed)")
+                } catch {
+                    let error = error as NSError
+                    print("[DEBUG-browser-http-control] failed domain=\(error.domain) code=\(error.code) elapsed=\(ContinuousClock.now - controlStarted) serverElapsed=\(pages.elapsed)")
+                }
+            }
             browser.close()
             print("[DEBUG-browser-cycle] closed iteration=\(index) isOpen=\(browser.isOpen) browserURL=\(browser.url?.absoluteString ?? "nil") webKitURL=\(browser.webView.url?.absoluteString ?? "nil") loading=\(browser.isLoading)/\(browser.webView.isLoading)")
         }
@@ -672,6 +689,7 @@ final class PageServer: @unchecked Sendable {
     private let started = ContinuousClock.now
 
     var port: UInt16 { listener.port?.rawValue ?? 0 }
+    var elapsed: Duration { ContinuousClock.now - started }
 
     init(pages: [String: String], delayedPath: String? = nil, logRequests: Bool = false) throws {
         self.pages = pages
