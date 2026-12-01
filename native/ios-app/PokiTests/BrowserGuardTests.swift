@@ -464,6 +464,7 @@ final class BrowserGuardTests: XCTestCase {
         let support = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
         let stored = try String(contentsOf: support.appendingPathComponent("Poki/Sessions/\(chat.sessionID).json"), encoding: .utf8)
         XCTAssertTrue(stored.contains("web_handoff"))
+        AppLog.shared.add("privacy-fixture", "Trace 00002036-0000-4000-8000-000000000000")
         let cache = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
         let log = try String(contentsOf: cache.appendingPathComponent("poki-log.txt"), encoding: .utf8)
         let rawRead = try await PokiBrowser.shared.call("return window.__pokiReader.read({budget: 20000})")
@@ -471,7 +472,12 @@ final class BrowserGuardTests: XCTestCase {
         for (index, value) in values.enumerated() {
             for (surface, text) in [("model requests", requests), ("session export", exported), ("session file", stored),
                                     ("app log", AppLog.shared.text), ("log file", log), ("reader debug result", debug)] {
-                XCTAssertFalse(text.replacingOccurrences(of: "\\/", with: "/").contains(value), "Field \(index) leaked into \(surface)")
+                let normalized = text.replacingOccurrences(of: "\\/", with: "/")
+                if normalized.contains(value) {
+                    let withoutIdentifiers = normalized.replacingOccurrences(of: #"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"#, with: "<identifier>", options: .regularExpression)
+                    print("[DEBUG-browser-privacy] field=\(index) surface=\(surface) matchOutsideUUID=\(withoutIdentifiers.contains(value))")
+                }
+                XCTAssertFalse(normalized.contains(value), "Field \(index) leaked into \(surface)")
             }
         }
     }
