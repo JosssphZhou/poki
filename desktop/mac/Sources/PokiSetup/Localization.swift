@@ -5,10 +5,11 @@ enum SetupLanguage: String {
     case system
     case english = "en"
     case simplifiedChinese = "zh-Hans"
+    case vietnamese = "vi"
 
     func resolve(preferred: [String]) -> String {
         guard self == .system else { return rawValue }
-        return Bundle.preferredLocalizations(from: ["en", "zh-Hans"], forPreferences: preferred).first ?? "en"
+        return Bundle.preferredLocalizations(from: ["en", "zh-Hans", "vi"], forPreferences: preferred).first ?? "en"
     }
 }
 
@@ -47,7 +48,7 @@ func localized(_ key: String.LocalizationValue) -> String {
 }
 
 func progressLine(_ line: String, in localization: SetupLocalization = .shared) -> String {
-    guard localization.locale.language.languageCode?.identifier == "zh" else { return line }
+    guard ["zh", "vi"].contains(localization.locale.language.languageCode?.identifier ?? "") else { return line }
     func text(_ key: String.LocalizationValue) -> String { localization.text(key, table: "Progress") }
     let fixed = text(String.LocalizationValue(stringLiteral: line))
     if fixed != line { return fixed }
