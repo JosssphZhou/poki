@@ -70,6 +70,12 @@ Check the new note in Notes: the title must be "Poki Demo" and the body must con
 
 **Will Poki change things on my iPhone, and does it ask first?** Poki works in your real apps and does what you ask, including sending messages, and the screen contents go to the model service you set up. Payments, deletions in menus and confirmation dialogs, and actions in Wallet always need your confirmation. When full screen details are unavailable (for example, a voice tap using only a button name), matching deletions also ask for confirmation. For other sensitive steps, such as sending a message or typing a password, you choose in `Settings > Approvals` how Poki asks, or whether it asks. See [Known issues](#known-issues).
 
+### Open Approvals while composing a message
+
+If the keyboard or dictation covers the chat controls, dismiss the keyboard or stop dictation. Open the conversations drawer, tap **Settings**, then open **Approvals** under **Safety and Access**. After first-run setup, you can also open `poki://approvals` on the iPhone, for example from a Shortcuts action that opens a URL. The link opens the page without changing your approval settings.
+
+If you are using an outside agent, open that page yourself on the iPhone. The agent can give you the link, and approval changes stay in Poki's settings.
+
 ## Update Poki
 
 - **On the iPhone.** Open Poki's signing and updates page: `Settings > Signing & Updates` in current builds. Older builds may place it under Connection. When a newer build is out, the page offers to download and install it. If it asks you to sign in first, Poki was installed from a computer and the iPhone does not have your Apple Account yet. Sign in with the account you installed with, or update from the computer instead.
