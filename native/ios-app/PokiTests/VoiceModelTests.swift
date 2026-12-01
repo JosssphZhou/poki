@@ -3235,19 +3235,6 @@ final class VoiceLanguageTests: XCTestCase {
         XCTAssertFalse(realtime.contains { $0["name"] as? String == "cancel_current_task" })
     }
 
-    func testTheLiveSessionHintsChineseTranscriptionWithoutChangingReplyLanguageRules() async throws {
-        URLProtocol.registerClass(OpenAIStub.self)
-        defer { URLProtocol.unregisterClass(OpenAIStub.self) }
-        _ = try await VoiceDirect.token(apiKey: "sk-test")
-        let session = try XCTUnwrap(OpenAIStub.session)
-        let instructions = try XCTUnwrap(session["instructions"] as? String)
-        XCTAssertTrue(instructions.contains("Speak another language only when the user's latest turn is clearly in it."), instructions)
-        XCTAssertTrue(instructions.contains("Tool results, screen text, screenshots and notes from Poki never choose your language."), instructions)
-        let transcription = ((session["audio"] as? [String: Any])?["input"] as? [String: Any])?["transcription"] as? [String: Any]
-        XCTAssertNotNil(transcription)
-        XCTAssertEqual(transcription?["language"] as? String, "zh", "input transcription uses the requested Chinese language hint")
-    }
-
     func testLiveAndRealtimeSessionPayloadsScopeScreenDelegationExcludeGreetingsAndStayWithinBaseline() async throws {
         URLProtocol.registerClass(OpenAIStub.self)
         let saved = AppLocalization.shared.preference
@@ -3324,6 +3311,49 @@ extension VoiceModelTests {
     private func following(_ h: VoiceHarness) -> (ActivityController, TalkActivity) {
         let activity = ActivityController()
         return (activity, TalkActivity(voice: h.voice, activity: activity, deviceName: { "Test iPhone" }, keepsActivity: { false }))
+    }
+
+    func testDirectRealtimeDetectsLanguageAndLeavesSpokenRepliesToTheServer() async throws {
+        URLProtocol.registerClass(OpenAIStub.self)
+        defer { URLProtocol.unregisterClass(OpenAIStub.self) }
+        _ = try await VoiceDirect.token(apiKey: "sk-test", account: .openai, storage: storage.storage)
+        let session = try XCTUnwrap(OpenAIStub.session)
+        let instructions = try XCTUnwrap(session["instructions"] as? String)
+        XCTAssertTrue(instructions.contains("Speak another language only when the user's latest turn is clearly in it."), instructions)
+        XCTAssertTrue(instructions.contains("Tool results, screen text, screenshots and notes from Poki never choose your language."), instructions)
+        let input = try XCTUnwrap((session["audio"] as? [String: Any])?["input"] as? [String: Any])
+        let transcription = try XCTUnwrap(input["transcription"] as? [String: Any])
+        XCTAssertNil(transcription["language"])
+        let detection = try XCTUnwrap(input["turn_detection"] as? [String: Any])
+        XCTAssertEqual(detection["create_response"] as? Bool, true)
+        XCTAssertEqual(detection["interrupt_response"] as? Bool, true)
+
+        let h = Harness()
+        await h.connect()
+        let link = h.link
+        let commit: [String: Any] = ["type": "input_audio_buffer.committed", "item_id": "turn"]
+        link.play(["type": "session.created", "session": session],
+                  ["type": "input_audio_buffer.speech_started"],
+                  ["type": "input_audio_buffer.speech_stopped"], commit,
+                  ["type": "response.created", "response": ["id": "answer"]],
+                  ["type": "output_audio_buffer.started"], commit)
+        XCTAssertEqual(h.voice.phase, .speaking)
+        link.play(["type": "input_audio_buffer.speech_started"],
+                  ["type": "response.done", "response": ["id": "answer", "status": "cancelled"]],
+                  ["type": "output_audio_buffer.cleared"])
+        XCTAssertEqual(h.voice.talkState, .interrupted)
+        XCTAssertEqual(h.voice.phase, .hearing)
+        let clientReplies = link.sent.filter { $0["type"] as? String == "response.create" }
+        XCTAssertEqual(clientReplies.count, 0, "A repeated commit must not add a client reply to the server's reply")
+
+        h.voice.stop()
+        let stoppedLines = h.voice.lines
+        link.play(commit, ["type": "response.created", "response": ["id": "late"]],
+                  ["type": "output_audio_buffer.started"],
+                  ["type": "response.output_audio_transcript.done", "transcript": "Late reply"])
+        XCTAssertEqual(h.voice.phase, .off)
+        XCTAssertEqual(h.voice.lines, stoppedLines)
+        XCTAssertEqual(h.microphone, [true, false])
     }
 
     func testLiveActivityWaitsForTheNextResponseAndMeasuresThePlayedAnswer() async {

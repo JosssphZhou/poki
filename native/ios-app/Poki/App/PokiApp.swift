@@ -562,12 +562,17 @@ struct RootView: View {
     /// way to the key in Settings.
     private func openLiveVoice() {
         show(.chat)
-        guard model.voice.canTalkLive else { model.voice.keyAsked = true; return }
-        if !model.voice.isOn {
+        Self.openLiveVoice(model.voice) {
             ApprovalNotice.requestPermission()
             model.prepareForTask()
-            Task { await model.voice.start() }
         }
+    }
+
+    static func openLiveVoice(_ voice: VoiceModel, prepare: () -> Void) {
+        guard voice.canTalkLive else { voice.keyAsked = true; return }
+        guard !voice.isOn else { return }
+        prepare()
+        Task { await voice.start(captureOpening: true) }
     }
 
     /// The Action Button, Control Center, Shortcuts or Spotlight (PokiEntry), once Poki is in front. A task

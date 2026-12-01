@@ -234,8 +234,8 @@ enum VoiceDirect {
             "type": "realtime", "model": account == .openai && selected.hasPrefix("gpt-live-") ? ModelCatalog.voiceRealtime : selected,
             "instructions": realtimeInstructions, "output_modalities": ["audio"],
             "audio": [
-                "input": ["turn_detection": ["type": "server_vad", "silence_duration_ms": 450, "prefix_padding_ms": 300, "threshold": 0.5, "create_response": account != .openai, "interrupt_response": true],
-                          "noise_reduction": ["type": "near_field"], "transcription": ["model": "gpt-4o-mini-transcribe", "language": "zh"]],
+                "input": ["turn_detection": ["type": "server_vad", "silence_duration_ms": 450, "prefix_padding_ms": 300, "threshold": 0.5, "create_response": true, "interrupt_response": true],
+                          "noise_reduction": ["type": "near_field"], "transcription": ["model": "gpt-4o-mini-transcribe"]],
                 "output": ["voice": voice.rawValue],
             ],
             "tools": tools(live: false), "tool_choice": "auto", "parallel_tool_calls": false, "reasoning": ["effort": "low"],

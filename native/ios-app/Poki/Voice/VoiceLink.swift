@@ -173,9 +173,11 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         guard let peer = factory.peerConnection(with: config, constraints: constraints, delegate: self) else { throw VoiceError.noWebRTC }
         self.peer = peer
         if microphone {
-            let needsConfiguration = openingCapture == nil || !RTCAudioSession.sharedInstance().isActive
-            try Self.activateAudioSession(configure: needsConfiguration)
-            holdsAudioSession = true
+            // The opening audio unit keeps the session active across connection attempts.
+            if openingCapture?.audio.activeAudioUnitGeneration == nil || !RTCAudioSession.sharedInstance().isActive {
+                try Self.activateAudioSession(configure: true)
+                holdsAudioSession = true
+            }
             let mic = factory.audioTrack(with: factory.audioSource(with: constraints), trackId: "poki-mic")
             peer.add(mic, streamIds: ["poki-voice"])
             diagnostics?("microphone track enabled; \(Self.audioSession())")
