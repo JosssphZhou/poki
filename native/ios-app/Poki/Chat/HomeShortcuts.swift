@@ -289,11 +289,14 @@ final class HomeShortcutStore {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     /// Pills from Senses (SensesSuggestions), already checked there.
     @ObservationIgnored private var suggested: [HomeShortcut] = []
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults: UserDefaults
     private static let forgottenKey = "home.shortcuts.forgotten"
     private static let editedKey = "home.shortcuts.edited"
 
-    init() { rank(now: Date()) }
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        rank(now: Date())
+    }
 
     var forgotten: Set<String> { Set(defaults.stringArray(forKey: Self.forgottenKey) ?? []) }
 
@@ -365,6 +368,14 @@ final class HomeShortcutStore {
     func forget(_ shortcut: HomeShortcut) {
         defaults.set(Array(forgotten.union([shortcut.key])).sorted(), forKey: Self.forgottenKey)
         keep(edits.filter { $0.replaces != shortcut.key })
+        rank(now: Date())
+    }
+
+    /// Keep owner-created shortcuts alongside edits to suggested shortcuts.
+    func add(sentence: String, app: String?) {
+        let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        keep(edits + [.init(replaces: "manual-\(UUID().uuidString)", sentence: trimmed, app: app)])
         rank(now: Date())
     }
 
