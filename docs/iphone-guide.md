@@ -99,7 +99,17 @@ More limits, with test results, are in [Verification and known limits](verificat
 
 ### Use Local Connection with Clash for iOS
 
-In Clash for iOS 1.0.14 or later, edit the source YAML for the active profile and add Poki's loopback address under `tun`:
+In Clash for iOS, use the settings for your active configuration.
+
+1. Open **Configuration Center** and tap the info button next to the active configuration.
+2. Open **Inbound** and tap a routing row that links to **VPN & Routing**, such as **Loopback Address**.
+3. In **VPN & Routing**, open **Advanced > Tunnel Address > Loopback Address**.
+4. Select **Override**, add `10.7.0.1`, and tap **Save**.
+5. Reconnect Clash and retry **Local Connection** in Poki.
+
+**Override Range / Coverage** controls the TUN routing range (`route-address`). Enter the Poki address in **Loopback Address**.
+
+Alternatively, edit the active profile's source YAML:
 
 ```yaml
 tun:
@@ -109,7 +119,7 @@ tun:
 
 If the profile already defines `tun` or `loopback-address`, merge the address into the existing section or list. Save the profile, disconnect Clash, and reconnect it. Then open Poki's **Settings > Setup > Local Connection** and retry.
 
-If the connection still fails, check **More > Connection Behavior > VPN** in Clash. **Include All Networks** can prevent local TCP connections, so try turning it off and reconnecting. Check whether a Clash module overrides that setting.
+If the connection still fails, check **More > Connection Behavior > VPN** in Clash. If local TCP fails repeatedly while **Include All Networks** is enabled, you can test with it off and reconnect. Check whether a Clash module overrides that setting.
 
 Clash automatically adds a host route for the IPv4 loopback address. The address sends connections back to the iPhone itself. For routing details and the effects on IPv6, see [Clash's loopback documentation](https://clash.md/zh/guide/config/inbound). The report in [#873](https://github.com/JosssphZhou/poki/issues/873) verified local HTTP loopback with Clash 1.0.20 (235) on a physical iPhone.
 

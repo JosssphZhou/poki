@@ -18,9 +18,12 @@ final class SetupNoticeUITests: XCTestCase {
         XCTAssertTrue(clash.waitForExistence(timeout: 5))
         if !clash.isHittable { app.swipeUp() }
         clash.tap()
-        app.swipeUp()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Configuration Center")).firstMatch.waitForExistence(timeout: 5))
+        capture("Clash UI path", in: app)
 
-        XCTAssertTrue(app.buttons["loopback.copySnippet"].waitForExistence(timeout: 5))
+        let copy = app.buttons["loopback.copySnippet"]
+        for _ in 0..<4 where !copy.isHittable { app.swipeUp() }
+        XCTAssertTrue(copy.isHittable)
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "loopback-address:")).firstMatch.exists)
         XCTAssertFalse(app.buttons["Open Clash for iOS"].exists)
         capture("Clash setup", in: app)
