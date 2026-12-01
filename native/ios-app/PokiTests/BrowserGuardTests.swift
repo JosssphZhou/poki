@@ -393,7 +393,7 @@ final class BrowserGuardTests: XCTestCase {
             ("<input type='number' autocomplete='cc-csc'>", "937482"),
             ("<input autocomplete='cc-exp'>", "12/2039"),
             ("<input autocomplete='cc-exp-month'>", "fake-month-09"),
-            ("<input autocomplete='cc-exp-year'>", "2038"),
+            ("<input autocomplete='cc-exp-year'>", "FAKE-EXP-YEAR-2038-A6C2"),
             ("<input name='passportNumber'>", "FAKE-PASSPORT-821"),
             ("<input aria-label='身份证号码'>", "FAKE-ID-624"),
             ("<input name='verificationCode'>", "842617"),
@@ -404,12 +404,13 @@ final class BrowserGuardTests: XCTestCase {
             ("<input>", "private-unknown-952"),
             ("<textarea name='passport'></textarea>", "FAKE-TEXTAREA-739"),
             ("<div contenteditable='true' aria-label='Identity document'></div>", "FAKE-EDITABLE-521"),
-            ("<select autocomplete='cc-exp-year'><option value=''>Choose</option><option>2036</option></select>", "2036"),
+            ("<select autocomplete='cc-exp-year'><option value=''>Choose</option><option>FAKE-SELECT-YEAR-2036-B9D4</option></select>", "FAKE-SELECT-YEAR-2036-B9D4"),
         ]
         let controls = fields.map(\.0).joined(separator: "<br>")
         let page = "<html><head><title>Local privacy fixture</title></head><body><input type='search' aria-label='Search' value='ordinary search'><button>Refresh</button>" + controls + "</body></html>"
         let values = fields.map(\.1)
         let fill = "for (const [i, el] of [...document.querySelectorAll('input:not([type=search]), textarea, select, [contenteditable]')].entries()) { if (el.isContentEditable) el.textContent = values[i]; else el.value = values[i]; }"
+        let readValues = "return [...document.querySelectorAll('input:not([type=search]), textarea, select, [contenteditable]')].map(el => el.isContentEditable ? el.textContent : el.value)"
         let pages = try PageServer(pages: ["/": page, "/filled": page.replacingOccurrences(of: "</body>", with: "<script>const values = \(Self.json(values)); \(fill)</script></body>")])
         let address = "http://127.0.0.1:\(pages.port)"
         let opened = await WebTools.perform("web_open", arguments: Self.json(["url": address]))
@@ -440,10 +441,15 @@ final class BrowserGuardTests: XCTestCase {
         await fulfillment(of: [handedOver], timeout: 20)
         XCTAssertTrue(PokiBrowser.shared.ownerHasIt)
         _ = try await PokiBrowser.shared.webView.callAsyncJavaScript(fill, arguments: ["values": values], in: nil, contentWorld: .page)
+        let enteredValues = try await PokiBrowser.shared.webView.callAsyncJavaScript(readValues, arguments: [:], in: nil, contentWorld: .page) as? [String]
+        XCTAssertTrue(enteredValues == values, "All private fixture values must be filled before handback")
         let finished = expectation(description: "chat finished after handback")
         withObservationTracking { _ = chat.running } onChange: { finished.fulfill() }
         PokiBrowser.shared.handBack()
         await fulfillment(of: [finished], timeout: 30)
+
+        let reopenedValues = try await PokiBrowser.shared.webView.callAsyncJavaScript(readValues, arguments: [:], in: nil, contentWorld: .page) as? [String]
+        XCTAssertTrue(reopenedValues == values, "The reopened page must contain all private fixture values")
 
         let calls = SessionStore.shared.record(chat.sessionID)
         XCTAssertEqual(calls.map(\.name), ["web_handoff", "web_read", "web_click", "web_type", "web_open"])
@@ -464,6 +470,7 @@ final class BrowserGuardTests: XCTestCase {
         let support = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
         let stored = try String(contentsOf: support.appendingPathComponent("Poki/Sessions/\(chat.sessionID).json"), encoding: .utf8)
         XCTAssertTrue(stored.contains("web_handoff"))
+        // A benign identifier must not be mistaken for an owner-entered value.
         AppLog.shared.add("privacy-fixture", "Trace 00002036-0000-4000-8000-000000000000")
         let cache = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
         let log = try String(contentsOf: cache.appendingPathComponent("poki-log.txt"), encoding: .utf8)
@@ -472,12 +479,7 @@ final class BrowserGuardTests: XCTestCase {
         for (index, value) in values.enumerated() {
             for (surface, text) in [("model requests", requests), ("session export", exported), ("session file", stored),
                                     ("app log", AppLog.shared.text), ("log file", log), ("reader debug result", debug)] {
-                let normalized = text.replacingOccurrences(of: "\\/", with: "/")
-                if normalized.contains(value) {
-                    let withoutIdentifiers = normalized.replacingOccurrences(of: #"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"#, with: "<identifier>", options: .regularExpression)
-                    print("[DEBUG-browser-privacy] field=\(index) surface=\(surface) matchOutsideUUID=\(withoutIdentifiers.contains(value))")
-                }
-                XCTAssertFalse(normalized.contains(value), "Field \(index) leaked into \(surface)")
+                XCTAssertFalse(text.replacingOccurrences(of: "\\/", with: "/").contains(value), "Field \(index) leaked into \(surface)")
             }
         }
     }
