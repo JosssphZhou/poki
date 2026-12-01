@@ -2,6 +2,37 @@ import XCTest
 
 @MainActor
 final class SetupNoticeUITests: XCTestCase {
+    func testClashOffersItsOwnLoopbackConfiguration() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-pokiScreen", "setup", "-pokiSetupStep", "2",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let all = app.buttons["loopback.showAll"]
+        XCTAssertTrue(all.waitForExistence(timeout: 15))
+        all.tap()
+        capture("Proxy choices", in: app)
+
+        let clash = app.buttons["loopback.pick.clash-ios"]
+        XCTAssertTrue(clash.waitForExistence(timeout: 5))
+        if !clash.isHittable { app.swipeUp() }
+        clash.tap()
+        app.swipeUp()
+
+        XCTAssertTrue(app.buttons["loopback.copySnippet"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "loopback-address:")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["Open Clash for iOS"].exists)
+        capture("Clash setup", in: app)
+    }
+
+    private func capture(_ name: String, in app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testDecliningLocationLeavesInlineInstructionsInsteadOfAnotherAlert() {
         let app = XCUIApplication()
         app.launchArguments = ["-pokiScreen", "setup", "-pokiSetupStep", "5", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]

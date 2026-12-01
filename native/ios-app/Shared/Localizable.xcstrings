@@ -41374,6 +41374,54 @@
         }
       }
     },
+    "In Clash for iOS, edit the active profile. Merge the address into its existing tun section if it has one." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Clash for iOS 中编辑当前启用的配置。如果已有 tun 段，请将地址合并到该段。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Clash for iOS 中編輯目前啟用的設定檔。如果已有 tun 區段，請將位址合併到該區段。"
+          }
+        }
+      }
+    },
+    "Save and reconnect Clash, then come back here." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存后重新连接 Clash，再回到这里。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "儲存後重新連線 Clash，再回到這裡。"
+          }
+        }
+      }
+    },
+    "If the check fails, turn off Include All Networks under More > Connection Behavior > VPN in Clash, then reconnect." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果检查失败，在 Clash 的「更多 › 连接行为 › VPN」下关闭「包括所有网络」，然后重新连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果檢查失敗，在 Clash 的「更多 › 連線行為 › VPN」下關閉「包括所有網路」，然後重新連線。"
+          }
+        }
+      }
+    },
     "Tap Copy below." : {
       "localizations" : {
         "zh-Hans" : {
