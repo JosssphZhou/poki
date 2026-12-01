@@ -74,6 +74,16 @@ struct MCPConnector: Identifiable, Hashable, Codable {
     ]
 }
 
+/// One Add Custom Connector flow keeps its identity across retries and navigation between steps.
+struct CustomConnectorDraft {
+    private let id = "custom-" + UUID().uuidString.prefix(8).lowercased()
+
+    func connector(name: String, url: String, sign: MCPConnector.Sign) -> MCPConnector {
+        MCPConnector(id: id, name: name, url: url, sign: sign,
+                     symbol: "puzzlepiece.extension", custom: true)
+    }
+}
+
 /// One signed-in account of a connector.
 struct MCPConnectorAccount: Identifiable, Hashable, Codable {
     enum Asks: String, Codable, CaseIterable, Identifiable {
@@ -190,7 +200,11 @@ final class MCPConnectors {
 
     @discardableResult
     func addCustom(_ connector: MCPConnector) -> MCPConnector {
-        custom.append(connector)
+        if let index = custom.firstIndex(where: { $0.id == connector.id }) {
+            custom[index] = connector
+        } else {
+            custom.append(connector)
+        }
         save()
         return connector
     }
