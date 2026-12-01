@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import Poki
 
@@ -6,6 +7,33 @@ import XCTest
 /// accepted the warning on an iPhone without one), and the agents' grant never outlives the unlock.
 @MainActor
 final class HistoryLockTests: XCTestCase {
+    func testStartupChecksDevicePoliciesOffMainAndKeepsHistoryLocked() async throws {
+        let suite = "HistoryLockTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var boundary = HistoryLock.Boundary.live
+        boundary.defaults = defaults
+        boundary.forgetPIN = {}
+        boundary.biometrics = {
+            XCTAssertFalse(Thread.isMainThread, "Checking biometric availability must not block launch")
+            return .usable
+        }
+        boundary.passcodeSet = {
+            XCTAssertFalse(Thread.isMainThread, "Checking passcode availability must not block launch")
+            return true
+        }
+        var grants: [Bool] = []
+        let lock = HistoryLock(boundary: boundary, agentGrantChanged: { grants.append($0) })
+        XCTAssertFalse(lock.unlocked)
+        NotificationCenter.default.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        let measured = expectation(description: "The startup biometric assessment was published")
+        let subscription = lock.$biometrics.filter(\.ready).first().sink { _ in measured.fulfill() }
+        await fulfillment(of: [measured], timeout: 3)
+        subscription.cancel()
+        XCTAssertEqual(lock.state, .deviceLocked)
+        XCTAssertFalse(grants.contains(true))
+    }
+
     func testOnlyTheSystemPromptOpensHistoryAndTheGrantFollowsIt() async {
         let phone = Phone()
         var grants: [Bool] = []
@@ -69,6 +97,7 @@ final class HistoryLockTests: XCTestCase {
         let phone = Phone()
         phone.biometrics = .unavailable
         let lock = phone.launch()
+        await lock.waitForAssessment()
         XCTAssertTrue(lock.needsRiskAcknowledgement)
         let early = await lock.open()
         XCTAssertFalse(early)
@@ -93,6 +122,7 @@ final class HistoryLockTests: XCTestCase {
         phone.biometrics = .unavailable
         phone.passcodeSet = false
         let lock = phone.launch()
+        await lock.waitForAssessment()
         XCTAssertEqual(lock.state, .unavailable)
         let opened = await lock.open()
         XCTAssertFalse(opened)
@@ -126,8 +156,15 @@ final class HistoryLockTests: XCTestCase {
 /// An iPhone with its Face ID, passcode, system prompt and Poki's settings in memory.
 @MainActor
 private final class Phone {
-    var biometrics = HistoryLock.Biometrics.usable
-    var passcodeSet = true
+    private let availability = OSAllocatedUnfairLock(initialState: (biometrics: HistoryLock.Biometrics.usable, passcode: true))
+    var biometrics: HistoryLock.Biometrics {
+        get { availability.withLock { $0.biometrics } }
+        set { availability.withLock { $0.biometrics = newValue } }
+    }
+    var passcodeSet: Bool {
+        get { availability.withLock { $0.passcode } }
+        set { availability.withLock { $0.passcode = newValue } }
+    }
     var passes = true
     var evaluate: (() async -> Bool)?
     var asked: [(reason: String, passcode: Bool)] = []
@@ -141,8 +178,8 @@ private final class Phone {
 
     func launch(agentGrantChanged: ((Bool) -> Void)? = nil) -> HistoryLock {
         HistoryLock(boundary: HistoryLock.Boundary(
-            biometrics: { [self] in biometrics },
-            passcodeSet: { [self] in passcodeSet },
+            biometrics: { [availability] in availability.withLock { $0.biometrics } },
+            passcodeSet: { [availability] in availability.withLock { $0.passcode } },
             evaluate: { [self] reason, passcode in
                 asked.append((reason, passcode))
                 if let evaluate { return await evaluate() }
