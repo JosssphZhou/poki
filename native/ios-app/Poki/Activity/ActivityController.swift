@@ -207,15 +207,16 @@ final class ActivityController {
         finishTimer?.cancel(); foldTimer?.cancel(); eventTimer?.cancel()
         if Self.runPhases.contains(state.phase) { logRun("cut off by ending the Live Activity") }
         worker?.cancel(); worker = nil; plainWaiting = false
-        guard let activity else { return tail }
+        let endingActivity = activity
         clearActivity()
         // A finished run or a problem stays on the Lock Screen with its final content for a while (HIG:
         // end at once, keep the outcome readable); anything else goes at once.
-        let final: ActivityContent<PokiState>? = state.phase.isRunOutcome || state.phase == .problem
+        let final: ActivityContent<PokiState>? = endingActivity != nil && (state.phase.isRunOutcome || state.phase == .problem)
             ? Self.fittedState(state).map { ActivityContent(state: $0, staleDate: nil, relevanceScore: 0) } : nil
         let policy = dismissalPolicy ?? (final == nil ? .immediate : .after(.now.addingTimeInterval(15 * 60)))
         state.guide = nil; state.pin = nil; state.since = nil; state.event = nil; state.previous = nil; state.question = nil
         state.stepCount = 0; state.failedCount = 0; state.failedSteps = nil; state.endedAt = nil; state.decision = nil; state.plan = nil
+        guard let activity = endingActivity else { return tail }
         let previous = tail
         tail = Task { await previous?.value; await activity.end(final, dismissalPolicy: policy) }
         return tail
