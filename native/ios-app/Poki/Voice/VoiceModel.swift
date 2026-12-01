@@ -164,6 +164,7 @@ enum VoiceError: LocalizedError {
     case timeout(String)
     /// The connection was set up but no network path to OpenAI opened (the ICE state at the end).
     case noPath(String)
+    case dataChannelTimeout(String)
     /// WebRTC on this iPhone could not make a connection, or could not offer one.
     case noWebRTC, noOffer
 
@@ -177,6 +178,7 @@ enum VoiceError: LocalizedError {
         case .appAudioNeedsKeyOrBridge: "Ask about App Audio isn't available with ChatGPT sign-in alone. Add an API key or voice bridge, or stop listening to app audio to keep using ChatGPT voice."
         case .timeout(let what): "\(what) took too long."
         case .noPath: "The voice connection could not reach OpenAI over this network. Check Wi-Fi or cellular, or a VPN or proxy app that blocks calls, then try again."
+        case .dataChannelTimeout: "The voice service answered, but its data channel did not open in time. Check the network, then try again."
         case .noWebRTC: "WebRTC could not start"
         case .noOffer: "WebRTC made no connection offer."
         }
@@ -193,6 +195,7 @@ enum VoiceError: LocalizedError {
         case .appAudioNeedsKeyOrBridge: AppLocalization.text(LocalizedStringResource("Ask about App Audio isn't available with ChatGPT sign-in alone. Add an API key or voice bridge, or stop listening to app audio to keep using ChatGPT voice."))
         case .timeout(let what): AppLocalization.text(LocalizedStringResource("\(what) took too long."))
         case .noPath: AppLocalization.text(LocalizedStringResource("The voice connection could not reach OpenAI over this network. Check Wi-Fi or cellular, or a VPN or proxy app that blocks calls, then try again."))
+        case .dataChannelTimeout: AppLocalization.text(LocalizedStringResource("The voice service answered, but its data channel did not open in time. Check the network, then try again."))
         case .noWebRTC: AppLocalization.text(LocalizedStringResource("WebRTC could not start"))
         case .noOffer: AppLocalization.text(LocalizedStringResource("WebRTC made no connection offer."))
         }
@@ -968,7 +971,11 @@ final class VoiceModel {
             localTools = Set(token.local_tools)
             if subscription {
                 try await link.connectLive(microphone: microphone, direct: direct) { sdp in
-                    try await codex.start(offer: sdp)
+                    do {
+                        return try await codex.start(offer: sdp)
+                    } catch CodexVoice.Failure.timedOut {
+                        throw VoiceLink.Failure.signallingTimeout
+                    }
                 }
             } else if usesLive {
                 if let key { liveScreenDescription = { try await VoiceDirect.describeLiveScreen($0, apiKey: key) } }
@@ -1009,14 +1016,10 @@ final class VoiceModel {
             if cancelClaimedSessionIfNeeded() { return nil }
             transcript = ("voice-\(UUID().uuidString.prefix(8).lowercased())", Date(), lines.count)
             if microphone { holdingMicrophone = true }
-            if subscription {
-                lastActivity = time.now()
-                watchForStall(session: number)
-            }
             do {
                 let first = openingLink ?? makeLink(attempt: 1, direct: false)
                 try await connect(first, token, direct: false)
-            } catch VoiceError.noPath {
+            } catch VoiceError.noPath, VoiceError.dataChannelTimeout {
                 // No path opened: once more, off VPN interfaces (Poki's loopback, a proxy
                 // app) and with a fresh key, before telling the owner.
                 guard number == session else { return nil }
@@ -1069,7 +1072,8 @@ final class VoiceModel {
                 return nil
             }
             log.add("voice", "could not connect: \(error.localizedDescription)")
-            if startOpeningDictation() {
+            let inputUnavailable = error as? VoiceLink.Failure == .microphoneUnavailable
+            if !inputUnavailable, startOpeningDictation() {
                 // Return control to Shortcuts so the owner can run Poki Anytime again.
                 if !waitsForOpeningDictation { await openingDictation?.value }
                 return number
@@ -1080,10 +1084,10 @@ final class VoiceModel {
             if subscription {
                 endSession()
             } else {
-                closeConnection("could not connect")
+                endVoiceConnection()
                 holdingMicrophone = false
             }
-            setLost(captureOpening ? Self.openingAudioUnsent : VoiceError.reason(for: error), session: number)
+            setLost(captureOpening && !inputUnavailable ? Self.openingAudioUnsent : VoiceError.reason(for: error), session: number)
             needsChatGPTSignIn = error as? CodexVoice.Failure == .signIn
             return number
         }
@@ -1427,6 +1431,7 @@ final class VoiceModel {
     /// background). A lost event, or an error that names no request, would otherwise leave the microphone on.
     private func watchForStall(session number: Int) {
         stallWatch?.cancel()
+        guard connectionOpen else { return }
         stallWatch = Task { [weak self, time] in
             var wait = self?.stallLeft() ?? .zero
             while true {
@@ -1722,12 +1727,14 @@ final class VoiceModel {
             finishLiveClose(reason, confirmed: confirmed)
             return
         }
-        if !confirmed, startOpeningDictation() { return }
+        let inputUnavailable = link?.failure as? VoiceLink.Failure == .microphoneUnavailable
+        let inputMessage = inputUnavailable ? link?.failure?.localizedDescription : nil
+        if !confirmed, !inputUnavailable, startOpeningDictation() { return }
         if usesLive && ready { logLiveClose(reason, confirmed: confirmed) }
         endSession()
         session += 1
-        setLost(lostMessage ?? TalkState.connectionLost, session: number)
-        lines.append(VoiceLine(role: .note, text: note ?? AppLocalization.text(LocalizedStringResource("Connection lost. Nothing is sent again. Talk again to hear how running steps ended."))))
+        setLost(lostMessage ?? inputMessage ?? TalkState.connectionLost, session: number)
+        lines.append(VoiceLine(role: .note, text: note ?? inputMessage ?? AppLocalization.text(LocalizedStringResource("Connection lost. Nothing is sent again. Talk again to hear how running steps ended."))))
         endTranscript()
         log.add("voice", "connection lost: \(reason)")
     }
