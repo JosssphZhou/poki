@@ -433,7 +433,7 @@ final class AppModel {
          automation: InProcessAutomation = PKInProcess.shared(), transport: HTTPTransport? = nil,
          systemVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
          requiresDiskImageCheck: Bool? = nil, imageMounted: @escaping () -> Bool = { AppModel.localDDIMounted },
-         localVPNAvailable: Bool? = nil, codex: (any SubscriptionVoice)? = nil, storage: PokiStorage? = nil) {
+         localVPNAvailable: Bool? = nil, codex: (any SubscriptionVoice)? = nil, storage: PokiStorage? = nil, activity: ActivityController? = nil) {
         let resolvedStorage = storage ?? .live
         self.storage = resolvedStorage
         self.setup = SetupState.load(storage: resolvedStorage)
@@ -447,7 +447,7 @@ final class AppModel {
         ActivityController.endAll()
         self.localVPNAvailableOverride = localVPNAvailable
         self.imageMounted = imageMounted
-        self.activity = ActivityController()
+        self.activity = activity ?? ActivityController()
         self.automation = automation
         self.idleSessionPolicy = .forSystem(systemVersion)
         // iOS 27 lets a relaunched Poki open automation without the passcode while the boot's allowance
@@ -2603,7 +2603,8 @@ final class AppModel {
         handoffDone(id: id)
     }
 
-    private func handoffDone(id: String) {
+    func handoffDone(id: String) {
+        guard activity.state.handoff?.id == id else { return }
         log.add("handoff", "done by the owner: \(id)")
         if id == Self.runnerPasscodeHandoff {
             // The runner's own launch: the launcher notices by itself when the runner answers.
