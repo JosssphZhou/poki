@@ -135,8 +135,80 @@ final class PiLoop {
             return sessionID
         case .custom:
             return URL(string: model.baseUrl)?.host?.lowercased() == "api.openai.com" ? sessionID : nil
-        case .anthropic, .deepseek, .gemini, .openrouter:
+        case .deepseek:
+            // DeepSeek caches matching prefixes automatically, without a session key.
+            // Its Chat Completions API does not document OpenAI's prompt_cache_key.
+            // https://api-docs.deepseek.com/guides/kv_cache/
             return nil
+        case .anthropic, .gemini, .openrouter:
+            return nil
+        }
+    }
+
+    /// Keep four to seven results intact, one older batch brief, and the latest image
+    /// known at the batch boundary. Its text stays brief even after it leaves the window.
+    /// Positions distinguish repeated call IDs; call/result pairs are evicted together.
+    /// Batches change every four results so appending a turn keeps the sent prefix stable.
+    private nonisolated static func windowedToolResults(_ messages: [PiSwiftAI.Message]) -> [PiSwiftAI.Message] {
+        let results = messages.enumerated().compactMap { index, message -> (index: Int, result: ToolResultMessage)? in
+            if case .toolResult(let result) = message { return (index, result) }
+            return nil
+        }
+        let batchSize = 4
+        guard results.count >= batchSize * 2 else { return messages }
+        let fullStart = ((results.count - batchSize) / batchSize) * batchSize
+        let briefStart = max(0, fullStart - batchSize)
+        var evicted = Set(results.prefix(briefStart).map(\.index))
+        var abbreviated = Set(results[briefStart..<fullStart].map(\.index))
+        let imageIndex = results.prefix(fullStart + batchSize).last(where: { item in
+            item.result.content.contains { if case .image = $0 { return true }; return false }
+        })?.index
+        if let imageIndex, evicted.remove(imageIndex) != nil { abbreviated.insert(imageIndex) }
+
+        var pending: [String: [(message: Int, block: Int)]] = [:]
+        var evictedCalls: [Int: Set<Int>] = [:]
+        for (index, message) in messages.enumerated() {
+            switch message {
+            case .assistant(let assistant):
+                for (blockIndex, block) in assistant.content.enumerated() {
+                    if case .toolCall(let call) = block { pending[call.id, default: []].append((index, blockIndex)) }
+                }
+            case .toolResult(let result):
+                guard let call = pending[result.toolCallId]?.first else { continue }
+                pending[result.toolCallId]?.removeFirst()
+                if evicted.contains(index) { evictedCalls[call.message, default: []].insert(call.block) }
+            default:
+                break
+            }
+        }
+        return messages.enumerated().compactMap { index, message in
+            switch message {
+            case .assistant(var assistant):
+                if let removed = evictedCalls[index] {
+                    let content = assistant.content.enumerated().filter { !removed.contains($0.offset) }.map(\.element)
+                    if !content.contains(where: { if case .toolCall = $0 { return true }; return false }) { return nil }
+                    assistant.content = content
+                }
+                return .assistant(assistant)
+            case .toolResult(var result):
+                if evicted.contains(index) { return nil }
+                if abbreviated.contains(index) {
+                    let text = result.content.compactMap { block -> String? in
+                        if case .text(let text) = block { return text.text }
+                        return nil
+                    }.joined(separator: "\n")
+                    let brief = text.count > 512
+                        ? String(text.prefix(384)) + "\n[Older tool output abbreviated]\n" + String(text.suffix(128))
+                        : text
+                    let images = index == imageIndex
+                        ? result.content.filter { if case .image = $0 { return true }; return false } : []
+                    result.content = [.text(TextContent(text: brief))] + images
+                    result.details = nil
+                }
+                return .toolResult(result)
+            default:
+                return message
+            }
         }
     }
 
@@ -225,32 +297,7 @@ final class PiLoop {
                     guard case .toolResult(let result) = message else { return message }
                     return .toolResult(grants.validated(result, revision: revision))
                 }
-                let isPicture: (ContentBlock) -> Bool = { block in
-                    if case .image = block { return true }
-                    return false
-                }
-                var keptObservationPicture = false
-                var keptRetrievedPicture = false
-                for index in messages.indices.reversed() {
-                    guard case .toolResult(var result) = messages[index] else { continue }
-                    let keep: Bool
-                    switch result.toolName {
-                    case "look", "do":
-                        guard result.content.contains(where: isPicture) else { continue }
-                        keep = !keptObservationPicture
-                        keptObservationPicture = true
-                    case "get_screenshot":
-                        guard result.content.contains(where: isPicture) else { continue }
-                        keep = !keptObservationPicture && !keptRetrievedPicture
-                        keptRetrievedPicture = true
-                    default:
-                        continue
-                    }
-                    if !keep {
-                        result.content.removeAll(where: isPicture)
-                        messages[index] = .toolResult(result)
-                    }
-                }
+                messages = Self.windowedToolResults(messages)
                 if let index = messages.indices.first, case .system(var system) = messages[index],
                    case .text(let text) = system.content {
                     system.content = .text(Harness.historyInstructions(text, allowed: allowed))
