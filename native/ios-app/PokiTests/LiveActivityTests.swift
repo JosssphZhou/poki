@@ -464,17 +464,11 @@ final class LiveActivityTests: XCTestCase {
     }
 
     func testLiveActivityLeavesUpdateNotificationsIntact() async throws {
-        let started = ContinuousClock.now
-        print("[DEBUG-notification-phase] update test began")
         try await withFinishWindow(dynamicIsland: true) {
-            print("[DEBUG-notification-phase] finish window ready elapsed=\(ContinuousClock.now - started)")
             try await withSessionApp { app, activities in
-                print("[DEBUG-notification-phase] session fixture ready elapsed=\(ContinuousClock.now - started)")
                 app.becameActive()
                 app.startSession()
-                print("[DEBUG-notification-phase] starting chat activity elapsed=\(ContinuousClock.now - started)")
                 await app.chatTaskBegan()
-                print("[DEBUG-notification-phase] chat activity returned elapsed=\(ContinuousClock.now - started)")
                 let activity = try XCTUnwrap(activities().first)
                 XCTAssertEqual(activity.activityState, .active)
 
@@ -533,21 +527,15 @@ final class LiveActivityTests: XCTestCase {
                 signer.phone = { ["device_address": "127.0.0.1", "pairing_file": pairing.path, "host_name": "Poki"] }
 
                 let installing = Task {
-                    print("[DEBUG-notification-phase] installation task began elapsed=\(ContinuousClock.now - started)")
                     await signer.install()
-                    print("[DEBUG-notification-phase] installation task returned elapsed=\(ContinuousClock.now - started)")
                 }
-                print("[DEBUG-notification-phase] waiting for installation connection elapsed=\(ContinuousClock.now - started)")
                 try await hold.waitForConnection()
-                print("[DEBUG-notification-phase] reading pending notices elapsed=\(ContinuousClock.now - started)")
                 let pending = await UNUserNotificationCenter.current().pendingNotificationRequests()
-                print("[DEBUG-notification-phase] pending notices returned count=\(pending.count) elapsed=\(ContinuousClock.now - started)")
                 let reopen = try XCTUnwrap(pending.first { $0.identifier == updateID },
                                            "Update reopen notification must remain scheduled while a Dynamic Island activity runs")
                 XCTAssertEqual(reopen.content.title, "Poki Was Updated")
                 hold.closeAll()
                 await installing.value
-                print("[DEBUG-notification-phase] installation await completed elapsed=\(ContinuousClock.now - started)")
             }
         }
     }
@@ -735,17 +723,12 @@ final class LiveActivityTests: XCTestCase {
 
     private func withFinishWindow(dynamicIsland: Bool, _ body: () async throws -> Void) async throws {
         let center = UNUserNotificationCenter.current()
-        let started = ContinuousClock.now
-        print("[DEBUG-notification-phase] reading notification settings")
         let settings = await center.notificationSettings()
-        print("[DEBUG-notification-phase] settings returned status=\(settings.authorizationStatus.rawValue) elapsed=\(ContinuousClock.now - started)")
         switch settings.authorizationStatus {
         case .authorized, .provisional, .ephemeral:
             break
         default:
-            print("[DEBUG-notification-phase] requesting provisional authorization elapsed=\(ContinuousClock.now - started)")
             _ = try await center.requestAuthorization(options: [.provisional])
-            print("[DEBUG-notification-phase] authorization returned elapsed=\(ContinuousClock.now - started)")
         }
         var windowScene: UIWindowScene?
         for _ in 0..<1500 where windowScene == nil {

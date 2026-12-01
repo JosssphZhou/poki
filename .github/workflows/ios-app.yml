@@ -266,7 +266,8 @@ jobs:
     if: inputs.job == '' || inputs.job == 'all' || inputs.job == 'app'
     # Poki uses iOS 27 SDK APIs (WKNavigationAction.mainFrameNavigation) and needs Xcode 27, matching build-ipa.
     runs-on: xcode-27
-    timeout-minutes: 105
+    # Packaging and full simulator coverage share this job, including the final iPad smoke check.
+    timeout-minutes: 135
     steps:
       - uses: actions/checkout@v4
         with: { ref: "${{ inputs.ref }}" }
@@ -558,7 +559,8 @@ jobs:
       # The app's own logic against a fake launcher: tunnel loss named to the agent, pairing
       # refusal and acceptance, the agent's view of the runner.
       - name: App unit tests (simulator)
-        timeout-minutes: 30
+        # Native startup and the complete serial suite share this step's budget.
+        timeout-minutes: 45
         env:
           APP_TESTS: ${{ inputs.app_tests || 'All' }}
         run: |
