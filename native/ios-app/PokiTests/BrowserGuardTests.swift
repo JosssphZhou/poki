@@ -101,12 +101,8 @@ final class BrowserGuardTests: XCTestCase {
         let pages = try PageServer(pages: [
             "/first": "<html><title>First</title></html>",
             "/second": "<html><title>Second</title></html>",
-        ], logRequests: true)
+        ])
         let browser = PokiBrowser()
-        browser.didAllowMainFrameForTesting = {
-            print("[DEBUG-browser-fresh] allowed serverElapsed=\(pages.elapsed)")
-        }
-        defer { browser.didAllowMainFrameForTesting = nil }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
@@ -121,15 +117,10 @@ final class BrowserGuardTests: XCTestCase {
             previousWindow?.makeKey()
         }
         XCTAssertTrue(browser.webView.window === window, "The browser fixture must be displayed before loading a page")
-        let preparationStarted = ContinuousClock.now
-        print("[DEBUG-browser-fresh] preparing serverElapsed=\(pages.elapsed)")
         let documentState = try await browser.webView.evaluateJavaScript("document.readyState") as? String
-        print("[DEBUG-browser-fresh] document=\(String(describing: documentState)) elapsed=\(ContinuousClock.now - preparationStarted) serverElapsed=\(pages.elapsed)")
         XCTAssertEqual(documentState, "complete", "The fixture's new content process must answer before testing navigation")
         let first = try XCTUnwrap(URL(string: "http://127.0.0.1:\(pages.port)/first"))
-        let opened = ContinuousClock.now
         await browser.open(first)
-        print("[DEBUG-browser-fresh] opened elapsed=\(ContinuousClock.now - opened) serverElapsed=\(pages.elapsed)")
         XCTAssertEqual(browser.url?.path, "/first",
                        "WebKit URL: \(String(describing: browser.webView.url)); loading: \(browser.isLoading)/\(browser.webView.isLoading); local fixtures: \(BrowserAddress.allowsLocal)")
         browser.taskStopped()
@@ -209,13 +200,8 @@ final class BrowserGuardTests: XCTestCase {
         let pages = try PageServer(pages: [
             "/first": "<html><title>First fixture</title><body>First result</body></html>",
             "/second": "<html><title>Second fixture</title><body>Second result</body></html>",
-        ], logRequests: true)
+        ])
         let browser = PokiBrowser.shared
-        let previousPolicyObserver = browser.didAllowMainFrameForTesting
-        browser.didAllowMainFrameForTesting = {
-            print("[DEBUG-browser-policy] allowed serverElapsed=\(pages.elapsed)")
-        }
-        defer { browser.didAllowMainFrameForTesting = previousPolicyObserver }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let previousFrame = browser.webView.frame
@@ -238,31 +224,11 @@ final class BrowserGuardTests: XCTestCase {
             let path = index.isMultiple(of: 2) ? "/first" : "/second"
             let expected = index.isMultiple(of: 2) ? "First result" : "Second result"
             let started = ContinuousClock.now
-            print("[DEBUG-browser-cycle] opening iteration=\(index) serverElapsed=\(pages.elapsed) path=\(path) isOpen=\(browser.isOpen) browserURL=\(browser.url?.absoluteString ?? "nil") webKitURL=\(browser.webView.url?.absoluteString ?? "nil") loading=\(browser.isLoading)/\(browser.webView.isLoading)")
             let answer = await WebTools.perform("web_open", arguments: Self.json(["url": "http://127.0.0.1:\(pages.port)\(path)"]))
             let diagnostic = "Iteration: \(index); requested: \(path); expected: \(expected); elapsed: \(ContinuousClock.now - started); isOpen: \(browser.isOpen)\n\(answer.text)\nBrowser URL: \(browser.url?.absoluteString ?? "nil"); WebKit URL: \(browser.webView.url?.absoluteString ?? "nil"); loading: \(browser.isLoading)/\(browser.webView.isLoading); fixture window: \(browser.webView.window === window); frame: \(browser.webView.frame)"
-            print("[DEBUG-browser-cycle] answered \(diagnostic)")
             XCTAssertFalse(answer.isError, diagnostic)
             XCTAssertTrue(answer.text.contains(expected), diagnostic)
-            if index == 0 {
-                let configuration = URLSessionConfiguration.ephemeral
-                configuration.timeoutIntervalForRequest = 5
-                configuration.timeoutIntervalForResource = 5
-                let session = URLSession(configuration: configuration)
-                defer { session.invalidateAndCancel() }
-                let controlURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(pages.port)/first"))
-                let controlStarted = ContinuousClock.now
-                print("[DEBUG-browser-http-control] starting serverElapsed=\(pages.elapsed)")
-                do {
-                    let (data, response) = try await session.data(from: controlURL)
-                    print("[DEBUG-browser-http-control] completed status=\((response as? HTTPURLResponse)?.statusCode ?? 0) expectedBody=\(String(decoding: data, as: UTF8.self).contains("First result")) elapsed=\(ContinuousClock.now - controlStarted) serverElapsed=\(pages.elapsed)")
-                } catch {
-                    let error = error as NSError
-                    print("[DEBUG-browser-http-control] failed domain=\(error.domain) code=\(error.code) elapsed=\(ContinuousClock.now - controlStarted) serverElapsed=\(pages.elapsed)")
-                }
-            }
             browser.close()
-            print("[DEBUG-browser-cycle] closed iteration=\(index) isOpen=\(browser.isOpen) browserURL=\(browser.url?.absoluteString ?? "nil") webKitURL=\(browser.webView.url?.absoluteString ?? "nil") loading=\(browser.isLoading)/\(browser.webView.isLoading)")
         }
 
         let cleared = expectation(description: "Closing replaces the page with an empty document")
@@ -696,16 +662,12 @@ final class PageServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "page-server")
     private let pages: [String: String]
     private let delayedPath: String?
-    private let logRequests: Bool
-    private let started = ContinuousClock.now
 
     var port: UInt16 { listener.port?.rawValue ?? 0 }
-    var elapsed: Duration { ContinuousClock.now - started }
 
-    init(pages: [String: String], delayedPath: String? = nil, logRequests: Bool = false) throws {
+    init(pages: [String: String], delayedPath: String? = nil) throws {
         self.pages = pages
         self.delayedPath = delayedPath
-        self.logRequests = logRequests
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -721,7 +683,6 @@ final class PageServer: @unchecked Sendable {
     }
 
     private func serve(_ connection: NWConnection) {
-        if logRequests { print("[DEBUG-page-server] accepted port=\(port) elapsed=\(ContinuousClock.now - started)") }
         connection.start(queue: queue)
         read(connection, Data())
     }
@@ -732,20 +693,12 @@ final class PageServer: @unchecked Sendable {
             let received = received + (data ?? Data())
             if received.range(of: Data("\r\n\r\n".utf8)) != nil {
                 let path = String(decoding: received.prefix(64), as: UTF8.self).split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-                if self.logRequests { print("[DEBUG-page-server] headers port=\(self.port) path=\(path) elapsed=\(ContinuousClock.now - self.started)") }
                 let body = self.pages[path] ?? ""
                 let status = self.pages[path] == nil ? "404 Not Found" : "200 OK"
                 let head = "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
                 let response = Data((head + body).utf8)
-                let logRequests = self.logRequests
-                let started = self.started
-                let port = self.port
                 let send: @Sendable () -> Void = {
-                    if logRequests { print("[DEBUG-page-server] sending port=\(port) path=\(path) bytes=\(response.count) elapsed=\(ContinuousClock.now - started)") }
-                    connection.send(content: response, completion: .contentProcessed { error in
-                        connection.cancel()
-                        if logRequests { print("[DEBUG-page-server] send callback port=\(port) path=\(path) error=\(String(describing: error)) elapsed=\(ContinuousClock.now - started)") }
-                    })
+                    connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
                 }
                 if path == self.delayedPath {
                     self.queue.asyncAfter(deadline: .now() + 2, execute: send)
