@@ -63,6 +63,13 @@ The table shows each package's declared license. For the MCP SDK, see the retain
 | `sharp` | 0.35.5 | Apache-2.0 | [github.com/lovell/sharp](https://github.com/lovell/sharp) | regular dependency |
 | `zod` | 4.6.7 | MIT | [github.com/colinhacks/zod](https://github.com/colinhacks/zod) | regular dependency |
 
+## Poki CLI
+
+[Poki CLI](../poki-cli/README.md) has its own [npm lockfile](../poki-cli/package-lock.json).
+It uses [uqr 0.1.3](https://github.com/unjs/uqr) to render terminal pairing codes under the
+[MIT license](../third_party/LICENSE.uqr). The vendored macOS automation helper and its
+license are listed in [Third-party notices](../THIRD_PARTY_NOTICES.md).
+
 ## Rust packages
 
 The usage column identifies the normal/build dependency graph for `poki-native` and the separately built upstream `idevice-tools` package on `aarch64-apple-darwin`. This includes `idevice_id`, another binary from that upstream package. `iOS launcher` marks the graph of PokiLauncher (`native/launcher`) on `aarch64-apple-ios`, which the iPhone app ships. Other targets, optional features and development-only dependencies can resolve additional packages; the lockfiles remain authoritative for them.

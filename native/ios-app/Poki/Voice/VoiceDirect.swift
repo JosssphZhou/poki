@@ -152,7 +152,15 @@ enum VoiceDirect {
 
     static var codexBackendInstructions: String { instructions(live: false, delegated: true) }
 
-    private static func instructions(live: Bool = false, delegated: Bool = false) -> String { """
+    private static func instructions(live: Bool = false, delegated: Bool = false, macTools: MacForwardSessionSnapshot = .unpaired) -> String {
+        let macSection = macTools.isConfigured ? """
+
+
+        # Mac
+        - The user's paired Mac is available through its registered Mac tools. Call the matching Mac tool once for requests targeting the Mac, then speak the verified result returned by the tool.
+        - If a Mac tool reports that the Mac cannot be reached, is unauthorized, or failed, state that failure plainly in one sentence. Never claim success and never retry other addresses.
+        """ : ""
+        return """
     # Role
     You are Poki, a voice assistant that operates the user's iPhone with tools.
 
@@ -178,7 +186,7 @@ enum VoiceDirect {
     # Approvals and stopping
     - Taps that send, pay, delete or call wait for user approval on the phone; if denied, say so in one sentence and do not work around it.
     - Only the user approves with their own finger: never open Poki to tap Allow, Deny or anything else in it.
-    - \(live ? Self.cancellationRule : "If the user tells you to stop or be quiet, stop talking; anything already running finishes and you report its result in one sentence.")
+    - \(live ? Self.cancellationRule : "If the user tells you to stop or be quiet, stop talking; anything already running finishes and you report its result in one sentence.")\(macSection)
     """ }
 
     private static let lockCheck = "Call the appropriate phone tool for the owner's task even if the iPhone is locked. "
@@ -194,7 +202,7 @@ enum VoiceDirect {
         A standalone stop such as “停” stops playback and cancels the current phone task. Call \(cancelCurrentTask) immediately as the only tool for a cancellation request such as “停” or “先别发了”. Wait for a new request before speaking or using phone tools again. A request only to quiet the voice pauses playback. For “在备忘录输入停” or “把停字发过去”, use the normal phone tools to enter or send the requested text.
         Brief acknowledgments such as “嗯” and “好的” leave the current reply and task intact. Report success only after a tool confirms the requested result. Describe pending, uncertain and failed results as they are.
         """
-    private static func tools(live: Bool) -> [[String: Any]] {
+    private static func tools(live: Bool, macTools: MacForwardSessionSnapshot = .unpaired) -> [[String: Any]] {
         let lookMedia = live ? "screenshot description" : "screenshot image"
         return [
             ["type": "function", "name": "get_ios_version", "description": "Read the iPhone model and its iOS version. Changes nothing on the phone.", "parameters": empty],
@@ -204,7 +212,7 @@ enum VoiceDirect {
                             "required": ["app"], "additionalProperties": false]],
             ["type": "function", "name": "do", "description": doDescription + phoneToolGuidance,
              "parameters": ["type": "object", "properties": ["actions": ["type": "array", "items": ["type": "object"]]], "required": ["actions"], "additionalProperties": false]],
-        ]
+        ] + macTools.voiceToolDefinitions()
     }
 
     static var codexTools: [[String: Any]] {
@@ -223,30 +231,31 @@ enum VoiceDirect {
     /// The Realtime session Poki opens: model, instructions, voice, turn detection and tools.
     static var session: [String: Any] { session(in: .live) }
 
-    static func session(in storage: PokiStorage = .live) -> [String: Any] {
-        realtimeSession(for: settingsAccount(in: storage), storage: storage)
+    static func session(in storage: PokiStorage = .live, macTools: MacForwardSessionSnapshot = .unpaired) -> [String: Any] {
+        realtimeSession(for: settingsAccount(in: storage), storage: storage, macTools: macTools)
     }
 
-    private static func realtimeSession(for account: VoiceAccount, storage: PokiStorage = .live) -> [String: Any] {
+    private static func realtimeSession(for account: VoiceAccount, storage: PokiStorage = .live, macTools: MacForwardSessionSnapshot = .unpaired) -> [String: Any] {
         let selected = ModelCatalog.voiceModelID(for: account, storage: storage)
         let voice = VoiceCatalog.voice(for: .realtimeAPI, in: storage)
         return [
             "type": "realtime", "model": account == .openai && selected.hasPrefix("gpt-live-") ? ModelCatalog.voiceRealtime : selected,
-            "instructions": realtimeInstructions, "output_modalities": ["audio"],
+            "instructions": instructions(macTools: macTools), "output_modalities": ["audio"],
             "audio": [
                 "input": ["turn_detection": ["type": "server_vad", "silence_duration_ms": 450, "prefix_padding_ms": 300, "threshold": 0.5, "create_response": account != .openai, "interrupt_response": true],
                           "noise_reduction": ["type": "near_field"], "transcription": ["model": "gpt-4o-mini-transcribe", "language": "zh"]],
                 "output": ["voice": voice.rawValue],
             ],
-            "tools": tools(live: false), "tool_choice": "auto", "parallel_tool_calls": false, "reasoning": ["effort": "low"],
+            "tools": tools(live: false, macTools: macTools), "tool_choice": "auto", "parallel_tool_calls": false, "reasoning": ["effort": "low"],
         ]
     }
 
     static func exchangeLiveOffer(_ sdp: String, model: String, apiKey: String,
-                                  storage: PokiStorage = .live) async throws -> String {
+                                  storage: PokiStorage = .live, macTools: MacForwardSessionSnapshot = .unpaired) async throws -> String {
         let resolvedVoice = VoiceCatalog.voice(for: .realtimeAPI, in: storage)
         let cancelTool: [String: Any] = ["type": "function", "name": cancelCurrentTask, "parameters": empty,
                                          "description": "Stop further steps of the current phone task. Call only for an explicit cancellation request, never for words the user wants quoted, entered or sent. Call it without saying anything first."]
+        let macDelegationNote = macTools.isConfigured ? "\n\nAlso delegate tasks for the user's paired Mac to the backend and report only verified results or failures." : ""
         let live: [String: Any] = [
             "model": model,
             "instructions": """
@@ -257,12 +266,12 @@ enum VoiceDirect {
                 Before delegating a new task, say one short sentence about what you will do. Delegate promptly without waiting for a reply. Report only verified backend results or reported failures.
                 \(spokenTurn)
 
-                Keep speaking through brief acknowledgments (“嗯”, “好的”), leaving the reply and task intact.
+                Keep speaking through brief acknowledgments (“嗯”, “好的”), leaving the reply and task intact.\(macDelegationNote)
                 """,
             "audio": ["output": ["voice": resolvedVoice.rawValue]],
             "delegation": ["type": "responses", "acknowledgement_delay_ms": 800, "responses": [
-                "model": liveBackend, "instructions": instructions(live: true), "tool_choice": "auto",
-                "tools": (tools(live: true) + [cancelTool]).map { $0.merging(["strict": false]) { _, value in value } },
+                "model": liveBackend, "instructions": instructions(live: true, macTools: macTools), "tool_choice": "auto",
+                "tools": (tools(live: true, macTools: macTools) + [cancelTool]).map { $0.merging(["strict": false]) { _, value in value } },
                 "parallel_tool_calls": false, "reasoning": ["effort": "low"],
             ]],
         ]
@@ -309,10 +318,10 @@ enum VoiceDirect {
     }
 
     /// A one-minute Realtime key from the voice account's service, using that account's key.
-    static func token(apiKey: String, account: VoiceAccount? = nil, storage: PokiStorage = .live) async throws -> VoiceBridge.Token {
+    static func token(apiKey: String, account: VoiceAccount? = nil, storage: PokiStorage = .live, macTools: MacForwardSessionSnapshot = .unpaired) async throws -> VoiceBridge.Token {
         let account = account ?? settingsAccount(in: storage)
         guard let base = account.base(in: storage) else { throw VoiceError.noBridge }
-        let session = realtimeSession(for: account, storage: storage)
+        let session = realtimeSession(for: account, storage: storage, macTools: macTools)
         var request = URLRequest(url: base.appending(path: "realtime/client_secrets"), timeoutInterval: 20)
         request.httpMethod = "POST"
         if !apiKey.isEmpty, apiKey != "none" { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
@@ -325,12 +334,12 @@ enum VoiceDirect {
             throw VoiceError.realtime(status, openAIError(json, fallback: "client_secrets \(status)"))
         }
         return VoiceBridge.Token(value: value, model: session["model"] as? String ?? ModelCatalog.voiceRealtime,
-                                 local_tools: localTools, base: base.absoluteString)
+                                 local_tools: localTools + macTools.registeredToolNames, base: base.absoluteString)
     }
 
     static func scrubSecrets(_ text: String) -> String {
         text.replacingOccurrences(
-            of: #"(?i)\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{6,}|(?:sk|rk|pk)-[A-Za-z0-9._*-]{4,}|AIza[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{6,}|gh[pousr]_[A-Za-z0-9_]{6,})"#,
+            of: #"(?i)\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{6,}|poki_[0-9a-f]{8,}\.[A-Za-z0-9._~+/=-]{8,}|(?:sk|rk|pk)-[A-Za-z0-9._*-]{4,}|AIza[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{6,}|gh[pousr]_[A-Za-z0-9_]{6,})"#,
             with: "the API key",
             options: .regularExpression
         )
