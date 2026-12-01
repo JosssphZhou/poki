@@ -97,6 +97,14 @@ You can also call Poki without opening it: press and hold the Action Button to t
 
 More limits, with test results, are in [Verification and known limits](verification.md).
 
+### Recover from a developer image mounted by Xcode
+
+If an automation task on iOS 18 fails with `developer_framework_unavailable` and names `lib_TestingInterop.dylib`, check whether Xcode or another developer tool recently connected to the iPhone. Poki Setup can copy its developer image into Poki while another image remains mounted. Reinstalling Poki does not clear the mounted image.
+
+If Poki Setup has already copied its image, disconnect the USB cable, restart and unlock the iPhone, and reconnect the VPN used for Local Connection. Open Poki and start a task to trigger the runner's image preparation. The Developer Disk Image page can show that the image is downloaded before the runner has made its tools available.
+
+This recovery worked for the iOS 18.7.3 and Xcode 26.3 combination reported in [#852](https://github.com/JosssphZhou/poki/issues/852).
+
 ### Start automation after a restart with Clash Mi
 
 If Poki shows **Turn On Loopback** after an iPhone restart even though Clash Mi is connected, use LocalDevVPN for the first startup of automation.
