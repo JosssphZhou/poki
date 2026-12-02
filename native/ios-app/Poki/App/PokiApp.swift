@@ -82,6 +82,8 @@ struct PokiApp: App {
                     if ProcessInfo.processInfo.arguments.contains("-pokiUITestRecentsFingerprint") {
                         Text(RecentAppPreferences.persistedFingerprint)
                             .font(.caption2).accessibilityIdentifier("fixture.recents.fingerprint")
+                        Text(RecentAppPreferences.fixtureHistoryIsNonempty ? "nonempty" : "empty")
+                            .font(.caption2).accessibilityIdentifier("fixture.recents.history")
                     }
                 }
                 #endif

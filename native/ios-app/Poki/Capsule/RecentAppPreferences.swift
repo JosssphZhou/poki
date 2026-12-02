@@ -6,9 +6,10 @@ import CryptoKit
 enum RecentAppPreferences {
     static let defaults: UserDefaults = {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-pokiUITestDuplicateRecentApps") {
+        if fixtureSuite != nil || ProcessInfo.processInfo.arguments.contains("-pokiUITestDuplicateRecentApps") {
             let suite = fixtureSuite ?? UUID().uuidString
             let defaults = UserDefaults(suiteName: "poki.ui-test.recents." + suite)!
+            guard ProcessInfo.processInfo.arguments.contains("-pokiUITestDuplicateRecentApps") else { return defaults }
             // A unique unlisted ID makes accidental persistence detectable even if Notes was already first.
             let recent = ["com.apple.mobilenotes", "COM.APPLE.MOBILENOTES", "com.apple.mobilenotes", "test.poki.recents." + suite]
             defaults.set(recent, forKey: RecentAppsStore.defaultsKey)
@@ -30,6 +31,10 @@ enum RecentAppPreferences {
     static func cleanFixtureIfRequested() {
         guard ProcessInfo.processInfo.arguments.contains("-pokiUITestCleanupRecents"), let suite = fixtureSuite else { return }
         UserDefaults.standard.removePersistentDomain(forName: "poki.ui-test.recents." + suite)
+    }
+
+    static var fixtureHistoryIsNonempty: Bool {
+        !(defaults.stringArray(forKey: "mentions.recent") ?? []).isEmpty
     }
 
     /// Compare the owner's persisted values across launches without exposing the app IDs in test output.
