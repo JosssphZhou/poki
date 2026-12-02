@@ -165,4 +165,78 @@ final class NativeToolsTests: XCTestCase {
         XCTAssertTrue(reader.isReading)
         XCTAssertEqual(reader.activeUtterance.map(ObjectIdentifier.init), ObjectIdentifier(second))
     }
+
+    func testSpeechOwnerStopsOnlyTheReadingItStarted() {
+        let reader = SpeechReader.shared
+        let owner = SpeechOwner()
+        XCTAssertTrue(reader.start(.text(title: nil, url: nil, body: "A sentence owned by the task."), rate: 0.5, owner: owner))
+        owner.cancel()
+        XCTAssertFalse(reader.isReading, "the task's Stop ends its own reading")
+
+        XCTAssertTrue(reader.start(.text(title: nil, url: nil, body: "A sentence owned by nobody."), rate: 0.5))
+        SpeechOwner().cancel()
+        XCTAssertTrue(reader.isReading, "a reading another caller started is not the task's to stop")
+    }
+
+    func testAStoppedOwnerDoesNotStartAPageReadThatArrivesLate() async throws {
+        let reader = SpeechReader.shared
+        reader.stop()
+        let page = HeldSpeechPage()
+        let owner = SpeechOwner()
+        let reading = Task { await SpeechTools.perform("{}", owner: owner, page: page) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !page.isWaiting, ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertTrue(page.isWaiting, "the page read must be under way")
+
+        owner.cancel()
+        page.release()
+        let answer = await reading.value
+
+        XCTAssertFalse(reader.isReading, "a cancelled task must not start playing the text that arrives late")
+        XCTAssertTrue(answer.text.hasPrefix("empty:"), answer.text)
+    }
+
+    func testReadAloudStopDoesNotStartAPageReadThatArrivesLate() async throws {
+        let reader = SpeechReader.shared
+        reader.stop()
+        let page = HeldSpeechPage()
+        let reading = Task { await SpeechTools.perform("{}", owner: SpeechOwner(), page: page) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !page.isWaiting, ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertTrue(page.isWaiting, "the page read must be under way")
+
+        let stop = await SpeechTools.perform(#"{"action":"stop"}"#)
+        XCTAssertTrue(stop.text.hasPrefix("stopped:"), stop.text)
+        page.release()
+        let answer = await reading.value
+
+        XCTAssertFalse(reader.isReading, "an explicit stop must also keep a pending page read from starting")
+        XCTAssertTrue(answer.text.hasPrefix("empty:"), answer.text)
+    }
+}
+
+/// A page whose text call waits until the test releases it, so a stop can happen while the page read
+/// is under way.
+@MainActor
+private final class HeldSpeechPage: SpeechPage {
+    var isOpen = true
+    var url: URL? = URL(string: "https://example.com/article")
+    var title = "A held article"
+    private(set) var isWaiting = false
+    private var released = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func call(_ body: String, _ arguments: [String: Any]) async throws -> Any? {
+        isWaiting = true
+        if !released {
+            await withCheckedContinuation { continuation = $0 }
+        }
+        return String(repeating: "The held page has a long article to read aloud. ", count: 20)
+    }
+
+    func release() {
+        released = true
+        continuation?.resume()
+        continuation = nil
+    }
 }

@@ -38,15 +38,15 @@ enum NativeTools {
         }
     }
 
-    static func perform(_ name: String, arguments: String) async -> PokiCore.ToolAnswer {
-        await dispatch(name, arguments: arguments)
+    static func perform(_ name: String, arguments: String, speechOwner: SpeechOwner? = nil) async -> PokiCore.ToolAnswer {
+        await dispatch(name, arguments: arguments, speechOwner: speechOwner)
     }
 
-    private static func dispatch(_ name: String, arguments: String) async -> PokiCore.ToolAnswer {
+    private static func dispatch(_ name: String, arguments: String, speechOwner: SpeechOwner?) async -> PokiCore.ToolAnswer {
         switch name {
         case "battery_status": return await BatteryTools.perform(arguments)
         case "clipboard_read": return await ClipboardTools.perform(arguments)
-        case "read_aloud": return await SpeechTools.perform(arguments)
+        case "read_aloud": return await SpeechTools.perform(arguments, owner: speechOwner)
         default:
             return NativeToolAnswer.invalid("unknown native tool \(name); nothing was done")
         }

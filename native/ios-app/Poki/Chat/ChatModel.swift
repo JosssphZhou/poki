@@ -326,6 +326,9 @@ final class ChatModel {
     /// The model's side of the conversation: pi's loop (ESP-177), or for Anthropic and OpenAI with
     /// `-chatEngine direct`, the provider's own API in its own form.
     private var loop: PiLoop?
+    /// The speech this task owns. Stop cancels it, so a reading this task started ends and a page read
+    /// it is waiting for cannot start one later. A task that finishes normally leaves its reading playing.
+    private var speechOwner: SpeechOwner?
     /// For the log's line at the end of each task: when it began, the tool calls, finish_task's verdict.
     private var taskStart = Date()
     private var toolCalls = 0
@@ -673,6 +676,7 @@ final class ChatModel {
             stopAsked = false
             runToken += 1
             let token = runToken
+            speechOwner = SpeechOwner()
             let previous = task
             let capturedImages = lastImages
             task = Task { [weak self] in
@@ -710,6 +714,7 @@ final class ChatModel {
         stopAsked = false
         runToken += 1
         let token = runToken
+        speechOwner = SpeechOwner()
         let previous = task
         task = Task { [weak self] in
             // A stopped task may still be ending its last step: this one starts after it.
@@ -1402,10 +1407,10 @@ final class ChatModel {
         return AppLocalization.text(LocalizedStringResource("I’m stuck on the same screen in \(name). Tell me how to go on."))
     }
 
-    /// Ends the task now, as far as the chat goes: it takes the next message at once, and nothing more
-    /// is sent to the model or the phone. A step under way stops before its next action; the action
-    /// the phone is doing finishes, and until then the chat says Stopping, not Stopped. The next task
-    /// waits for it.
+    /// Ends the task now, as far as the chat goes: it takes the next message at once, nothing more is
+    /// sent to the model or the phone, and a reading this task started stops. A step under way stops
+    /// before its next action; the action the phone is doing finishes, and until then the chat says
+    /// Stopping, not Stopped. The next task waits for it.
     func stop() {
         if isDemo { stopDemo(); return }
         guard running else { return }
@@ -1413,6 +1418,9 @@ final class ChatModel {
         waitingForSplitView = false
         loop?.stop()
         task?.cancel()
+        // Kept (not cleared) through the stop: a tool call that was already on its way still carries
+        // this cancelled owner, so its page read cannot start a reading after the stop.
+        speechOwner?.cancel()
         // A question waiting for its answer holds the task: it ends unanswered.
         endQuestion(nil)
         // A browser step waiting for a page or for the owner ends too.
@@ -1543,7 +1551,10 @@ final class ChatModel {
         awaitingModel = false
         let started = Date()
         let historyRevision = call.name == "screen_history" ? HistoryCapture.agentQueryRevision : nil
-        let rawAnswer = await performCall(call)
+        // Taken before the call: a Stop during it cancels this owner, and the tool refuses to start
+        // a reading with it afterwards.
+        let taskSpeechOwner = speechOwner
+        let rawAnswer = await performCall(call, speechOwner: taskSpeechOwner)
         // Main-actor boundary: validate again after the await before recording or returning
         // any private text. A valid answer may have become stale on the way back from Core.
         let answer = call.name == "screen_history"
@@ -1586,7 +1597,7 @@ final class ChatModel {
         return deliveredAnswer
     }
 
-    private func performCall(_ call: ToolCall) async -> PokiCore.ToolAnswer {
+    private func performCall(_ call: ToolCall, speechOwner: SpeechOwner?) async -> PokiCore.ToolAnswer {
         guard !Task.isCancelled else { return PokiCore.ToolAnswer(text: "Task stopped. Action not executed.", jpeg: nil, isError: true) }
         toolCalls += 1
         if countedScrollReplyQuestion != nil {
@@ -1700,7 +1711,7 @@ final class ChatModel {
             guard !Task.isCancelled else {
                 return PokiCore.ToolAnswer(text: "Task stopped. Action not executed.", jpeg: nil, isError: true)
             }
-            return await NativeTools.perform(name, arguments: call.arguments)
+            return await NativeTools.perform(name, arguments: call.arguments, speechOwner: speechOwner)
         case let name where WebTools.names.contains(name):
             if let refusal = selectRoute(.web) { return refusal }
             let ids = args["used_memory_ids"] as? [String] ?? []

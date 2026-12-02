@@ -3,10 +3,37 @@ import Foundation
 import NaturalLanguage
 import PokiCore
 
+/// The page a reading can come from: its identity and the one script call that returns its text.
+/// Separate from the browser so a reading can be tested with a page that answers while a task stops.
+@MainActor
+protocol SpeechPage: AnyObject {
+    var isOpen: Bool { get }
+    var url: URL? { get }
+    var title: String { get }
+    func call(_ body: String, _ arguments: [String: Any]) async throws -> Any?
+}
+
+extension PokiBrowser: SpeechPage {}
+
+/// The task that asked for a reading. Stopping it stops the reading that task started, and a page read
+/// that task is still waiting for cannot start one when it answers. A reading another caller started,
+/// or one left playing by a task that finished normally, is not stopped.
+@MainActor
+final class SpeechOwner {
+    private(set) var isCancelled = false
+
+    func cancel() {
+        guard !isCancelled else { return }
+        isCancelled = true
+        SpeechReader.shared.stop(ownedBy: self)
+    }
+}
+
 /// Reads an article aloud with AVSpeechSynthesizer. The text comes from Poki's own browser (the page's
 /// main text, captured with its URL and title) or from `text`. Long articles are spoken in chunks; the
 /// page's URL and title are checked between chunks, so a page that changed is not read on as if it
-/// were the same article. Only one reading runs at a time, and `action: stop` stops it.
+/// were the same article. Only one reading runs at a time, and `action: stop` stops it. A reading
+/// outlives the tool call and the task that started it unless its owner stops it.
 enum SpeechTools {
     private static let textLimit = 100_000
 
@@ -22,7 +49,8 @@ enum SpeechTools {
 
     @MainActor private static let reader = SpeechReader.shared
 
-    @MainActor static func perform(_ arguments: String) async -> PokiCore.ToolAnswer {
+    @MainActor static func perform(_ arguments: String, owner: SpeechOwner? = nil,
+                                   page browserPage: (any SpeechPage)? = nil) async -> PokiCore.ToolAnswer {
         let args = ToolArgs(arguments)
         let action = (args.string("action") ?? "start").lowercased()
         if action == "stop" {
@@ -36,29 +64,40 @@ enum SpeechTools {
         if reader.isReading {
             return NativeToolAnswer.ambiguous("something is already being read aloud. Ask the owner whether to stop it first, or call read_aloud with action stop; nothing new was started.")
         }
+        let page = browserPage ?? PokiBrowser.shared
         let source: SpeechReader.Source
+        // The read count before the page call. A stop meanwhile (the owner's Stop, or read_aloud with
+        // action stop) means the text that arrives must not start playing.
+        var waitingSince: Int?
         if let text = args.string("text"), !text.isEmpty {
             guard text.count <= textLimit else {
                 return NativeToolAnswer.invalid("text is longer than \(textLimit) characters; nothing was read. Pass an article text or read a page.")
             }
             source = .text(title: nil, url: nil, body: text)
         } else {
-            let browser = PokiBrowser.shared
-            guard browser.isOpen else {
+            guard page.isOpen else {
                 return NativeToolAnswer.empty("nothing is open in Poki's browser. Open the article with web_open, or pass its text; nothing was read.")
             }
+            let generation = reader.stopCount
+            waitingSince = generation
             let body: String
             do {
-                body = try await browser.call("return (document.body && document.body.innerText) || ''") as? String ?? ""
+                body = try await page.call("return (document.body && document.body.innerText) || ''", [:]) as? String ?? ""
             } catch {
+                if readingWasStopped(owner) {
+                    return NativeToolAnswer.empty("the reading was stopped while the page's text was being read; nothing was read aloud.")
+                }
                 return NativeToolAnswer.failed("the page's text could not be read: \(error.localizedDescription)")
+            }
+            guard !readingWasStopped(owner), generation == reader.stopCount else {
+                return NativeToolAnswer.empty("the reading was stopped while the page's text was being read; nothing was read aloud.")
             }
             // Read the page identity after the call, so a navigation during it cannot pair old text
             // with a new page's title.
-            guard browser.isOpen, let url = browser.url else {
+            guard page.isOpen, let url = page.url else {
                 return NativeToolAnswer.empty("the page closed while its text was being read; nothing was read.")
             }
-            let title = browser.title
+            let title = page.title
             let clean = body.replacingOccurrences(of: #"\n\s*\n\s*\n"#, with: "\n\n", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard clean.count >= 20 else {
@@ -67,13 +106,21 @@ enum SpeechTools {
             let capped = clean.count > textLimit ? String(clean.prefix(textLimit)) : clean
             source = .browser(title: title, url: url, body: capped)
         }
+        guard !readingWasStopped(owner) else {
+            return NativeToolAnswer.empty("the task stopped before the reading began; nothing was read aloud.")
+        }
         let rate = Float(min(1.0, max(0.1, args.double("rate") ?? 0.5)))
-        let started = reader.start(source, rate: rate)
+        let started = reader.start(source, rate: rate, owner: owner, waitingSince: waitingSince)
         guard started else {
             return NativeToolAnswer.unavailable("the speech synthesizer could not start on this iPhone; nothing was read.")
         }
         let title = source.title.map { "“\($0)”" } ?? "the text"
-        return NativeToolAnswer.ok("reading: \(title), \(source.body.count) characters. It continues after this task finishes; call read_aloud with action stop to stop it.")
+        return NativeToolAnswer.ok("reading: \(title), \(source.body.count) characters. It continues after this task finishes unless the owner stops this task; call read_aloud with action stop to stop it.")
+    }
+
+    /// The task that asked for this reading was stopped, or the call's task was cancelled.
+    @MainActor private static func readingWasStopped(_ owner: SpeechOwner?) -> Bool {
+        owner?.isCancelled == true || Task.isCancelled
     }
 }
 
@@ -100,6 +147,10 @@ final class SpeechReader: NSObject, AVSpeechSynthesizerDelegate {
     static let shared = SpeechReader()
     private let synthesizer = AVSpeechSynthesizer()
     private(set) var isReading = false
+    /// The task whose reading is playing; its Stop stops this reading, no other task's Stop does.
+    private(set) var activeOwner: SpeechOwner?
+    /// Every stop advances this. A page read that began before a stop compares it and does not start.
+    private(set) var stopCount = 0
     /// The utterance whose completion may advance this reading. A callback from an older reading
     /// compares against this and is ignored, even after a new reading has started.
     private(set) var activeUtterance: AVSpeechUtterance?
@@ -115,7 +166,9 @@ final class SpeechReader: NSObject, AVSpeechSynthesizerDelegate {
         synthesizer.usesApplicationAudioSession = false
     }
 
-    func start(_ source: Source, rate: Float) -> Bool {
+    func start(_ source: Source, rate: Float, owner: SpeechOwner? = nil, waitingSince generation: Int? = nil) -> Bool {
+        guard !Task.isCancelled, owner?.isCancelled != true else { return false }
+        guard generation == nil || generation == stopCount else { return false }
         let body = source.body
         guard !body.isEmpty else { return false }
         let chunks = Self.chunks(of: body)
@@ -124,6 +177,7 @@ final class SpeechReader: NSObject, AVSpeechSynthesizerDelegate {
         next = 0
         stopped = false
         activeUtterance = nil
+        activeOwner = owner
         self.rate = rate
         sourceIdentity = source
         switch source {
@@ -136,6 +190,8 @@ final class SpeechReader: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func stop() {
+        stopCount += 1
+        activeOwner = nil
         stopped = true
         isReading = false
         chunks = []
@@ -145,11 +201,19 @@ final class SpeechReader: NSObject, AVSpeechSynthesizerDelegate {
         synthesizer.stopSpeaking(at: .immediate)
     }
 
+    /// The owner's Stop: only the reading that owner started ends. A reading another caller started,
+    /// or one left playing by a task that finished normally, has a different owner (or none).
+    func stop(ownedBy owner: SpeechOwner) {
+        guard activeOwner === owner else { return }
+        stop()
+    }
+
     private func speakNext() {
         guard !stopped, isReading else { return }
         guard next < chunks.count else {
             isReading = false
             activeUtterance = nil
+            activeOwner = nil
             return
         }
         let utterance = AVSpeechUtterance(string: chunks[next])
@@ -191,6 +255,7 @@ final class SpeechReader: NSObject, AVSpeechSynthesizerDelegate {
             self.isReading = false
             self.stopped = true
             self.chunks = []
+            self.activeOwner = nil
             self.sourceIdentity = nil
             self.identity = nil
             AppLog.shared.add("speech", "speech was interrupted; reading stopped")
