@@ -41390,34 +41390,34 @@
         }
       }
     },
-    "Open Inbound and tap a routing row that links to VPN & Routing, such as Loopback Address." : {
+    "In Inbound, tap Loopback Address. TestFlight 1.0.20 (237) opens the setting directly." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开入站，轻点可进入「VPN 与路由」的路由项目，例如「回环地址」。"
+            "value" : "打开入站，轻点「回环地址」。TestFlight 1.0.20 (237) 会直接打开该设置。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟入站，點一下可進入「VPN 與路由」的路由項目，例如「環回位址」。"
+            "value" : "開啟入站，點一下「環回位址」。TestFlight 1.0.20 (237) 會直接開啟該設定。"
           }
         }
       }
     },
-    "In VPN & Routing, open Advanced > Tunnel Address > Loopback Address." : {
+    "If the row opens VPN & Routing, go to Advanced > Tunnel Address > Loopback Address." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在「VPN 与路由」中打开「高级 › 隧道地址 › 回环地址」。"
+            "value" : "如果该项目打开「VPN 与路由」，请进入「高级 › 隧道地址 › 回环地址」。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在「VPN 與路由」中開啟「進階 › 通道位址 › 環回位址」。"
+            "value" : "如果該項目開啟「VPN 與路由」，請前往「進階 › 通道位址 › 環回位址」。"
           }
         }
       }

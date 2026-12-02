@@ -102,8 +102,8 @@ More limits, with test results, are in [Verification and known limits](verificat
 In Clash for iOS, use the settings for your active configuration.
 
 1. Open **Configuration Center** and tap the info button next to the active configuration.
-2. Open **Inbound** and tap a routing row that links to **VPN & Routing**, such as **Loopback Address**.
-3. In **VPN & Routing**, open **Advanced > Tunnel Address > Loopback Address**.
+2. Open **Inbound** and tap **Loopback Address**. Clash TestFlight **1.0.20 (237)** was verified to open **Tunnel Address > Loopback Address** directly.
+3. If the row opens **VPN & Routing**, go to **Advanced > Tunnel Address > Loopback Address**. If your version has neither entry, use the YAML method below.
 4. Select **Override**, add `10.7.0.1`, and tap **Save**.
 5. Reconnect Clash and retry **Local Connection** in Poki.
 
