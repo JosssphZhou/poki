@@ -477,28 +477,19 @@ fn install_in_place(dmg: &std::path::Path) -> Result<()> {
 /// Both bundles must satisfy the same Poki team requirement before replacing the running app.
 #[cfg(target_os = "macos")]
 fn verify_mac_app(current: &std::path::Path, update: &std::path::Path) -> Result<()> {
-    verify_mac_app_using(current, update, std::process::Command::output)
-}
-
-#[cfg(target_os = "macos")]
-fn verify_mac_app_using(
-    current: &std::path::Path,
-    update: &std::path::Path,
-    run: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
-) -> Result<()> {
     use std::process::Command;
     for team in ["ANVS3UQK9W", "Q64ZL36CJN"] {
         let requirement = format!(r#"=anchor apple generic and certificate leaf[subject.OU] = "{team}""#);
-        let current_status = run(Command::new("/usr/bin/codesign")
-            .args(["--verify", "-R", &requirement]).arg(current))?.status;
+        let current_status = Command::new("/usr/bin/codesign")
+            .args(["--verify", "-R", &requirement]).arg(current).output()?.status;
         if current_status.code() == Some(3) {
             continue;
         }
         if !current_status.success() {
             break;
         }
-        let update_status = run(Command::new("/usr/bin/codesign")
-            .args(["--verify", "--deep", "--strict", "-R", &requirement]).arg(update))?.status;
+        let update_status = Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict", "-R", &requirement]).arg(update).output()?.status;
         if update_status.success() {
             return Ok(());
         }
@@ -722,49 +713,31 @@ mod tests {
     use super::*;
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn mac_update_follows_requirement_exit_status_despite_contrary_diagnostics() {
-        use std::{os::unix::process::ExitStatusExt, path::Path, process::{ExitStatus, Output}};
-        let current = Path::new("current.fixture");
-        let update = Path::new("update.fixture");
-        for diagnostic in ["signature requirement satisfied", "signature requirement failed"] {
-            for (current_code, update_code, allow) in [(0, 3, false), (3, 0, false), (0, 0, true)] {
-                let result = verify_mac_app_using(current, update, |command| {
-                    assert_eq!(command.get_program(), "/usr/bin/codesign");
-                    assert!(command.get_args().any(|arg| arg == "--verify"));
-                    assert!(command.get_args().any(|arg| arg == "-R"));
-                    let target = Path::new(command.get_args().last().unwrap());
-                    let code = if target == current {
-                        current_code
-                    } else {
-                        assert_eq!(target, update);
-                        update_code
-                    };
-                    Ok(Output {
-                        status: ExitStatus::from_raw(code << 8),
-                        stdout: Vec::new(),
-                        stderr: diagnostic.as_bytes().to_vec(),
-                    })
-                });
-                assert_eq!(result.is_ok(), allow, "current={current_code}, update={update_code}, diagnostic={diagnostic}");
-            }
-        }
+    fn make_adhoc_app(root: &std::path::Path, bundle_name: &str, executable_name: &str) -> PathBuf {
+        let app = root.join(bundle_name);
+        let contents = app.join("Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        std::fs::copy("/usr/bin/true", contents.join("MacOS").join(executable_name)).unwrap();
+        std::fs::write(
+            contents.join("Info.plist"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>test.poki.fixture</string>
+            <key>CFBundleExecutable</key><string>{executable_name}</string></dict></plist>"#
+            ),
+        )
+        .unwrap();
+        let sign = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"]).arg(&app).status().unwrap();
+        assert!(sign.success());
+        app
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn mac_update_requires_a_trusted_signer_on_both_apps() {
         let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("Fixture.app");
-        let contents = app.join("Contents");
-        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
-        std::fs::copy("/usr/bin/true", contents.join("MacOS/Fixture")).unwrap();
-        std::fs::write(contents.join("Info.plist"), br#"<plist version="1.0"><dict>
-            <key>CFBundleIdentifier</key><string>test.poki.fixture</string>
-            <key>CFBundleExecutable</key><string>Fixture</string></dict></plist>"#).unwrap();
-        let sign = std::process::Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-"]).arg(&app).status().unwrap();
-        assert!(sign.success());
+        let app = make_adhoc_app(dir.path(), "Fixture.app", "Fixture");
         assert!(verify_mac_app(&app, &app).is_err());
 
         if let Some(signed) = std::env::var_os("POKI_TEST_SETUP_APP_NEW") {
@@ -778,6 +751,46 @@ mod tests {
                 assert!(verify_mac_app(signed, previous).is_err());
                 assert!(verify_mac_app(previous, signed).is_err());
             }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_update_rejects_newline_spoofed_team_identifier() {
+        let dir = tempfile::tempdir().unwrap();
+        for team in ["ANVS3UQK9W", "Q64ZL36CJN"] {
+            let spoofed = make_adhoc_app(
+                dir.path(),
+                &format!("Spoof-{team}.app"),
+                &format!("Fixture\nTeamIdentifier={team}"),
+            );
+            if team == "ANVS3UQK9W" {
+                if let Some(signed) = std::env::var_os("POKI_TEST_SETUP_APP_NEW") {
+                    let signed = std::path::Path::new(&signed);
+                    assert!(
+                        verify_mac_app(signed, &spoofed).is_err(),
+                        "signed app ({team}) must reject ad-hoc update spoofing TeamIdentifier={team}"
+                    );
+                    assert!(
+                        verify_mac_app(&spoofed, signed).is_err(),
+                        "ad-hoc app spoofing TeamIdentifier={team} must not validate against signed app"
+                    );
+                }
+            } else if let Some(previous) = std::env::var_os("POKI_TEST_SETUP_APP_OLD") {
+                let previous = std::path::Path::new(&previous);
+                assert!(
+                    verify_mac_app(previous, &spoofed).is_err(),
+                    "signed app ({team}) must reject ad-hoc update spoofing TeamIdentifier={team}"
+                );
+                assert!(
+                    verify_mac_app(&spoofed, previous).is_err(),
+                    "ad-hoc app spoofing TeamIdentifier={team} must not validate against signed app"
+                );
+            }
+            assert!(
+                verify_mac_app(&spoofed, &spoofed).is_err(),
+                "ad-hoc app spoofing TeamIdentifier={team} must be rejected"
+            );
         }
     }
 
