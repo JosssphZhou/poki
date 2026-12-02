@@ -162,7 +162,23 @@ enum CustomProviders {
         let configuredModel = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
         let model: String
         if configuredModel.isEmpty {
-            model = (try? await ModelCatalog.fetchCustom(address: endpoint.normalized, key: key))?.first ?? ""
+            do {
+                guard let discovered = try await ModelCatalog.fetchCustom(address: endpoint.normalized, key: key).first else {
+                    return (.modelDiscovery(AppLocalization.text("No chat models were returned. You can enter a model ID manually.")), endpoint.api)
+                }
+                model = discovered
+            } catch is CancellationError {
+                return (.failed(status: nil, reason: nil), endpoint.api)
+            } catch let error as ModelCatalog.DiscoveryError {
+                switch error {
+                case .authentication: return (.badKey(reason: error.message), endpoint.api)
+                case .network: return (.unreachable(reason: error.message), endpoint.api)
+                case .permission, .rateLimited: return (.notAllowed(reason: error.message), endpoint.api)
+                default: return (.modelDiscovery(error.message), endpoint.api)
+                }
+            } catch {
+                return (.unreachable(reason: ModelCatalog.DiscoveryError.network.message), endpoint.api)
+            }
         } else {
             model = configuredModel
         }
