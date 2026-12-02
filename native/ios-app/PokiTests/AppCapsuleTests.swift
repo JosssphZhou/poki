@@ -57,6 +57,12 @@ final class AppCapsuleTests: XCTestCase {
         }
     }
 
+    func testGenericMusicRequestDoesNotNameAppleMusic() {
+        XCTAssertFalse(AppIconStore.bundleIDs(namedIn: "Play some music").contains("com.apple.Music"))
+        XCTAssertEqual(AppIconStore.bundleIDs(namedIn: "Play some music in Apple Music"), ["com.apple.Music"])
+        XCTAssertEqual(AppIconStore.bundleIDs(namedIn: "Open Music"), ["com.apple.Music"])
+    }
+
     func testNetEaseCloudMusicRecognizesCommonChineseShortNames() {
         let music = "com.netease.cloudmusic"
         for name in ["网易云", "網易雲", "网易云音乐", "網易雲音樂"] {
