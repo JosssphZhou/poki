@@ -515,7 +515,19 @@ struct HomePage<Footer: View>: View {
     /// The pill whose menu is open, and where it is on the screen: both rows stand still under it.
     @State private var held: HeldShortcut?
     /// The pill whose Edit popup is open.
-    @State private var editing: HomeShortcut?
+    private enum ShortcutSheet: Identifiable, Equatable {
+        case add
+        case edit(HomeShortcut)
+
+        var id: String {
+            switch self {
+            case .add: "add"
+            case .edit(let shortcut): shortcut.id
+            }
+        }
+    }
+
+    @State private var editing: ShortcutSheet?
     /// Edit was picked from the menu: its popup opens once the menu has gone.
     @State private var editNext: HomeShortcut?
     /// The Edit popup's sentence has the keyboard: the suggestions yield their space, as they do to the
@@ -560,9 +572,16 @@ struct HomePage<Footer: View>: View {
                 // One presentation at a time: the popup waits for the menu to go.
                 .onDisappear { if let next = editNext { editNext = nil; edit(next) } }
         }
-        .fullScreenCover(item: $editing) { shortcut in
-            ShortcutEditor(shortcut: shortcut, typing: { editorTyping = $0 }) { sentence, app in
-                shortcutStore.edit(shortcut, sentence: sentence, app: app)
+        .fullScreenCover(item: $editing) { sheet in
+            switch sheet {
+            case .add:
+                ShortcutEditor(typing: { editorTyping = $0 }) { sentence, app in
+                    shortcutStore.add(sentence: sentence, app: app)
+                }
+            case .edit(let shortcut):
+                ShortcutEditor(shortcut: shortcut, typing: { editorTyping = $0 }) { sentence, app in
+                    shortcutStore.edit(shortcut, sentence: sentence, app: app)
+                }
             }
         }
         .onChange(of: editing) { _, open in if open == nil { editorTyping = false } }
@@ -597,6 +616,15 @@ struct HomePage<Footer: View>: View {
             Spacer(minLength: 24)
             if !writing, !editorTyping {
                 VStack(spacing: 8) {
+                    Button {
+                        showShortcutEditor(.add)
+                    } label: {
+                        Label("Add Shortcut", systemImage: "plus")
+                            .font(.allo(.subheadline, .semibold))
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("shortcut.add")
+                    .disabled(!home || busy)
                     let shortcuts = shortcutStore.shortcuts
                     if typeSize.isAccessibilitySize {
                         ForEach(shortcuts) { idea in shortcut(idea, row: 0) }
@@ -634,9 +662,13 @@ struct HomePage<Footer: View>: View {
 
     /// The Edit popup comes without the cover's slide; its card fades in itself (`ShortcutEditor`).
     private func edit(_ shortcut: HomeShortcut) {
+        showShortcutEditor(.edit(shortcut))
+    }
+
+    private func showShortcutEditor(_ sheet: ShortcutSheet) {
         var still = Transaction()
         still.disablesAnimations = true
-        withTransaction(still) { editing = shortcut }
+        withTransaction(still) { editing = sheet }
     }
 
     /// One row of pills that goes by on its own, slowly and without an end, and that a finger stops,
