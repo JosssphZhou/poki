@@ -11,7 +11,7 @@ enum SettingsVault {
     private static let keys: Set<String> = ["setup", "relayAddress", "relayEnabled", "voiceBridge", "wantsOn", "automationPath", "chatEngine", "appearance", AppLocalization.key, AppInterfaceSize.defaultsKey, WhatsNew.seenVersionKey, ComposerSettingsView.modelKey]
     private static let prefixes = ["chat.", "voice.", "models.", "idleStopSeconds"]
 
-    private static func kept(_ key: String) -> Bool { keys.contains(key) || prefixes.contains { key.hasPrefix($0) } }
+    private static func kept(_ key: String) -> Bool { key == ActivityController.capturePermissionKey || keys.contains(key) || prefixes.contains { key.hasPrefix($0) } }
 
     /// Puts back every kept setting UserDefaults does not have.
     static func restore() {
