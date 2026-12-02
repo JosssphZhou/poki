@@ -572,6 +572,24 @@ final class ScreenHistoryTests: XCTestCase {
     }
 
     /// The chat uses this same validation after its core await and before persisting a call.
+    func testCancelledHistoryReloadDiscardsItsQueuedResult() async {
+        let reading = expectation(description: "History read started")
+        var pending: CheckedContinuation<[HistoryEntry], Never>?
+        let load = Task {
+            await HistoryPage.loadLayout {
+                await withCheckedContinuation {
+                    pending = $0
+                    reading.fulfill()
+                }
+            }
+        }
+        await fulfillment(of: [reading], timeout: 2)
+        load.cancel()
+        pending?.resume(returning: [])
+        let result = await load.value
+        XCTAssertNil(result, "A cancelled view task must not publish a layout")
+    }
+
     func testCompletedHistoryAnswerCannotCrossARevokedChatDeliveryBoundary() async throws {
         try await unlockHistoryForFixture()
         HistoryCapture.shared.enabled = true
