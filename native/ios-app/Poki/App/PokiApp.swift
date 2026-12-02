@@ -31,10 +31,10 @@ struct PokiApp: App {
         // reads what that version left behind, so it runs before the conversations and the model load.
         FieldDictation.keepButtonForUpgrade()
         #if DEBUG
+        RecentAppPreferences.cleanFixtureIfRequested()
         // Only a dedicated UI-test launch flag installs the disposable Memory
         // source records; production launches never write synthetic conversations.
         MemorySourceUITestFixture.installIfRequested()
-        RecentAppPreferences.cleanFixtureIfRequested()
         #endif
         // Whether this phone gets the first run: not when an earlier version was used here. Read before
         // anything this version writes, like the line above.
@@ -76,14 +76,14 @@ struct PokiApp: App {
                 // Body text in Allo wherever a view does not choose a font of its own.
                 .font(.allo(.body))
                 #if DEBUG
+                .overlay { if UserDefaults.standard.string(forKey: "pokiScreen") == "fonts" { FontCompare().background(Color(.systemBackground)) } }
+                .overlay { if UserDefaults.standard.string(forKey: "pokiScreen") == "bear" { BearStage() } }
                 .overlay(alignment: .top) {
                     if ProcessInfo.processInfo.arguments.contains("-pokiUITestRecentsFingerprint") {
                         Text(RecentAppPreferences.persistedFingerprint)
                             .font(.caption2).accessibilityIdentifier("fixture.recents.fingerprint")
                     }
                 }
-                .overlay { if UserDefaults.standard.string(forKey: "pokiScreen") == "fonts" { FontCompare().background(Color(.systemBackground)) } }
-                .overlay { if UserDefaults.standard.string(forKey: "pokiScreen") == "bear" { BearStage() } }
                 #endif
                 .environment(\.startupLog, startupLog)
                 .environment(\.inDuoSplitView, inDuoSplitView)
