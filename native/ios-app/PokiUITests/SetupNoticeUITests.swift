@@ -15,10 +15,16 @@ final class SetupNoticeUITests: XCTestCase {
         capture("Proxy choices", in: app)
 
         let clash = app.buttons["loopback.pick.clash-ios"]
-        XCTAssertTrue(clash.waitForExistence(timeout: 5))
-        if !clash.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !clash.isHittable { app.swipeUp() }
+        XCTAssertTrue(clash.isHittable)
         clash.tap()
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Configuration Center")).firstMatch.waitForExistence(timeout: 5))
+        let configurationCenter = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Configuration Center")).firstMatch
+        for _ in 0..<4 where !configurationCenter.isHittable { app.swipeUp() }
+        XCTAssertTrue(configurationCenter.isHittable)
+
+        let directPath = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "TestFlight 1.0.20 (237)")).firstMatch
+        for _ in 0..<4 where !directPath.isHittable { app.swipeUp() }
+        XCTAssertTrue(directPath.isHittable)
         capture("Clash UI path", in: app)
 
         let copy = app.buttons["loopback.copySnippet"]
