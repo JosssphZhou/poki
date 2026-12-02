@@ -30,7 +30,12 @@ final class MemorySourceNavigationUITests: XCTestCase {
         screenshot(app, name: "Memory Recent Updates before opening row")
         row.tap()
 
-        let source = app.buttons["memory.source.conversation"]
+        // The page can supply its identifier to the buttons inside it. The
+        // fixture's source is the Poki conversation, followed by its timestamp.
+        let source = app.buttons.matching(NSPredicate(
+            format: "identifier IN %@ AND label BEGINSWITH %@",
+            ["memory.source.conversation", "memory.page.about"], "Poki, "
+        )).element
         XCTAssertTrue(source.waitForExistence(timeout: 10), "The actual Memory Source link must appear on the item")
         for _ in 0..<6 where !source.isHittable { app.swipeUp() }
         XCTAssertTrue(source.isHittable, "The owner must be able to tap the actual Source link")
@@ -76,8 +81,13 @@ final class MemorySourceNavigationUITests: XCTestCase {
         app.launchArguments += ["-pokiUITestConversationSearch", "YES",
                                 "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-        let conversations = app.descendants(matching: .any)["details.searchConversations"]
-        XCTAssertTrue(conversations.waitForExistence(timeout: 20), "Settings must show Conversations")
+        XCTAssertTrue(app.buttons["details.done"].waitForExistence(timeout: 20))
+        let conversations = app.buttons["details.searchConversations"]
+        for _ in 0..<4 where !conversations.exists || !conversations.isHittable { app.swipeUp() }
+        guard conversations.exists && conversations.isHittable else {
+            XCTFail("Scrolling Settings must reveal Archived Conversations")
+            return app
+        }
         conversations.tap()
         // On iPhone the native SwiftUI .searchable control can start collapsed.
         // Exercise the owner's pull-to-reveal gesture before treating it as absent.

@@ -4156,7 +4156,6 @@ extension VoiceModelTests {
     func testCancelledTalkHereWaitingOnLiveCloseDoesNotClaimMicActivityOrDisplaceConcurrentStart() async throws {
         let clock = LockedClock(250.0)
         let controlledSleep = ControllableSleep()
-        let lifecycleEvents = TestEventQueue<OpeningAudioRecoveryPolicy.RestartTrigger>()
         let audio = OpeningAudioProbe()
         audio.speechAuthorization = .notDetermined
         audio.zeroInputRecoveryEnabled = true
@@ -4164,7 +4163,6 @@ extension VoiceModelTests {
         audio.startRealCapture = true
         audio.uptime = { clock.read() }
         audio.sleep = { try await controlledSleep.sleep($0) }
-        audio.onLifecycleHandled = { lifecycleEvents.push($0) }
         let h = Harness(openingAudio: audio)
         let activity = ActivityController()
         activity.canStart = { false }
@@ -4257,13 +4255,17 @@ extension VoiceModelTests {
         clock.now = 251.0
         let validGrantMarker = "esp1324-cancelled-waiter-valid-grant-\(UUID().uuidString)"
         AppLog.shared.add("test", validGrantMarker)
+        let interruptionHandled = TestSignal()
+        audio.onLifecycleHandled = { trigger in
+            if trigger == .interruptionEnded { interruptionHandled.signal() }
+        }
         audio.notificationCenter.post(
             name: AVAudioSession.interruptionNotification,
             object: nil,
             userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue]
         )
-        let validTrigger = await lifecycleEvents.next(timeout: .seconds(5), description: "valid start interruption completion")
-        XCTAssertEqual(validTrigger, .interruptionEnded)
+        let handled = await interruptionHandled.wait(description: "valid start interruption completion")
+        XCTAssertTrue(handled)
         let validGrantLogs = Array(AppLog.shared.lines.drop(while: { !$0.hasSuffix(validGrantMarker) }).dropFirst())
         XCTAssertTrue(validGrantLogs.contains(where: { $0.contains("opening audio unit restarted after interruption ended") }))
 

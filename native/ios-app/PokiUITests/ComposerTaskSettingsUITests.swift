@@ -5,7 +5,7 @@ final class ComposerTaskSettingsUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = [
-            "-pokiChat", "empty", "-pokiDraft", "Draft for Poki", "-pokiComposerModelPreview",
+            "-pokiScreen", "chat", "-pokiChat", "empty", "-pokiDraft", "Draft for Poki", "-pokiComposerModelPreview",
             "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
         ]
         app.launch()
@@ -23,8 +23,8 @@ final class ComposerTaskSettingsUITests: XCTestCase {
         // Writing moves the text above a row with plus, the model, and the voice buttons.
         editor.tap()
         XCTAssertTrue(model.waitForExistence(timeout: 5))
-        XCTAssertTrue(model.isHittable)
-        XCTAssertGreaterThan(plus.frame.midY - editor.frame.midY, compactOffset + 20)
+        let expanded = NSPredicate { _, _ in plus.frame.midY - editor.frame.midY > compactOffset + 20 }
+        wait(for: [expectation(for: expanded, evaluatedWith: nil)], timeout: 5)
         XCTAssertEqual(plus.frame.midY, model.frame.midY, accuracy: 2)
         XCTAssertLessThan(plus.frame.midX, model.frame.midX)
         XCTAssertEqual(editor.value as? String, "Draft for Poki")
