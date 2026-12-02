@@ -21,10 +21,13 @@ final class AutomationStartupTests: XCTestCase {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let host = UIHostingController(rootView: RootView().environment(model).environment(chat)
-            .environment(\.locale, AppLocalization.locale))
+            .environment(\.locale, AppLocalization.locale)
+            .transaction { $0.disablesAnimations = true })
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true; model.stopSession() }
+        window.layoutIfNeeded()
+        CATransaction.flush()
         let settings = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             host.presentedViewController?.viewIfLoaded?.window != nil
                 && host.presentedViewController?.isBeingPresented == false
@@ -36,6 +39,8 @@ final class AutomationStartupTests: XCTestCase {
         try capture(window, named: "connection-before-prompt")
 
         model.passcodeHeadsUp = true
+        window.layoutIfNeeded()
+        CATransaction.flush()
         let prompt = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             Self.alert(in: host)?.title == "Enter Your Passcode Next"
         }, object: nil)

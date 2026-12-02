@@ -290,23 +290,23 @@ final class TaskCardSkillTests: XCTestCase {
         window.layoutIfNeeded()
         CATransaction.flush()
 
-        let initialXML = try await waitForXML(containing: "taskcard.flow.live")
-        let initialRect = try XCTUnwrap(try StaticTextElements(initialXML).frames(for: "taskCard.skillUse").first)
-
         // 1. On initial appearance, pixels inside the skill row shift during the 2.5s sweep.
         try await Task.sleep(for: .milliseconds(300))
         let appearFrame1 = captureWindow(window)
         try await Task.sleep(for: .milliseconds(800))
         let appearFrame2 = captureWindow(window)
-        let appearDiff = try SkillRowPixels.meanForegroundDifference(appearFrame1, appearFrame2, rect: initialRect)
-        XCTAssertGreaterThan(appearDiff, 0.05,
-                             "Initial skill row appearance must visibly flow across the 2.5s sweep (diff=\(appearDiff))")
 
         // 2. After the 2.5s sweep completes, consecutive frames stay steady on the static 6-stop rainbow.
         try await Task.sleep(for: .milliseconds(1750))
         let settledFrame1 = captureWindow(window)
         try await Task.sleep(for: .milliseconds(300))
         let settledFrame2 = captureWindow(window)
+        // Read the row bounds after sampling so accessibility snapshots cannot consume the sweep.
+        let initialXML = try await waitForXML(containing: "taskcard.flow.live")
+        let initialRect = try XCTUnwrap(try StaticTextElements(initialXML).frames(for: "taskCard.skillUse").first)
+        let appearDiff = try SkillRowPixels.meanForegroundDifference(appearFrame1, appearFrame2, rect: initialRect)
+        XCTAssertGreaterThan(appearDiff, 0.05,
+                             "Initial skill row appearance must visibly flow across the 2.5s sweep (diff=\(appearDiff))")
         let settledDiff = try SkillRowPixels.meanForegroundDifference(settledFrame1, settledFrame2, rect: initialRect)
         XCTAssertLessThan(settledDiff, 0.015,
                           "Skill row must settle to a static rainbow after 2.5s (diff=\(settledDiff))")
@@ -315,13 +315,12 @@ final class TaskCardSkillTests: XCTestCase {
 
         // 3. Updating the skill list refreshes the label and replays the 2.5s sweep.
         model.skills = ["查天气", "发消息"]
-        let updatedXML = try await waitForXML(containing: "使用技能 - 查天气和发消息")
-        let updatedRect = try XCTUnwrap(try StaticTextElements(updatedXML).frames(for: "taskCard.skillUse").first)
-
         try await Task.sleep(for: .milliseconds(300))
         let changeFrame1 = captureWindow(window)
         try await Task.sleep(for: .milliseconds(800))
         let changeFrame2 = captureWindow(window)
+        let updatedXML = try await waitForXML(containing: "使用技能 - 查天气和发消息")
+        let updatedRect = try XCTUnwrap(try StaticTextElements(updatedXML).frames(for: "taskCard.skillUse").first)
         let changeDiff = try SkillRowPixels.meanForegroundDifference(changeFrame1, changeFrame2, rect: updatedRect)
         XCTAssertGreaterThan(changeDiff, 0.05,
                              "Changing the skill list must replay the rainbow sweep (diff=\(changeDiff))")
