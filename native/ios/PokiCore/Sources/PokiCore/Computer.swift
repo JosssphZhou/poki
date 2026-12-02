@@ -2159,8 +2159,8 @@ final class Computer: @unchecked Sendable {
         let remaining = until - now()
         guard remaining > 0, !Task.isCancelled else { return false }
         let region = target.pictureRegion
-        guard let text = try? await withDeadline(min(0.25, remaining), "confirming the display in the screenshot", {
-            await TextRecognizer.recognizeAsync(png: png, in: region)
+        guard let text = try? await withDeadline(min(0.25, remaining), "confirming the display in the screenshot", { [host] in
+            await host.recognizeText(inPNG: png, in: region)
         }), text.count == 1, let digit = text.first else { return false }
         return digit.text == target.expected && region.contains(digit.box.centre)
     }

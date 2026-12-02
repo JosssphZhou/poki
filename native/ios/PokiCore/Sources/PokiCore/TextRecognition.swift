@@ -143,6 +143,9 @@ enum TextRecognizer {
 extension CoreHost {
     /// Vision on the phone; a host may answer differently (tests do).
     public func recognizeText(inPNG png: Data) async -> [RecognizedText]? { await TextRecognizer.recognizeAsync(png: png) }
+    public func recognizeText(inPNG png: Data, in region: Rect) async -> [RecognizedText]? {
+        await TextRecognizer.recognizeAsync(png: png, in: region)
+    }
     /// Nothing to prepare by default.
     public func warmUp() {}
 }

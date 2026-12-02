@@ -690,12 +690,13 @@ final class LookDoTests: XCTestCase {
     }
 
     #if canImport(CoreGraphics)
-    func testNumberKeyReturnsTheNewDisplayAndPictureEvenWhenTheFirstReadIsOld() async {
-        let (core, wda, _) = makeCore()
+    func testNumberKeyReturnsTheNewDisplayAndPictureEvenWhenTheFirstReadIsOld() async throws {
         let taps = LockedBox(0)
         let sawOldDisplayAfterTap = LockedBox(false)
         let oldPicture = numberDisplayPicture("0")
         let newPicture = numberDisplayPicture("7")
+        let host = try await numberDisplayHost([oldPicture, newPicture])
+        let (core, wda, _) = makeCore(host: host)
         wda.set("GET /wda/activeAppInfo") { _ in
             (200, ["value": ["bundleId": "com.apple.calculator", "name": "Calculator"]])
         }
@@ -735,11 +736,12 @@ final class LookDoTests: XCTestCase {
         XCTAssertEqual(taps.value, 1)
     }
 
-    func testNumberKeyWaitsForThePictureToShowTheNewDigitDuringATransition() async {
-        let (core, wda, _) = makeCore()
+    func testNumberKeyWaitsForThePictureToShowTheNewDigitDuringATransition() async throws {
         let before = numberDisplayPicture("0")
         let transition = numberDisplayPicture("0", transitioning: true)
         let settled = numberDisplayPicture("7")
+        let host = try await numberDisplayHost([before, transition, settled])
+        let (core, wda, _) = makeCore(host: host)
         XCTAssertNotEqual(transition.count, settled.count)
         let taps = LockedBox(0)
         let picturesAfterTap = LockedBox(0)
@@ -776,12 +778,13 @@ final class LookDoTests: XCTestCase {
         XCTAssertEqual(taps.value, 1)
     }
 
-    func testNumberKeyRetakesPictureWhenConfirmationTreeLagsBehindFirstPicture() async {
-        let (core, wda, _) = makeCore()
+    func testNumberKeyRetakesPictureWhenConfirmationTreeLagsBehindFirstPicture() async throws {
         let before = numberDisplayPicture("0")
         let firstSeven = numberDisplayPicture("7")
         let transition = numberDisplayPicture("0", transitioning: true)
         let settledSeven = numberDisplayPicture("7", xOffset: 8)
+        let host = try await numberDisplayHost([before, firstSeven, transition, settledSeven])
+        let (core, wda, _) = makeCore(host: host)
         XCTAssertNotEqual(firstSeven.count, settledSeven.count)
         let taps = LockedBox(0)
         let sourcesAfterTap = LockedBox(0)
@@ -894,10 +897,11 @@ final class LookDoTests: XCTestCase {
         XCTAssertEqual(taps.value, 1)
     }
 
-    func testNumberKeyWaitsForLateUpdateAfterTapPauseWithoutReturningOldPicture() async {
-        let (core, wda, _) = makeCore()
+    func testNumberKeyWaitsForLateUpdateAfterTapPauseWithoutReturningOldPicture() async throws {
         let before = numberDisplayPicture("0")
         let settled = numberDisplayPicture("7")
+        let host = try await numberDisplayHost([before, settled])
+        let (core, wda, _) = makeCore(host: host)
         let taps = LockedBox(0)
         let tapAt = LockedBox<Date?>(nil)
         let beforeNodes = [Node("StaticText", "0", [16, 130, 358, 70]), Node("Button", "7", [16, 280, 70, 70])]
@@ -942,6 +946,19 @@ final class LookDoTests: XCTestCase {
         XCTAssertTrue(result.text.contains("StaticText \"7\" [16,130,358,70]"), result.text)
         XCTAssertEqual(result.jpeg, Data("jpeg:\(settled.count)".utf8), result.text)
         XCTAssertEqual(taps.value, 1)
+    }
+
+    // Read the fixture pixels with Vision before starting the timed look/do sequence.
+    private func numberDisplayHost(_ pictures: [Data]) async throws -> FakeHost {
+        let display = Rect(x: 16.0 / 390, y: 130.0 / 844, width: 358.0 / 390, height: 70.0 / 844)
+        var readings: [Data: [RecognizedText]] = [:]
+        for png in pictures {
+            let text = try await withDeadline(60, "reading the number display fixture") {
+                await TextRecognizer.recognizeAsync(png: png, in: display)
+            }
+            readings[png] = try XCTUnwrap(text)
+        }
+        return FakeHost { [readings] png, region in region == display ? readings[png] : nil }
     }
 
     private func numberDisplayPicture(_ digit: String, transitioning: Bool = false, xOffset: CGFloat = 0) -> Data {

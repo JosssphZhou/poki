@@ -200,6 +200,8 @@ public protocol CoreHost: AnyObject, Sendable {
     /// Text read from a PNG screenshot, used for elements an app collapsed. PokiCore answers it with
     /// Vision by default, so a host need not implement it.
     func recognizeText(inPNG png: Data) async -> [RecognizedText]?
+    /// Read only the specified display region. Boxes remain relative to the whole picture.
+    func recognizeText(inPNG png: Data, in region: Rect) async -> [RecognizedText]?
     /// A screenshot (PNG, one pixel per screen point is not required) that does not go through the
     /// runner: the launcher's own path to the device (the DVT screenshot service over its tunnel, or
     /// simctl on the simulator). Asked for only when the runner gives none (wedged, or restarting),

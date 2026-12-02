@@ -142,6 +142,17 @@ final class FakeHost: CoreHost, @unchecked Sendable {
     let restarts = LockedBox(0)
     let readRunnerState = LockedBox<(@Sendable () -> RunnerState)?>(nil)
     let texts = LockedBox<[RecognizedText]?>(nil)
+    let recognizeRegion: @Sendable (Data, Rect) async -> [RecognizedText]?
+
+    init(recognizeRegion: @escaping @Sendable (Data, Rect) async -> [RecognizedText]? = {
+        await TextRecognizer.recognizeAsync(png: $0, in: $1)
+    }) {
+        self.recognizeRegion = recognizeRegion
+    }
+
+    func recognizeText(inPNG png: Data, in region: Rect) async -> [RecognizedText]? {
+        await recognizeRegion(png, region)
+    }
     let widths = LockedBox<[Int]>([])
     let warmUps = LockedBox(0)
     let unlock = LockedBox<(@Sendable (Double) -> Bool)?>(nil)
