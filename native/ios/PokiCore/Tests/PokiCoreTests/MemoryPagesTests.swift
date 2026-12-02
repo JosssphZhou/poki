@@ -169,6 +169,27 @@ final class MemoryPagesTests: XCTestCase {
         XCTAssertTrue(["Draft 0", "Draft 1"].contains(store.page(wechat)?.text ?? ""))
     }
 
+    func testLockOnlyEditRejectsConcurrentDeletionWithoutWritingOrNotifying() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("memory.json")
+        let store = SkillStore(url: url)
+        store.writePage(app: wechat, text: "Original", by: "Poki")
+        let original = try XCTUnwrap(store.page(wechat))
+        XCTAssertFalse(original.isLocked)
+        XCTAssertNil(original.summary)
+        store.writePage(app: wechat, text: "", by: "Poki")
+        XCTAssertNil(store.page(wechat))
+        let deleted = try Data(contentsOf: url)
+        let changes = store.changes
+        store.onChange = { XCTFail("A rejected lock-only edit must not notify") }
+
+        XCTAssertFalse(store.savePageEdit(app: wechat, original: original, text: original.text, locked: true))
+        XCTAssertNil(store.page(wechat))
+        XCTAssertEqual(store.changes, changes)
+        XCTAssertEqual(try Data(contentsOf: url), deleted)
+    }
+
     func testTextEditKeepsConcurrentPageLock() {
         let store = SkillStore(url: nil)
         store.writePage(app: wechat, text: "Original", by: "Poki")

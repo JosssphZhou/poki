@@ -114,6 +114,7 @@ extension SkillStore {
         do {
             try withFile(true) { f in
                 let current = f.pages.first { MemoryPage.sameArea($0.app, app) }
+                if original != nil, current == nil { throw PageEditConflict.changed }
                 if editsText, current?.lines != original?.lines { throw PageEditConflict.changed }
                 if editsLock, (current?.isLocked ?? false) != (original?.isLocked ?? false) { throw PageEditConflict.changed }
                 if editsText {

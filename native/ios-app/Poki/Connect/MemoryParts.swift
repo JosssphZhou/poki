@@ -545,6 +545,10 @@ struct MemoryPageEditor: View {
                             library.writePage(app, text: "Updated synthetic memory", locked: false)
                         }
                         .accessibilityIdentifier("memory.fixture.write")
+                        Button("Apply synthetic background deletion") {
+                            library.writePage(app, text: "", locked: false)
+                        }
+                        .accessibilityIdentifier("memory.fixture.delete")
                         Text(verbatim: library.pageLines(app).map(\.text).joined(separator: "\n"))
                             .accessibilityIdentifier("memory.fixture.saved")
                     }
@@ -557,6 +561,7 @@ struct MemoryPageEditor: View {
                 }
                 Section {
                     Toggle("Locked", isOn: $locked)
+                        .accessibilityIdentifier("memory.pageEditor.lock")
                 } footer: {
                     Group {
                         if locked {
