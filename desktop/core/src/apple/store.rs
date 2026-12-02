@@ -288,8 +288,10 @@ pub fn secret_delete(name: &str) -> Result<()> {
         return v.delete(name);
     }
     if file_mode() {
-        let _ = std::fs::remove_file(paths::state_dir()?.join(format!("{name}.secret")));
-        return Ok(());
+        return match std::fs::remove_file(paths::state_dir()?.join(format!("{name}.secret"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
     }
     #[cfg(not(feature = "os-keychain"))]
     unreachable!("file_mode is always on without the OS keychain");
