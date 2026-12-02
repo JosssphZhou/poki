@@ -163,6 +163,7 @@ final class AppIconStore {
     /// only as a whole word, and one-letter names ("X") never. A name of digits ("12306") counts next to
     /// Chinese text ("打开12306查询") but not inside a longer run of Latin letters or digits.
     static func bundleIDs(namedIn text: String) -> [String] {
+        let original = Array(text)
         let text = Array(text.lowercased())
         var found: [String] = []
         var i = 0
@@ -177,6 +178,11 @@ final class AppIconStore {
                 if AppCapsule.everydayChinese.contains(name) {
                     return CapsuleText.appGoes(after: String(text[..<i]))
                 }
+                if name == "music" {
+                    let end = i + chars.count
+                    guard original.count == text.count else { return false }
+                    if String(original[i..<end]) != "Music" { return false }
+                }
                 if name == "phone" {
                     let before = text[..<i].reversed().drop(while: \.isWhitespace).prefix(while: \.isLetter)
                     let after = text[(i + chars.count)...].drop(while: \.isWhitespace).prefix(while: \.isLetter)
@@ -187,7 +193,8 @@ final class AppIconStore {
                 // A Latin name stops at any letter; a number only at a Latin letter or a digit, as Chinese
                 // characters are letters too and sit right against it.
                 let numeric = chars.allSatisfy(\.isNumber)
-                let joins: (Character) -> Bool = numeric ? { $0.isASCII && ($0.isLetter || $0.isNumber) } : { $0.isLetter }
+                let joins: (Character) -> Bool = numeric || name == "apple music"
+                    ? { $0.isASCII && ($0.isLetter || $0.isNumber) } : { $0.isLetter }
                 return (i == 0 || !joins(text[i - 1])) && (i + chars.count == text.count || !joins(text[i + chars.count]))
             }
             guard let hit, let id = KnownApps.byName[hit] else { i += 1; continue }
