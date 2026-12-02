@@ -87,6 +87,72 @@
       "source": "app-0.4.6-alpha.1922",
       "sha": "ad4c48ebae7abb6b29940c05e7ca66be7c018761",
       "version_bump": "0.4.6 -> 0.4.7"
+    },
+    {
+      "channel": "beta",
+      "proposed": "2026-11-21T16:42:31Z",
+      "version": "0.4.7-beta.1",
+      "tag": "app-0.4.7-beta.1",
+      "base_version": "0.4.7",
+      "build": "9971",
+      "source": "app-0.4.7-alpha.9971",
+      "sha": "5e550f8ff6d2a6c7acee99adbd859514be9825bd",
+      "version_bump": "0.4.7 -> 0.4.8"
+    },
+    {
+      "channel": "beta",
+      "proposed": "2026-11-24T10:01:01Z",
+      "version": "0.5.0-beta.1",
+      "tag": "app-0.5.0-beta.1",
+      "base_version": "0.5.0",
+      "build": "2500",
+      "source": "app-0.5.0-alpha.2500",
+      "sha": "31b7915c5b958326a7b6e4b9c39f5f8491b96f70",
+      "version_bump": "0.5.0 -> 0.5.1"
+    },
+    {
+      "channel": "beta",
+      "proposed": "2026-11-26T17:17:56Z",
+      "version": "0.5.1-beta.1",
+      "tag": "app-0.5.1-beta.1",
+      "base_version": "0.5.1",
+      "build": "2912",
+      "source": "app-0.5.1-alpha.2912",
+      "sha": "72f47a2d02b2529fe0ddf2dadbd4e7bad50e5417",
+      "version_bump": "0.5.1 -> 0.5.2"
+    },
+    {
+      "channel": "stable",
+      "proposed": "2026-11-27T05:30:40Z",
+      "version": "0.5.1",
+      "tag": "app-0.5.1",
+      "base_version": "0.5.1",
+      "build": "2912",
+      "source": "app-0.5.1-beta.1",
+      "sha": "72f47a2d02b2529fe0ddf2dadbd4e7bad50e5417",
+      "soak_override": "Owner-approved 2026-11-27: promote now"
+    },
+    {
+      "channel": "beta",
+      "proposed": "2026-11-29T11:25:42Z",
+      "version": "0.5.2-beta.1",
+      "tag": "app-0.5.2-beta.1",
+      "base_version": "0.5.2",
+      "build": "2927",
+      "source": "app-0.5.2-alpha.2927",
+      "sha": "7bef863197f53e3a9b5eaef5ecf1d36a4749d84e",
+      "version_bump": "0.5.2 -> 0.5.3"
+    },
+    {
+      "channel": "stable",
+      "proposed": "2026-11-29T11:48:31Z",
+      "version": "0.5.2",
+      "tag": "app-0.5.2",
+      "base_version": "0.5.2",
+      "build": "2927",
+      "source": "app-0.5.2-beta.1",
+      "sha": "7bef863197f53e3a9b5eaef5ecf1d36a4749d84e",
+      "soak_override": "Owner approved immediate Stable promotion of the verified Poki 0.5.2 build 2927."
     }
   ]
 }

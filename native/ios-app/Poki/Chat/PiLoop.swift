@@ -21,6 +21,7 @@ final class PiLoop {
 
     let provider: ModelProvider
     let model: Model
+    let sessionID: String
     let inSplitView: Bool
     private let agent: Agent
     private let toolVariants: [ToolVariant]
@@ -30,6 +31,12 @@ final class PiLoop {
     /// answered for the log.
     private let endpoint: CustomEndpointClient?
     private let stall = StallWatch()
+    /// The connectors' tools for the message under way (Settings › Connectors), beside the phone's.
+    private let shelf = ToolShelf()
+    var connectorTools: [AgentTool] {
+        get { shelf.tools }
+        set { shelf.tools = newValue }
+    }
 
     private struct FinishToolCache: @unchecked Sendable {
         private final class Store: @unchecked Sendable {
@@ -64,18 +71,21 @@ final class PiLoop {
         private var includeMemoryAttribution = true
         private var includeCountedScroll = true
         private var includeCountedScrollReply = true
+        private var includeAskUser = false
         private var rendersCards = true
         private var resultCardMode: Harness.ResultCardMode = .all
 
         func set(includeMemoryAttribution: Bool,
                  includeCountedScroll: Bool,
                  includeCountedScrollReply: Bool,
+                 includeAskUser: Bool,
                  rendersCards: Bool,
                  resultCardMode: Harness.ResultCardMode) {
             lock.withLock {
                 self.includeMemoryAttribution = includeMemoryAttribution
                 self.includeCountedScroll = includeCountedScroll
                 self.includeCountedScrollReply = includeCountedScrollReply
+                self.includeAskUser = includeAskUser
                 self.rendersCards = rendersCards
                 self.resultCardMode = resultCardMode
             }
@@ -88,8 +98,12 @@ final class PiLoop {
             }
         }
 
-        func current() -> (memoryAttribution: Bool, countedScroll: Bool, countedScrollReply: Bool, resultCardMode: Harness.ResultCardMode) {
-            lock.withLock { (includeMemoryAttribution, includeCountedScroll, includeCountedScrollReply, resultCardMode) }
+        func disableAskUser() {
+            lock.withLock { includeAskUser = false }
+        }
+
+        func current() -> (memoryAttribution: Bool, countedScroll: Bool, countedScrollReply: Bool, askUser: Bool, resultCardMode: Harness.ResultCardMode) {
+            lock.withLock { (includeMemoryAttribution, includeCountedScroll, includeCountedScrollReply, includeAskUser, resultCardMode) }
         }
     }
 
@@ -98,6 +112,16 @@ final class PiLoop {
     var hasCurrentCustomBackups: Bool {
         guard let endpoint else { return true }
         return endpoint.backups == CustomEndpointClient.backupAddresses(for: model)
+    }
+
+    /// Keep custom provider requests identified as Poki without imitating another client.
+    static func clientIdentity(version: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) -> ClientIdentity {
+        let cleanVersion = version?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let agent = "Poki/\(cleanVersion.flatMap { $0.isEmpty ? nil : $0 } ?? "dev")"
+        return ClientIdentity(
+            userAgent: .custom(agent),
+            attribution: .value(ClientAttribution(name: "Poki", url: "https://github.com/JosssphZhou/poki"))
+        )
     }
 
     /// Only forward `sessionId` to providers confirmed to accept OpenAI's `prompt_cache_key`
@@ -116,16 +140,24 @@ final class PiLoop {
         }
     }
 
-    init(provider: ModelProvider, model: Model, tools: [ToolSpec], inSplitView: Bool = false, sessionId: String? = nil,
-         carrying messages: [AgentMessage] = [],
+    convenience init(provider: ModelProvider, model: Model, tools: [ToolSpec], inSplitView: Bool = false, sessionId: String? = nil,
+                     carrying messages: [AgentMessage] = [],
+                     perform: @escaping @MainActor (ToolCall) async -> PokiCore.ToolAnswer) {
+        self.init(provider: provider, model: model, sessionID: sessionId ?? "", tools: tools,
+                  inSplitView: inSplitView, carrying: messages, perform: perform)
+    }
+
+    init(provider: ModelProvider, model: Model, sessionID: String, tools: [ToolSpec], inSplitView: Bool = false, carrying messages: [AgentMessage] = [],
          perform: @escaping @MainActor (ToolCall) async -> PokiCore.ToolAnswer) {
         self.provider = provider
         self.model = model
+        self.sessionID = sessionID
         self.inSplitView = inSplitView
         let gate = self.gate
-        let endpoint = provider == .custom ? CustomEndpointClient(for: model) : nil
+        let endpoint = provider == .custom ? CustomEndpointClient(for: model, sessionID: sessionID) : nil
         self.endpoint = endpoint
         let stall = self.stall
+        let shelf = self.shelf
         let grants = HistoryDeliveryGrants()
         let policy = self.toolPolicy
         let variants = tools.map { spec -> ToolVariant in
@@ -154,7 +186,7 @@ final class PiLoop {
                     gate.end(.waitingForReply)
                 } else if answer.automationAuthorizationDeclined {
                     gate.end(.authorizationDeclined)
-                } else if answer.waitingForOwner {
+                } else if spec.name == Harness.askUser.name || answer.waitingForOwner {
                     stall.reset()
                 } else if stall.record(call: "\(spec.name)\n\(arguments)", screen: answer.screen ?? answer.text) {
                     gate.end(.stuck)
@@ -180,9 +212,11 @@ final class PiLoop {
                                                                 includeMemoryAttribution: true,
                                                                 includeCountedScroll: true,
                                                                 includeCountedScrollReply: true,
+                                                                includeAskUser: true,
                                                                 resultCardMode: .all),
                                      messages: messages),
             streamFn: { model, transcript, options in
+                if provider.signsIn, options.apiKey == nil { throw ChatGPTAccount.SignInRequired() }
                 // API credentials may have suspended after prepareRequest. Recheck at
                 // the last request boundary too; never add a tool the live context lacks.
                 let revision = HistoryCapture.agentQueryRevision
@@ -190,6 +224,32 @@ final class PiLoop {
                 var messages = transcript.messages.map { message -> PiSwiftAI.Message in
                     guard case .toolResult(let result) = message else { return message }
                     return .toolResult(grants.validated(result, revision: revision))
+                }
+                let isPicture: (ContentBlock) -> Bool = { block in
+                    if case .image = block { return true }
+                    return false
+                }
+                var keptObservationPicture = false
+                var keptRetrievedPicture = false
+                for index in messages.indices.reversed() {
+                    guard case .toolResult(var result) = messages[index] else { continue }
+                    let keep: Bool
+                    switch result.toolName {
+                    case "look", "do":
+                        guard result.content.contains(where: isPicture) else { continue }
+                        keep = !keptObservationPicture
+                        keptObservationPicture = true
+                    case "get_screenshot":
+                        guard result.content.contains(where: isPicture) else { continue }
+                        keep = !keptObservationPicture && !keptRetrievedPicture
+                        keptRetrievedPicture = true
+                    default:
+                        continue
+                    }
+                    if !keep {
+                        result.content.removeAll(where: isPicture)
+                        messages[index] = .toolResult(result)
+                    }
                 }
                 if let index = messages.indices.first, case .system(var system) = messages[index],
                    case .text(let text) = system.content {
@@ -199,8 +259,23 @@ final class PiLoop {
                 if !allowed, getCurrentTools(messages).contains(where: { $0.name == "screen_history" }) {
                     messages.append(.system(SystemMessage(content: .text(""), toolsRemoved: [ToolReference(name: "screen_history")])))
                 }
+                messages = Self.withoutRevokedPersonalContext(messages, offered: SensesContext.offeredNow)
                 var options = options
                 if let endpoint { options.httpClient = endpoint }
+                if provider == .custom {
+                    // PiSwift uses sessionId for both OpenCode's routing header and
+                    // the OpenAI Responses prompt_cache_key. Generic compatible
+                    // gateways may reject that extra JSON field, even when their
+                    // connection check succeeds. Preserve the SDK's narrowly scoped
+                    // OpenCode header, and only forward prompt_cache_key to official
+                    // api.openai.com endpoints.
+                    options.headers = openCodeSessionHeaders(
+                        model: model, sessionId: sessionID, headers: options.headers)
+                    options.sessionId = Self.sessionCacheKey(for: provider, model: model, sessionID: sessionID)
+                }
+                if provider.signsIn, model.provider == "openai-codex" {
+                    options.httpClient = ChatGPTAccount.ResponsesClient(transport: DefaultProviderHTTPClient(env: options.env))
+                }
                 if let trace = ChatStepTiming.current {
                     if model.api == .openAIResponses {
                         let onPayload = options.onPayload
@@ -215,7 +290,8 @@ final class PiLoop {
                 }
                 return try streamSimple(model: model, context: Context(messages: messages), options: options)
             },
-            sessionId: Self.sessionCacheKey(for: provider, model: model, sessionID: sessionId),
+            sessionId: Self.sessionCacheKey(for: provider, model: model, sessionID: sessionID),
+            identity: provider == .custom ? Self.clientIdentity() : nil,
             getApiKey: { _ in await ModelCredential.apiKey(for: provider, piProvider: model.provider) },
             toolExecution: .sequential,
             prepareToolResultMessage: { result in
@@ -228,7 +304,8 @@ final class PiLoop {
                                                 includeMemoryAttribution: currentPolicy.memoryAttribution,
                                                 includeCountedScroll: currentPolicy.countedScroll,
                                                 includeCountedScrollReply: currentPolicy.countedScrollReply,
-                                                resultCardMode: currentPolicy.resultCardMode)
+                                                includeAskUser: currentPolicy.askUser,
+                                                resultCardMode: currentPolicy.resultCardMode) + shelf.tools
                 var context = request.context
                 context.tools = tools
                 context.messages = context.messages.map { message in
@@ -258,14 +335,21 @@ final class PiLoop {
         toolPolicy.observeApp(bundleID)
     }
 
+    /// Withdraws questions for the rest of the current task after repeated credential requests.
+    func disableAskUser() {
+        toolPolicy.disableAskUser()
+    }
+
     /// The owner's message (with the JPEGs of its photos and PDFs) under this task's instructions, then
     /// pi's loop until the model answers without tools, `stop()`, a repeated call or pair on the same
     /// screen, or `maxTurns` model turns (a ceiling for a model that runs away). Owner waits reset the
-    /// stall history. `onText` gets each finished text block.
+    /// stall history. `includeAskUser` controls whether this task offers ask_user (omitted for Voice
+    /// dictation and outside-agent tasks). `onText` gets each finished text block.
     func run(_ text: String, images: [Data] = [], instructions: String, maxTurns: Int,
              includeMemoryAttribution: Bool = true,
              includeCountedScroll: Bool = true,
              includeCountedScrollReply: Bool = true,
+             includeAskUser: Bool = false,
              rendersCards: Bool = true,
              resultCardMode: Harness.ResultCardMode = .all,
              timing: ChatStepTiming? = nil, onText: @escaping @MainActor (String) -> Void) async -> Outcome {
@@ -274,13 +358,15 @@ final class PiLoop {
         toolPolicy.set(includeMemoryAttribution: includeMemoryAttribution,
                        includeCountedScroll: includeCountedScroll,
                        includeCountedScrollReply: includeCountedScrollReply,
+                       includeAskUser: includeAskUser,
                        rendersCards: rendersCards,
                        resultCardMode: resultCardMode)
         agent.tools = Self.availableTools(toolVariants, allowed: HistoryCapture.agentQueryAllowed,
                                           includeMemoryAttribution: includeMemoryAttribution,
                                           includeCountedScroll: includeCountedScroll,
                                           includeCountedScrollReply: includeCountedScrollReply,
-                                          resultCardMode: resultCardMode)
+                                          includeAskUser: includeAskUser,
+                                          resultCardMode: resultCardMode) + shelf.tools
         use(instructions)
         let turns = Counter()
         let failure = Box()
@@ -360,10 +446,18 @@ final class PiLoop {
         agent.messages = messages
     }
 
+    /// The last request boundary: credentials may refresh after prepareRequest, so a switch turned off
+    /// meanwhile still takes personal_context out of what the model is told.
+    nonisolated static func withoutRevokedPersonalContext(_ messages: [PiSwiftAI.Message], offered: Bool) -> [PiSwiftAI.Message] {
+        guard !offered, getCurrentTools(messages).contains(where: { $0.name == SensesContext.name }) else { return messages }
+        return messages + [.system(SystemMessage(content: .text(""), toolsRemoved: [ToolReference(name: SensesContext.name)]))]
+    }
+
     private nonisolated static func availableTools(_ variants: [ToolVariant], allowed: Bool,
                                                    includeMemoryAttribution: Bool,
                                                    includeCountedScroll: Bool,
                                                    includeCountedScrollReply: Bool,
+                                                   includeAskUser: Bool,
                                                    resultCardMode: Harness.ResultCardMode) -> [AgentTool] {
         variants.compactMap { variant in
             let tool: AgentTool
@@ -374,8 +468,11 @@ final class PiLoop {
                 tool = cache.tool(resultCardMode: resultCardMode)
             }
             if tool.name == "screen_history", !allowed { return nil }
+            if tool.name == SensesContext.name, !SensesContext.offeredNow { return nil }
+            if tool.name == "get_screenshot", resultCardMode == .none { return nil }
             if tool.name == "count_messages", !includeCountedScroll { return nil }
             if tool.name == Harness.countedScrollReplyTool, !(includeCountedScroll && includeCountedScrollReply) { return nil }
+            if tool.name == Harness.askUser.name, !includeAskUser { return nil }
             return tool
         }
     }
@@ -386,11 +483,16 @@ final class PiLoop {
         return AgentToolResult(content: content, isError: answer.isError)
     }
 
-    /// The provider's message for the owner. pi never puts the key in it; a sign-in that ran out says so.
+    /// The provider's message for the owner. ChatGPT errors can contain the upstream response body.
     private static func words(_ message: String, provider: ModelProvider) -> String {
+        if provider.signsIn {
+            if ConnectionCheck.statusIn(message) == 401 || message.contains(ChatGPTAccount.signInAgain) {
+                return ChatGPTAccount.signInAgain
+            }
+            return AppLocalization.text(LocalizedStringResource("\(provider.name), \(AppLocalization.text("the request failed."))"))
+        }
         if message.contains("No API key") || message.contains("missingApiKey") || message.isEmpty && !ModelKeys.hasKey(provider) {
-            return provider.signsIn ? AppLocalization.text(LocalizedStringResource("Sign in to ChatGPT again. Open Settings, then Models."))
-                                    : AppLocalization.text(LocalizedStringResource("Add your \(provider.name) key. Open Settings, then Models."))
+            return AppLocalization.text(LocalizedStringResource("Add your \(provider.name) key. Open Settings, then Models."))
         }
         // The provider's stream ended on an error event with nothing in it (the library prints the
         // missing fields as "undefined"): said plainly, with what is left of it when there is any.
@@ -425,6 +527,16 @@ final class HistoryDeliveryGrants: @unchecked Sendable {
             return safe
         }
         return result
+    }
+}
+
+/// The connectors' tools, read by pi's tasks at each request.
+private final class ToolShelf: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [AgentTool] = []
+    var tools: [AgentTool] {
+        get { lock.withLock { list } }
+        set { lock.withLock { list = newValue } }
     }
 }
 

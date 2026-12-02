@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // The home avatar, conversation name pill, and voice header open Poki's native status menu.
 // On iOS 26 the menu uses Liquid Glass and opens from the control that was tapped. The model that answers
@@ -32,7 +33,7 @@ enum PokiStatusCopy {
     /// can do now and what starts it.
     static func line(_ power: PowerTile) -> String {
         switch power {
-        case .turnOn: AppLocalization.text(LocalizedStringResource("Poki is off. Agents can’t connect to this iPhone until you turn it on."))
+        case .turnOn: AppLocalization.text(LocalizedStringResource("Poki is off. Send a task in Poki before connecting an agent."))
         case .resume: AppLocalization.text(LocalizedStringResource("Poki is paused. It resumes automatically upon a new task or agent request."))
         case .pause: AppLocalization.text(LocalizedStringResource("Poki can tap and type on this iPhone when you send a task or an agent requests it."))
         }
@@ -40,12 +41,19 @@ enum PokiStatusCopy {
 }
 
 extension PowerTile {
-    /// Where Poki stands for the settings card's status words: off, paused by you, or on. The card has no
-    /// button for it; Connection's Automation switch turns Poki on and pauses it.
+    /// Where Poki stands for the settings card's status words: off, paused by you, or on. The card has no power button.
     @MainActor static func card(model: AppModel) -> PowerTile {
         if !(model.sessionOn || model.wantsOn) { return .turnOn }
         return model.ownerPaused ? .resume : .pause
     }
+}
+
+/// Where `PokiMenu` opens relative to its control: `.below` anchors a native `UIButton` below the
+/// control's bottom edge, so the menu opens downward clear of the bear's face, and its opening is seen
+/// (`onOpen`), which a SwiftUI `Menu`'s tap is not on iOS 27. Every call site uses it, the home picture,
+/// the conversation's name pill and the voice header.
+enum PokiMenuAnchor: Equatable {
+    case below(spacing: CGFloat = 10)
 }
 
 /// Poki's menu: the status word as its heading, the model that answers (the chat models of every
@@ -54,12 +62,14 @@ extension PowerTile {
 /// reads. Each choice acts at once.
 struct PokiMenu<Face: View>: View {
     @Environment(AppModel.self) private var model
-    @Environment(ChatModel.self) private var chat
     /// Settings › Models, for Add Model.
     var openModel: () -> Void
     /// The tap that opens the menu, for the bear to answer.
     var tapped: () -> Void = {}
     var openCustomization: (() -> Void)? = nil
+    var anchor: PokiMenuAnchor = .below()
+    var accessibilityLabel: String? = nil
+    var accessibilityIdentifier: String? = nil
     @ViewBuilder var face: () -> Face
     /// Bumped when the chosen model changes (ModelKeys is not observable).
     @State private var modelVersion = 0
@@ -67,116 +77,258 @@ struct PokiMenu<Face: View>: View {
     @State private var showsAutoUnlockPasscode = false
 
     private var providers: [ModelProvider] {
-        ModelProvider.allCases.filter { ModelAccounts.isSetUp($0) && ModelAccounts.canChat($0) }
+        ModelProvider.allCases.filter { ModelAccounts.isSetUp($0, storage: model.storage) && ModelAccounts.canChat($0) }
     }
 
     var body: some View {
-        Menu {
-            Section {
-                if ModelKeys.hasUsableKey {
-                    Menu {
-                        ForEach(providers) { provider in
-                            let choices = ModelCatalog.available(provider)
-                            if provider == .custom {
-                                ForEach(CustomProviders.all) { custom in
-                                    let models = choices.compactMap { choice -> ChatModelChoice? in
-                                        guard let selection = CustomProviders.parse(choice.id),
-                                              selection.provider == custom.id else { return nil }
-                                        return ChatModelChoice(id: choice.id, name: selection.model)
-                                    }
-                                    if !models.isEmpty {
-                                        modelGroup(custom.displayName, provider: provider, choices: models)
-                                    }
-                                }
-                            } else {
-                                modelGroup(provider.name, provider: provider, choices: choices)
-                            }
-                        }
-                    } label: {
-                        Label("Model", systemImage: "sparkles")
-                        Text(verbatim: ModelKeys.selectedModelName)
+        menuTrigger
+            .sensoryFeedback(.selection, trigger: model.approvalMode)
+            .sensoryFeedback(.selection, trigger: modelVersion)
+            .onReceive(NotificationCenter.default.publisher(for: ModelKeys.changed)) { _ in modelVersion += 1 }
+            .sheet(isPresented: $showsAutoUnlock) {
+                NavigationStack {
+                    Form {
+                        AutoUnlockSection(setting: model.autoUnlock, canEnable: model.supportsAutoUnlock,
+                                          showsPasscode: $showsAutoUnlockPasscode)
                     }
-                    .accessibilityIdentifier("status.model")
-                } else {
-                    Button(action: openModel) { Label("Add Model", systemImage: "plus") }
-                        .accessibilityIdentifier("status.addModel")
-                }
-                Menu {
-                    Section {
-                        ForEach(ApprovalClassifier.Mode.allCases) { mode in
-                            Toggle(isOn: Binding(
-                                get: { model.approvalMode == mode },
-                                set: { on in if on { model.approvalMode = mode } }
-                            )) {
-                                Text(verbatim: mode.title)
-                            }
-                        }
-                    } header: {
-                        Text("Payments, deletions and actions in Wallet always need your confirmation.")
+                    .navigationTitle("Automatic Unlock")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { showsAutoUnlock = false } }
                     }
-                } label: {
-                    Label("Approval Method", systemImage: "checkmark.shield")
-                    Text(verbatim: model.approvalMode.title)
+                    .sheet(isPresented: $showsAutoUnlockPasscode) {
+                        AutoUnlockPasscodeForm(setting: model.autoUnlock)
+                    }
                 }
-                .accessibilityIdentifier("status.approvals")
-            } header: {
-                // Where Poki stands, which the top bar no longer says in words: its face shows it there.
-                Text(verbatim: PokiStatusCopy.word(PokiStatus.current(model: model, chat: chat)))
             }
-            .id(modelVersion)
-            if model.supportsAutoUnlock {
-                Button { showsAutoUnlock = true } label: {
-                    Label("Automatic Unlock", systemImage: "lock.open")
-                }
-                .accessibilityIdentifier("status.autoUnlock")
-            }
-            if let openCustomization {
-                Button("Customize Poki", systemImage: "hanger", action: openCustomization)
-                    .accessibilityIdentifier("status.customizePoki")
-            }
-        } label: {
+    }
+
+    /// The menu opens: the bear answers the tap, and the hint that Poki has a menu is done.
+    private func opened() {
+        PokiMenuTip.menuOpened()
+        tapped()
+    }
+
+    @ViewBuilder private var menuTrigger: some View {
+        switch anchor {
+        case .below(let spacing):
             face()
-        }
-        .menuOrder(.fixed)
-        .buttonStyle(.plain)
-        .simultaneousGesture(TapGesture().onEnded { tapped() })
-        .sensoryFeedback(.selection, trigger: model.approvalMode)
-        .sensoryFeedback(.selection, trigger: modelVersion)
-        .onReceive(NotificationCenter.default.publisher(for: ModelKeys.changed)) { _ in modelVersion += 1 }
-        .sheet(isPresented: $showsAutoUnlock) {
-            NavigationStack {
-                Form {
-                    AutoUnlockSection(setting: model.autoUnlock, canEnable: model.supportsAutoUnlock,
-                                      showsPasscode: $showsAutoUnlockPasscode)
+                .accessibilityHidden(true)
+                .overlay {
+                    AnchoredPokiMenuButton(
+                        menu: nativeMenu,
+                        attachmentSpacing: spacing,
+                        accessibilityLabel: accessibilityLabel,
+                        accessibilityIdentifier: accessibilityIdentifier,
+                        onOpen: opened
+                    )
                 }
-                .navigationTitle("Automatic Unlock")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("Done") { showsAutoUnlock = false } }
-                }
-                .sheet(isPresented: $showsAutoUnlockPasscode) {
-                    AutoUnlockPasscodeForm(setting: model.autoUnlock)
-                }
-            }
         }
     }
 
-    private func modelGroup(_ title: String, provider: ModelProvider, choices: [ChatModelChoice]) -> some View {
-        Section {
-            ForEach(choices) { choice in
-                let chosen = ModelKeys.selectedProvider == provider && ModelKeys.selectedModel == choice.id
-                Toggle(isOn: Binding(get: { chosen }, set: { on in if on { pick(provider, choice.id) } })) {
-                    Text(verbatim: choice.name)
+    private var nativeMenu: UIMenu {
+        _ = AppLocalization.language
+        _ = modelVersion
+
+        var primaryItems: [UIMenuElement] = []
+        if ModelKeys.hasUsableKey(in: model.storage) {
+            var providerMenus: [UIMenu] = []
+            for provider in providers {
+                let choices = ModelCatalog.available(provider, storage: model.storage)
+                if provider == .custom {
+                    for custom in CustomProviders.all(in: model.storage) {
+                        let models = choices.compactMap { choice -> ChatModelChoice? in
+                            guard let selection = CustomProviders.parse(choice.id),
+                                  selection.provider == custom.id else { return nil }
+                            return ChatModelChoice(id: choice.id, name: selection.model)
+                        }
+                        if !models.isEmpty {
+                            providerMenus.append(nativeModelGroup(custom.displayName, provider: provider, choices: models))
+                        }
+                    }
+                } else {
+                    providerMenus.append(nativeModelGroup(provider.name, provider: provider, choices: choices))
                 }
             }
-        } header: {
-            Text(verbatim: title)
+            let modelMenu = UIMenu(
+                title: AppLocalization.text("Model"),
+                subtitle: ModelKeys.selectedModelName(in: model.storage),
+                image: UIImage(systemName: "sparkles"),
+                children: providerMenus
+            )
+            modelMenu.accessibilityIdentifier = "status.model"
+            primaryItems.append(modelMenu)
+        } else {
+            let addModel = UIAction(
+                title: AppLocalization.text("Add Model"),
+                image: UIImage(systemName: "plus")
+            ) { _ in openModel() }
+            addModel.accessibilityIdentifier = "status.addModel"
+            primaryItems.append(addModel)
         }
+
+        let approvalActions = ApprovalClassifier.Mode.allCases.map { mode in
+            UIAction(title: mode.title, state: model.approvalMode == mode ? .on : .off) { _ in
+                model.approvalMode = mode
+            }
+        }
+        let approvalSection = UIMenu(
+            title: AppLocalization.text(ApprovalCopy.alwaysConfirm),
+            options: .displayInline,
+            children: approvalActions
+        )
+        let approvalsMenu = UIMenu(
+            title: AppLocalization.text("Approval"),
+            subtitle: model.approvalMode.title,
+            image: UIImage(systemName: "checkmark.shield"),
+            children: [approvalSection]
+        )
+        approvalsMenu.accessibilityIdentifier = "status.approvals"
+        primaryItems.append(approvalsMenu)
+
+        if let openCustomization {
+            let outfits = UIAction(
+                title: AppLocalization.text("Outfits"),
+                subtitle: outfitName,
+                image: UIImage(systemName: "hanger")
+            ) { _ in openCustomization() }
+            outfits.accessibilityIdentifier = "status.customizePoki"
+            primaryItems.append(outfits)
+        }
+
+        var topLevel: [UIMenuElement] = [UIMenu(title: "", options: .displayInline, children: primaryItems)]
+        if model.supportsAutoUnlock {
+            let autoUnlock = UIAction(
+                title: AppLocalization.text("Automatic Unlock"),
+                image: UIImage(systemName: "lock.open")
+            ) { _ in showsAutoUnlock = true }
+            autoUnlock.accessibilityIdentifier = "status.autoUnlock"
+            topLevel.append(autoUnlock)
+        }
+        return UIMenu(title: "", children: topLevel)
+    }
+
+    private func nativeModelGroup(_ title: String, provider: ModelProvider, choices: [ChatModelChoice]) -> UIMenu {
+        let actions = choices.map { choice in
+            let chosen = ModelKeys.selectedProvider(in: model.storage) == provider && ModelKeys.selectedModel(in: model.storage) == choice.id
+            return UIAction(title: choice.name, state: chosen ? .on : .off) { _ in
+                pick(provider, choice.id)
+            }
+        }
+        return UIMenu(title: title, options: .displayInline, children: actions)
+    }
+
+    private var outfitName: String {
+        let worn = BearWardrobe.shared.selection
+        if let clothes = worn.clothes, worn.headwear == clothes {
+            return AppLocalization.text(clothes.name)
+        }
+        let pieces = BearOutfitSlot.allCases.compactMap { slot in
+            worn[slot].map { AppLocalization.text($0.piece(slot).name) }
+        }
+        return pieces.isEmpty ? AppLocalization.text("None") : ListFormatter.localizedString(byJoining: pieces)
     }
 
     private func pick(_ provider: ModelProvider, _ id: String) {
-        ModelKeys.selectedProvider = provider
-        ModelKeys.selectedModel = id
-        ModelKeys.saved += 1
+        ModelKeys.choose(provider, model: id, in: model.storage)
+    }
+}
+
+private struct AnchoredPokiMenuButton: UIViewRepresentable {
+    var menu: UIMenu
+    var attachmentSpacing: CGFloat
+    var accessibilityLabel: String?
+    var accessibilityIdentifier: String?
+    var onOpen: () -> Void
+
+    func makeUIView(context: Context) -> BelowAnchoredMenuContainer {
+        let container = BelowAnchoredMenuContainer()
+        update(container)
+        return container
+    }
+
+    func updateUIView(_ container: BelowAnchoredMenuContainer, context: Context) {
+        update(container)
+    }
+
+    private func update(_ container: BelowAnchoredMenuContainer) {
+        container.attachmentSpacing = attachmentSpacing
+        container.menuButton.onOpen = onOpen
+        container.menuButton.menu = menu
+        container.menuButton.accessibilityLabel = accessibilityLabel
+        container.menuButton.accessibilityIdentifier = accessibilityIdentifier
+    }
+}
+
+/// Hosts a native `UIButton` whose own frame sits directly below the bear avatar while routing taps
+/// and accessibility bounds from the avatar's frame. On iOS 26/27 Liquid Glass, `UIButton` aligns
+/// a downward primary-action menu's top edge with the button's own frame top edge (while
+/// `menuAttachmentPoint(for:)` controls downward vs upward direction).
+private final class BelowAnchoredMenuContainer: UIView {
+    let menuButton = BelowAnchoredMenuButton(type: .custom)
+    var attachmentSpacing: CGFloat = 10 {
+        didSet {
+            if oldValue != attachmentSpacing { setNeedsLayout() }
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        clipsToBounds = false
+        isAccessibilityElement = false
+        menuButton.backgroundColor = .clear
+        menuButton.showsMenuAsPrimaryAction = true
+        menuButton.preferredMenuElementOrder = .fixed
+        menuButton.isAccessibilityElement = true
+        addSubview(menuButton)
+        accessibilityElements = [menuButton]
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        menuButton.frame = CGRect(x: 0, y: bounds.maxY + attachmentSpacing, width: bounds.width, height: 2)
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.contains(point)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isUserInteractionEnabled, !isHidden, alpha >= 0.01, bounds.contains(point) else { return nil }
+        return menuButton
+    }
+}
+
+private final class BelowAnchoredMenuButton: UIButton {
+    var onOpen: (() -> Void)?
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard let container = superview else { return super.point(inside: point, with: event) }
+        return container.bounds.contains(convert(point, to: container))
+    }
+
+    override func menuAttachmentPoint(for configuration: UIContextMenuConfiguration) -> CGPoint {
+        CGPoint(x: bounds.midX, y: bounds.maxY)
+    }
+
+    override var accessibilityFrame: CGRect {
+        get {
+            guard let container = superview else { return super.accessibilityFrame }
+            return UIAccessibility.convertToScreenCoordinates(container.bounds, in: container)
+        }
+        set { super.accessibilityFrame = newValue }
+    }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willDisplayMenuFor configuration: UIContextMenuConfiguration,
+        animator: (any UIContextMenuInteractionAnimating)?
+    ) {
+        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        onOpen?()
     }
 }

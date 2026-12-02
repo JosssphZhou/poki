@@ -56,6 +56,105 @@ final class SessionArchiveTests: XCTestCase {
         XCTAssertEqual(Set(relaunched.archivedSessions.map(\.id)), ["old-1", "old-2"], "the archive is kept on disk")
     }
 
+    func testArchiveMigrationRetriesAfterWriteFailure() async throws {
+        for deferred in [false, true] {
+            let id = deferred ? "deferred" : "immediate"
+            _ = try saveEarlier(id, lines: ["Keep this conversation"])
+            defaults.removeObject(forKey: SessionStore.archivedEarlierKey)
+            let failed = SessionStore(folder: folder, defaults: defaults, deferLoad: deferred,
+                                      archiveWrite: { _, _ in throw CocoaError(.fileWriteNoPermission) })
+            await failed.waitUntilLoaded()
+            XCTAssertFalse(defaults.bool(forKey: SessionStore.archivedEarlierKey))
+            XCTAssertEqual(launch().archivedSessions.first { $0.id == id }?.entries.count, 1)
+            XCTAssertTrue(defaults.bool(forKey: SessionStore.archivedEarlierKey))
+        }
+    }
+
+    func testRetryDoesNotArchiveConversationsCreatedAfterFailedMigration() async throws {
+        _ = try saveEarlier("old", lines: ["Before upgrade"])
+        let failed = SessionStore(folder: folder, defaults: defaults,
+                                  archiveWrite: { _, _ in throw CocoaError(.fileWriteNoPermission) })
+        await failed.waitUntilLoaded()
+        XCTAssertFalse(defaults.bool(forKey: SessionStore.archivedEarlierKey))
+        _ = try saveEarlier("new", lines: ["Created after upgrade"])
+        let retried = launch()
+        XCTAssertTrue(retried.archivedSessions.contains { $0.id == "old" })
+        XCTAssertTrue(retried.listed.contains { $0.id == "new" }, "A later conversation is not part of the upgrade migration")
+    }
+
+    func testExplicitUnarchiveAfterFailedMigrationSurvivesRetry() async throws {
+        _ = try saveEarlier("old", lines: ["Before upgrade"])
+        let failed = SessionStore(folder: folder, defaults: defaults,
+                                  archiveWrite: { _, _ in throw CocoaError(.fileWriteNoPermission) })
+        await failed.waitUntilLoaded()
+        failed.unarchive("old")
+        failed.flush()
+        let retried = launch()
+        XCTAssertTrue(retried.listed.contains { $0.id == "old" })
+        XCTAssertFalse(retried.archivedSessions.contains { $0.id == "old" })
+    }
+
+    func testUnreadableOldFileDoesNotAddLaterConversationToMigration() throws {
+        let oldFile = folder.appendingPathComponent("old.json")
+        try FileManager.default.createDirectory(at: oldFile, withIntermediateDirectories: false)
+        let first = launch()
+        XCTAssertFalse(defaults.bool(forKey: SessionStore.archivedEarlierKey))
+        XCTAssertTrue(first.listed.isEmpty)
+        _ = try saveEarlier("new", lines: ["After upgrade"])
+        try FileManager.default.removeItem(at: oldFile)
+        _ = try saveEarlier("old", lines: ["Before upgrade"])
+        let retried = launch()
+        XCTAssertTrue(retried.listed.contains { $0.id == "new" })
+        XCTAssertTrue(retried.archivedSessions.contains { $0.id == "old" })
+    }
+
+    func testSessionCreatedWhileDirectoryUnavailableIsNotMigrated() throws {
+        try FileManager.default.removeItem(at: folder)
+        try Data("unavailable".utf8).write(to: folder)
+        let first = launch()
+        first.save(voice: "new", started: Date(), lines: [
+            VoiceLine(role: .you, text: "New"),
+            VoiceLine(role: .poki, text: "Reply")
+        ], live: false)
+        try FileManager.default.removeItem(at: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        first.flush()
+        _ = try saveEarlier("old", lines: ["Before upgrade"])
+        let retried = launch()
+        XCTAssertTrue(retried.listed.contains { $0.id == "new" })
+        XCTAssertTrue(retried.archivedSessions.contains { $0.id == "old" })
+    }
+
+    func testMalformedOldFileDoesNotCompleteMigrationOrArchiveLaterSession() throws {
+        try Data("{".utf8).write(to: folder.appendingPathComponent("old.json"))
+        _ = launch()
+        XCTAssertFalse(defaults.bool(forKey: SessionStore.archivedEarlierKey))
+        _ = try saveEarlier("new", lines: ["After upgrade"])
+        _ = try saveEarlier("old", lines: ["Before upgrade"])
+        let retried = launch()
+        XCTAssertTrue(retried.listed.contains { $0.id == "new" })
+        XCTAssertTrue(retried.archivedSessions.contains { $0.id == "old" })
+    }
+
+    func testFlushRetriesFailedSaveWithoutResurrectingDeletedConversation() throws {
+        defaults.set(true, forKey: SessionStore.archivedEarlierKey)
+        for id in ["keep", "delete"] { _ = try saveEarlier(id, lines: ["Conversation"]) }
+        let store = launch()
+        for id in ["keep", "delete"] {
+            let file = folder.appendingPathComponent(id + ".json")
+            try FileManager.default.removeItem(at: file)
+            try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+            store.archive(id)
+        }
+        store.flush()
+        for id in ["keep", "delete"] {
+            try FileManager.default.removeItem(at: folder.appendingPathComponent(id + ".json"))
+        }
+        store.delete("delete")
+        store.flush()
+        XCTAssertEqual(launch().archivedSessions.map(\.id), ["keep"])
+    }
+
     func testRestoredModelContextIsBoundedAndRetainsNewestEvidence() {
         let old = String(repeating: "old transcript filler ", count: 280)
         let entries = (0..<60).map { index in
@@ -85,6 +184,32 @@ final class SessionArchiveTests: XCTestCase {
         XCTAssertTrue(context.contains("Last outcome: stopped"))
         XCTAssertFalse(context.contains("earlier 0:"), "oldest transcript rows should yield to recent ones")
         XCTAssertTrue(context.contains("an omitted result is unknown, not success"))
+    }
+
+    func testRestoredModelContextWithholdsScreenHistoryResults() {
+        let prior = SensesUse.shared.agentAsks
+        defer { SensesUse.shared.agentAsks = prior }
+        let calls = [
+            CallRecord(name: "screen_history", arguments: "{}", answer: "RAW_HISTORY_CANARY", ms: 1, ok: true),
+            CallRecord(name: SensesContext.name, arguments: "{}", answer: "SUMMARY_CANARY", ms: 1, ok: true),
+            CallRecord(name: "look", arguments: "{}", answer: "Current app: Safari", ms: 1, ok: true),
+        ]
+        let saved = SavedSession(id: "history", kind: .poki, client: nil, title: "History",
+                                 started: Date(), updated: Date(), live: false, outcome: .stopped,
+                                 entries: [ChatEntry(.you("Hi", delivered: true))], calls: calls)
+        SensesUse.shared.agentAsks = true
+        let wasEnabled = HistoryCapture.shared.enabled
+        defer { HistoryCapture.shared.enabled = wasEnabled }
+        HistoryCapture.shared.enabled = true
+        let on = saved.modelContext
+        XCTAssertFalse(on.contains("RAW_HISTORY_CANARY"), "raw Screen History never re-enters a prompt")
+        XCTAssertTrue(on.contains("SUMMARY_CANARY"))
+        XCTAssertTrue(on.contains("Current app: Safari"))
+        SensesUse.shared.agentAsks = false
+        let off = saved.modelContext
+        XCTAssertFalse(off.contains("RAW_HISTORY_CANARY"))
+        XCTAssertFalse(off.contains("SUMMARY_CANARY"), "a summary is withheld once the owner stops Poki asking")
+        XCTAssertTrue(off.contains("Current app: Safari"))
     }
 
     func testRestoredModelContextDoesNotDropOrdinaryShortHistory() {

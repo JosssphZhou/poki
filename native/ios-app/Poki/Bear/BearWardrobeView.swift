@@ -93,13 +93,14 @@ private struct WardrobeGrid: View {
 struct BearCustomizationView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var tab = BearWardrobeTab.headwear
+    @State private var accessibilityScrollPosition = ScrollPosition()
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var previewSize: CGFloat {
         if verticalSizeClass == .compact { return 80 }
-        return typeSize.isAccessibilitySize ? 96 : 176
+        return typeSize.isAccessibilitySize ? 144 : 176
     }
 
     var body: some View {
@@ -128,25 +129,33 @@ struct BearCustomizationView: View {
     }
 
     private var editor: some View {
-        VStack(spacing: 12) {
-            PokiPortrait(mood: .ready, side: previewSize)
-                .accessibilityHidden(true)
-
-            equippedItems
-                .clipped()
-
-            BearWardrobeTabs(selection: $tab)
-                .frame(maxWidth: 520)
-                .padding(.horizontal, 16)
-
-            TabView(selection: $tab) {
-                ForEach(BearWardrobeTab.allCases, id: \.self) { category in
-                    BearWardrobeGridPage(tab: category, isActive: tab == category).tag(category)
+        Group {
+            if typeSize.isAccessibilitySize {
+                ScrollView {
+                    VStack(spacing: 12) {
+                        header
+                        BearWardrobeGridCard(tab: tab, isActive: true, scrollPosition: $accessibilityScrollPosition)
+                            .padding(.horizontal, 16)
+                    }
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
                 }
+                .scrollPosition($accessibilityScrollPosition)
+                .accessibilityIdentifier("wardrobe.page.\(tab.identifier)")
+            } else {
+                VStack(spacing: 12) {
+                    header
+                    TabView(selection: $tab) {
+                        ForEach(BearWardrobeTab.allCases, id: \.self) { category in
+                            BearWardrobeGridPage(tab: category, isActive: tab == category).tag(category)
+                        }
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                }
+                .padding(.top, 8)
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
         }
-        .padding(.top, 8)
+        .softTopEdge()
         .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0), value: BearWardrobe.shared.selection)
         .background {
             LinearGradient(
@@ -154,6 +163,48 @@ struct BearCustomizationView: View {
                         .init(color: Color(light: 0x82AAF2, dark: 0x2E67DC), location: 1)],
                 startPoint: .top, endPoint: .bottom
             ).ignoresSafeArea()
+        }
+    }
+
+    @ViewBuilder private var header: some View {
+        PokiPortrait(mood: .ready, side: previewSize)
+            .accessibilityHidden(true)
+
+        if typeSize.isAccessibilitySize {
+            equippedItems
+        } else {
+            // Keep the last capsule's upward exit inside its row, below the portrait.
+            equippedItems
+                .clipped()
+        }
+
+        categoryPicker
+    }
+
+    private var categoryPicker: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                Picker("Outfit categories", selection: Binding(
+                    get: { tab },
+                    set: { next in
+                        if reduceMotion { tab = next }
+                        else { withAnimation { tab = next } }
+                    }
+                )) {
+                    ForEach(BearWardrobeTab.allCases, id: \.self) { category in
+                        Text(category.name).tag(category)
+                    }
+                }
+                .pickerStyle(.menu)
+                .font(.allo(.body))
+                .frame(maxWidth: 520, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 16)
+                .accessibilityIdentifier("wardrobe.pieces")
+            } else {
+                BearWardrobeTabs(selection: $tab)
+                    .frame(maxWidth: 520)
+                    .padding(.horizontal, 16)
+            }
         }
     }
 
@@ -192,11 +243,11 @@ struct BearCustomizationView: View {
                         .clipShape(.circle)
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(slot.name).font(.caption2).foregroundStyle(.secondary)
-                    Text(piece.name).font(.caption.weight(.semibold))
+                    Text(slot.name).font(.allo(.caption2)).foregroundStyle(.secondary)
+                    Text(piece.name).font(.allo(.caption, .semibold))
                 }
                 Image(systemName: "xmark")
-                    .font(.caption2.weight(.semibold))
+                    .font(.allo(.caption2, .semibold))
                     .foregroundStyle(.secondary)
             }
             .foregroundStyle(.primary)
@@ -268,37 +319,49 @@ private struct BearWardrobeGridPage: View {
     let tab: BearWardrobeTab
     let isActive: Bool
     @State private var scrollPosition = ScrollPosition()
+
+    var body: some View {
+        ScrollView {
+            BearWardrobeGridCard(tab: tab, isActive: isActive, scrollPosition: $scrollPosition)
+                .padding(.bottom, 16)
+                .frame(maxWidth: .infinity)
+        }
+        .clipShape(.rect(cornerRadius: 16))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
+        .scrollPosition($scrollPosition)
+        .accessibilityIdentifier("wardrobe.page.\(tab.identifier)")
+    }
+}
+
+private struct BearWardrobeGridCard: View {
+    let tab: BearWardrobeTab
+    let isActive: Bool
+    @Binding var scrollPosition: ScrollPosition
     @State private var headwearPalette: (outfit: BearOutfit, colors: [BearOutfitColorChannel: UIColor])?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let wardrobe = BearWardrobe.shared
         let outfit = tab.slot.flatMap { wardrobe.selection[$0] }
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                WardrobeGrid(slot: tab.slot)
+        VStack(alignment: .leading, spacing: 12) {
+            WardrobeGrid(slot: tab.slot)
 
-                if let slot = tab.slot, let outfit, let colors = palette(for: outfit, slot: slot), !colors.isEmpty {
-                    VStack(spacing: 12) {
-                        Divider()
-                        BearPieceColors(outfit: outfit, slot: slot, isActive: isActive,
-                                        palette: colors, scrollPosition: $scrollPosition)
-                    }
-                    .id(outfit)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            if let slot = tab.slot, let outfit, let colors = palette(for: outfit, slot: slot), !colors.isEmpty {
+                VStack(spacing: 12) {
+                    Divider()
+                    BearPieceColors(outfit: outfit, slot: slot, isActive: isActive,
+                                    palette: colors, scrollPosition: $scrollPosition)
                 }
+                .id(outfit)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
-            .padding(12)
-            .frame(maxWidth: 520)
-            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16))
-            .clipShape(.rect(cornerRadius: 16))
-            .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0), value: outfit)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
-            .frame(maxWidth: .infinity)
         }
-        .scrollPosition($scrollPosition)
-        .accessibilityIdentifier("wardrobe.page.\(tab.identifier)")
+        .padding(12)
+        .frame(maxWidth: 520)
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16))
+        .clipShape(.rect(cornerRadius: 16))
+        .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0), value: outfit)
         .task(id: outfit) {
             guard tab == .headwear, let outfit,
                   let template = await wardrobe.load(outfit, for: .headwear), !Task.isCancelled else { return }
@@ -339,7 +402,7 @@ private struct BearPieceColors: View {
             }
             resetRow
         }
-        .font(.subheadline)
+        .font(.allo(.subheadline))
         .background(.fill.tertiary, in: .rect(cornerRadius: 12))
         .clipped()
         .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.3), value: hasOverrides)

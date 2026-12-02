@@ -179,6 +179,7 @@ impl Signer {
                 self.account.xcode_token = None;
                 if by_person {
                     self.account.needs_reauth = false;
+                    self.account.rejected_resign_in = false;
                     store::save(&self.account)?;
                 } else {
                     self.persist()?;
@@ -189,6 +190,9 @@ impl Signer {
                 p.keep_password = keep_password;
                 p.anisette = Some(self.client.anisette().source().clone());
                 self.remember_anisette();
+                if by_person {
+                    self.account.rejected_resign_in = false;
+                }
                 self.persist()?;
                 let _ = store::save_pending(&p);
                 self.pending = Some(p.clone());
@@ -336,19 +340,59 @@ impl Signer {
         }
         let fresh = match fetched {
             Ok(t) => t,
-            Err(e) if gsa::is_session_expired(&e) && self.account.password.is_some() => {
+            // An expired session, or one Apple turned away with -22411: sign in again with the kept
+            // password. When Apple wants a code for it, the app asks the person for that code.
+            // Turned away again after a sign-in that the last -22411 started (for example one that
+            // went through a code): wait for the person.
+            Err(e) if gsa::is_session_rejected(&e) && self.account.rejected_resign_in => {
+                tracing::warn!("Apple turned the new session away as well ({e}); waiting for the person to sign in");
+                self.account.xcode_token = None;
+                self.account.needs_reauth = true;
+                store::save(&self.account)?;
+                return Err(e);
+            }
+            Err(e) if (gsa::is_session_expired(&e) || gsa::is_session_rejected(&e)) && self.account.password.is_some() => {
+                let rejected = gsa::is_session_rejected(&e);
+                tracing::warn!("Apple turned the session away ({e}); signing in again with the kept password");
                 let (id, pw) = (session.apple_id.clone(), self.account.password.clone().unwrap());
-                match self.background_sign_in(&id, &pw).await? {
+                // A sign-in that fails on the way (no network, a 503) leaves the old session and
+                // no guard, so the next call tries again.
+                let outcome = self.background_sign_in(&id, &pw).await?;
+                if rejected {
+                    self.account.rejected_resign_in = true;
+                    self.persist()?;
+                }
+                match outcome {
                     None => {
                         let s = self.account.session.clone().unwrap();
-                        self.fetch_xcode_token(&s).await?
+                        match self.fetch_xcode_token(&s).await {
+                            Ok(t) => t,
+                            // The new session was turned away as well. Signing in again by itself
+                            // would only repeat it (and may ask Apple for more codes), so wait for
+                            // the person to sign in.
+                            Err(e2) if rejected && gsa::is_session_rejected(&e2) => {
+                                self.account.xcode_token = None;
+                                self.account.needs_reauth = true;
+                                store::save(&self.account)?;
+                                return Err(e2);
+                            }
+                            Err(e2) => return Err(e2),
+                        }
                     }
                     Some(pending) => return Err(Error::NeedsCode(Box::new(pending))),
                 }
             }
+            // Turned away with no kept password: the person signs in again.
+            Err(e) if gsa::is_session_rejected(&e) => {
+                tracing::warn!("Apple turned the session away ({e}) and no password is kept");
+                self.account.xcode_token = None;
+                let _ = self.persist();
+                return Err(Error::NeedsPerson(gsa::SESSION_EXPIRED.into()));
+            }
             Err(e) => return Err(e),
         };
         self.account.xcode_token = Some(fresh.clone());
+        self.account.rejected_resign_in = false;
         self.persist()?;
         if self.account.needs_reauth {
             return Err(gsa::incomplete_session());
@@ -591,7 +635,6 @@ pub async fn run(signer: &mut Signer, opts: Options, reporter: &Reporter) -> Res
     let phone = pick_phone(opts.udid.as_deref()).await?;
     reporter.done("phone", Some(phone.udid.clone()));
 
-    reporter.step("pair", "Pairing with the iPhone");
     let lockdown_record = device::pairing::pair(&phone, reporter, wait).await?;
     if let Err(e) = device::pairing::enable_network(&phone).await {
         reporter.note("pair", format!("Could not let the iPhone use this pairing over the network ({e}); Poki may need to pair on the phone."));
@@ -612,14 +655,15 @@ pub async fn run(signer: &mut Signer, opts: Options, reporter: &Reporter) -> Res
     };
     reporter.done("pair", Some(format!("{} · iOS {}", facts.name, facts.ios)));
 
-    reporter.step("devmode", "Developer Mode");
-    if facts.developer_mode != Some(true) {
+    if facts.developer_mode == Some(true) {
+        reporter.step("devmode", "Developer Mode");
+        reporter.done("devmode", Some("Developer Mode is already on.".into()));
+    } else {
         let already = device::devmode::enable(&phone, reporter).await?;
         if !already {
             device::devmode::wait_until_on(&phone.udid, reporter, wait).await?;
         }
     }
-    reporter.done("devmode", Some("on".into()));
 
     reporter.step("account", "Apple account");
     let team = signer.team().await?;
@@ -655,15 +699,14 @@ pub async fn run(signer: &mut Signer, opts: Options, reporter: &Reporter) -> Res
     let out = crate::paths::cache_dir()?.join(format!("Poki-{}-{}.ipa", team.team_id, phone.udid));
     let built = sign_for_team(signer, &team, Some((&phone.udid, &facts.name)), &ipa, signing_zip.as_deref(), &out, reporter).await?;
 
-    reporter.step("install", "Installing");
-    device::install::install_profiles(&phone, &built.profiles, reporter).await?;
     let existing = device::install::find_apps(&phone, crate::POKI_BUNDLE_ID).await.unwrap_or_default();
-    let upgrade = existing.iter().any(|a| a.bundle_id == built.bundle_id);
-    if upgrade {
-        let path = existing.iter().find(|a| a.bundle_id == built.bundle_id).and_then(|a| a.path.clone());
-        make_sure_poki_is_closed(&phone, path, opts.close_poki, reporter).await?;
-    }
-    device::install::install_ipa(&phone, &built.ipa, upgrade, reporter).await?;
+    let installed = existing.into_iter().find(|app| app.bundle_id == built.bundle_id);
+    let upgrade = installed.is_some();
+    install_after_close_check(
+        installed.map(|app| Box::pin(make_sure_poki_is_closed(&phone, app.path, opts.close_poki, reporter))),
+        Box::pin(device::install::install_profiles(&phone, &built.profiles, reporter)),
+        Box::pin(device::install::install_ipa(&phone, &built.ipa, upgrade, reporter)),
+    ).await?;
 
     reporter.step("pairing_file", "Giving Poki its pairing file");
     let mut handed = false;
@@ -738,6 +781,63 @@ pub async fn run(signer: &mut Signer, opts: Options, reporter: &Reporter) -> Res
     keeper::put(rec.clone())?;
     reporter.done("all", Some(format!("Poki {} is on {}", built.version, facts.name)));
     Ok(Done { record: rec, handoff, notes: built.notes })
+}
+
+#[cfg(feature = "device")]
+async fn install_after_close_check(
+    check: Option<impl Future<Output = Result<()>>>,
+    profiles: impl Future<Output = Result<()>>,
+    ipa: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    if let Some(check) = check {
+        check.await?;
+    }
+    profiles.await?;
+    ipa.await
+}
+
+#[cfg(all(test, feature = "device"))]
+mod install_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// The app polls this future through Tauri's invoke handler, whose frame on the main thread
+    /// (1 MiB on Windows) holds a few copies of it. Holding the three install steps inline made it
+    /// three times larger and overflowed that stack at startup (#853).
+    #[test]
+    #[allow(unreachable_code)]
+    fn the_install_future_stays_small() {
+        fn size<F: Future>(_: impl FnOnce() -> F) -> usize { std::mem::size_of::<F>() }
+        let run = size(|| run(unreachable!(), unreachable!(), unreachable!()));
+        assert!(run < 32 * 1024, "setup::run's future is {run} bytes");
+    }
+
+    #[tokio::test]
+    async fn only_a_permitted_upgrade_replaces_profiles_and_ipa() {
+        let profile = Cell::new("previous profile");
+        let ipa = Cell::new("previous IPA");
+        for approved in [false, true] {
+            let result = install_after_close_check(
+                Some(async {
+                    assert_eq!(profile.get(), "previous profile");
+                    if approved { Ok(()) } else { Err(Error::PokiRunning("Poki is still open".into())) }
+                }),
+                async { profile.set("new profile"); Ok(()) },
+                async {
+                    assert_eq!(profile.get(), "new profile");
+                    ipa.set("new IPA");
+                    Ok(())
+                },
+            ).await;
+            if approved {
+                assert!(result.is_ok());
+                assert_eq!((profile.get(), ipa.get()), ("new profile", "new IPA"));
+            } else {
+                assert!(matches!(result, Err(Error::PokiRunning(_))));
+                assert_eq!((profile.get(), ipa.get()), ("previous profile", "previous IPA"));
+            }
+        }
+    }
 }
 
 #[cfg(feature = "device")]

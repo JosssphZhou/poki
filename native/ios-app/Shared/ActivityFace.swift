@@ -93,6 +93,9 @@ struct ActivityFace: Hashable {
         /// island opens by itself when the approval comes and folds back after a few seconds; folded,
         /// it still says what it waits for.
         case asking(String, Date)
+        /// The chat's question waits for the owner: a word saying so ("Answer?") over how long it has
+        /// waited, counted up. There is no deadline: the question waits until it is answered.
+        case waiting(String, Date)
         case countdown(Date)
         case symbol(String, ActivityTone)
     }
@@ -107,6 +110,8 @@ struct ActivityFace: Hashable {
         case handoff(id: String)
         /// Open Poki to fix a stopped runner or pairing error.
         case openPoki
+        /// "Answer in Poki": the chat's question is answered in the chat, so the one button opens it.
+        case answer
         /// The setup steps: done, the current one, the rest.
         case segments(number: Int, count: Int)
     }
@@ -134,6 +139,8 @@ struct ActivityFace: Hashable {
     var lockMeta: Meta? = nil
     /// The main title line.
     var content: String
+    /// How many lines the title may take: one, or two for a question in the model's words.
+    var contentLines = 1
     /// The title is a pairing code in large digits.
     var contentIsCode = false
     /// The secondary line under the title.
@@ -166,6 +173,8 @@ struct ActivityFace: Hashable {
 enum ActivityLink {
     /// The chat that runs the agent (also approvals and handoffs, which the chat shows).
     static let chat = URL(string: "poki://chat")!
+    /// A tap on the Live Activity while a run, approval, hand-off or talk is active.
+    static let activity = URL(string: "poki://activity")!
     /// The Activity Log, where a problem's details are.
     static let log = URL(string: "poki://log")!
     static func setup(_ step: String? = nil) -> URL {
@@ -255,6 +264,7 @@ extension PokiState {
         face.endsTalk = voice != nil && (phase == .idle || phase == .working) && !stale
         face.talkGlow = voice != nil && !stale
         face.shieldsTaps = !stale && ([.working, .approval, .deciding, .handoff].contains(phase) || voice != nil)
+        if face.shieldsTaps, face.link == ActivityLink.chat { face.link = ActivityLink.activity }
         // A fresh event ("Started", "Denied") shows beside the app's name for a few seconds. An app
         // switch is the app's name itself, already there; so is a word the face already says (Done
         // over a finished run, Paired over Paired), which said twice read as a fault (ESP-954).
@@ -265,7 +275,7 @@ extension PokiState {
                 face.eventTone = event.tone
             }
         }
-        if stale, phase == .working || phase == .handoff {
+        if stale, phase == .working || phase == .handoff || phase == .question {
             // The app stopped updating (closed, or iOS suspended it): say so, and drop the action,
             // which needs the app.
             face.symbol = "clock.badge.exclamationmark"
@@ -356,12 +366,17 @@ extension PokiState {
                 bear: .checking, size: .working,
                 meta: .text(String(activity: "Settings")),
                 content: String(activity: "Pair in Settings"),
-                subtitle: String(activity: "Open Pair with Poki there. The code shows up here."), subtitleLines: 2,
+                subtitle: String(activity: "Open Privacy & Security, then Developer Mode and Pair with Poki."), subtitleLines: 3,
                 bottom: .none,
                 compact: .symbol("link", .accent),
                 link: ActivityLink.setup("pairing"))
         case .setup:
-            guard let guide else { return quietFace }
+            guard let guide else {
+                return ActivityFace(
+                    symbol: "checklist", bear: .checking, size: .low, meta: .none,
+                    content: String(activity: "Setting up Poki"), bottom: .none,
+                    compact: .symbol("checklist", .plain), link: ActivityLink.setup())
+            }
             let (setupTitle, setupSubtitle) = Self.setupPresentation(for: guide.title)
             return ActivityFace(
                 symbol: "checklist",
@@ -383,21 +398,42 @@ extension PokiState {
                 subtitle: handoff.detail, subtitleLines: 2,
                 bottom: .handoff(id: handoff.id),
                 compact: .symbol("hand.tap.fill", .accent))
+        case .question:
+            guard let question else { return quietFace }
+            return ActivityFace(
+                symbol: "questionmark.bubble.fill",
+                bear: .thinking, size: .asking,
+                kicker: StatusWord.needsAnswer.text,
+                meta: .elapsed(question.since),
+                // The question is the title, in two lines: the kicker already says it waits for an answer,
+                // so no second title repeats it.
+                content: question.text, contentLines: 2,
+                bottom: .answer,
+                compact: .waiting(String(activity: "Answer?"), question.since))
         case .idle:
             if let voice {
-                let (line, hint, bear): (String, String, ActivityBear) = switch voice {
-                case .listening: (StatusWord.listening.text, String(activity: "Talk with Poki"), .ready)
-                case .thinking: (StatusWord.thinking.text, String(activity: "Working out the next step."), .thinking)
-                case .speaking: (StatusWord.speaking.text, String(activity: "Talk with Poki"), .ready)
+                let (line, hint, bear, symbol): (String, String, ActivityBear, String) = switch voice {
+                case .connecting: (StatusWord.starting.text, ActivityWords.local("Connecting"), .ready, "antenna.radiowaves.left.and.right")
+                case .listening: (StatusWord.listening.text, String(activity: "Talk with Poki"), .ready, "waveform")
+                case .finishingOpening: (StatusWord.listening.text, String(activity: "Run Poki Anytime again to send as text."), .ready, "waveform")
+                case .thinking: (StatusWord.thinking.text, String(activity: "Working out the next step."), .thinking, "waveform")
+                case .speaking: (StatusWord.speaking.text, String(activity: "Talk with Poki"), .ready, "waveform")
                 }
                 return ActivityFace(
-                    symbol: "waveform",
+                    symbol: symbol,
                     bear: bear, size: .working,
                     meta: .none,
                     content: line,
                     subtitle: hint,
+                    subtitleLines: voice == .finishingOpening ? 2 : 1,
                     bottom: .none,
-                    compact: .symbol("waveform", .accent))
+                    compact: .symbol(symbol, .accent))
+            }
+            if headline == "Paired" {
+                return ActivityFace(
+                    symbol: "checkmark.circle.fill", bear: .done, size: .low, meta: .none,
+                    content: String(activity: "Pairing complete"), subtitle: String(activity: "Return to Poki to continue."),
+                    bottom: .none, compact: .symbol("checkmark", .accent), link: ActivityLink.setup())
             }
             return quietFace
         }

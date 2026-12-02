@@ -12,13 +12,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "核对中"
+            "value" : "检查中"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "核對中"
+            "value" : "檢查中"
           }
         }
       }
@@ -107,6 +107,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "聆聽中"
+          }
+        }
+      }
+    },
+    "Needs answer" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs answer"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待回答"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待回答"
           }
         }
       }

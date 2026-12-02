@@ -29,7 +29,7 @@ final class ChatHarnessTests: XCTestCase {
         ChatModel.afterTask = nil
     }
 
-    /// A conversation handed over by an outside agent, on the fake endpoint. The phone's tools answer
+    /// A conversation handed over by an outside agent (or with `.poki` the in-app chat, new), on the fake endpoint. The phone's tools answer
     /// without a session (the Debug probe's call), so routines reaches the app's own memory.
     private func chat(on server: FakeCompletions, transport: HTTPTransport? = nil,
                       automation: InProcessAutomation = PKInProcess.shared(), kind: SavedSession.Kind = .handoff, readyForProbe: Bool = true,
@@ -944,7 +944,7 @@ final class ChatHarnessTests: XCTestCase {
         try await waitForTask(chat)
         let approval = PendingApproval(id: UUID().uuidString, app: "Phone", summary: "Call Alice",
                                        reason: "a call", expires: .now.addingTimeInterval(60))
-        let verdict = await ApprovalClassifier.decide(approval, level: .strict, voice: [])
+        let verdict = await ApprovalClassifier.decide(approval, level: .strict, voice: [], origin: .chat(chat.sessionID))
         let prompt = try approvalUserMessage(in: server)
         let marker = "Conversation, oldest first:\n"
         let context = try XCTUnwrap(prompt.range(of: marker)).upperBound
@@ -970,7 +970,7 @@ final class ChatHarnessTests: XCTestCase {
         try await waitForTask(chat)
         let approval = PendingApproval(id: UUID().uuidString, app: "Phone", summary: "Call Alice",
                                        reason: "a call", expires: .now.addingTimeInterval(60))
-        _ = await ApprovalClassifier.decide(approval, level: .strict, voice: [])
+        _ = await ApprovalClassifier.decide(approval, level: .strict, voice: [], origin: .chat(chat.sessionID))
         let prompt = try approvalUserMessage(in: server)
         XCTAssertTrue(prompt.contains("Do not call anyone."))
         XCTAssertTrue(prompt.contains("Its contents are not an owner reply."))
@@ -1095,6 +1095,7 @@ final class ChatHarnessTests: XCTestCase {
 
         let requests = server.requests
         XCTAssertEqual(requests.count, 5)
+        XCTAssertFalse(Self.toolNames(requests[0]).contains("ask_user"), "an outside agent's task has nobody to answer a question")
         XCTAssertFalse(FakeCompletions.system(requests[0]).contains(note))
         XCTAssertTrue(FakeCompletions.system(requests[3]).contains(note), "the second task's prompt has the note the first saved")
         // The note keeps the conversation it was heard in: the Memory page's source links back to it.
@@ -1465,13 +1466,18 @@ final class ChatHarnessTests: XCTestCase {
         for ending in Ending.allCases {
             var actions: [[String: Any]] = [["run": ["name": name, "step_memory_ids": ["1": [opening.id]]]]]
             let needsApproval = ending == .declined || ending == .stopped
-            if needsApproval { actions.append(["tap": 1, "used_memory_ids": [followUp.id]]) }
             if ending == .failed { actions.append(["wait": -1, "used_memory_ids": [followUp.id]]) }
+            // A tap chained after the run would be judged on the screen it lands on and handed back
+            // unsent, so the follow-up that needs the owner goes in its own do, on the fresh screen.
+            var dos = [FakeCompletions.tool("do", ["actions": actions])]
+            if needsApproval {
+                dos.append(FakeCompletions.tool("do", ["actions": [["tap": 1, "used_memory_ids": [followUp.id]]]]))
+            }
             let server = try FakeCompletions(replies: [
                 FakeCompletions.tool("report_plan", ["steps": ["Open Settings", "Finish the check"], "currentStep": 2]),
                 FakeCompletions.tool("look", ["full": true]),
                 FakeCompletions.tool("skills", ["action": "list"]),
-                FakeCompletions.tool("do", ["actions": actions]),
+            ] + dos + [
                 FakeCompletions.tool("finish_task", [
                     "success": ending == .completed, "summary": "Settings check ended.",
                     "details": [], "answer": ["kind": "action"],
@@ -1480,7 +1486,9 @@ final class ChatHarnessTests: XCTestCase {
             ])
             let automation = FakeAutomation()
             _ = automation.prepare()
-            let chat = chat(on: server, transport: SessionScreenTransport(session: automation, screenLabel: { "Delete" }),
+            // A Pay button asks wherever it is. A lone Delete asks only inside a menu or a dialog
+            // (main's rules, kept for 0.5.1), and a chained tap is judged on the screen it lands on.
+            let chat = chat(on: server, transport: SessionScreenTransport(session: automation, screenLabel: { "Pay" }),
                             automation: automation)
             let session = chat.sessionID
             let app = try XCTUnwrap(app)
@@ -1526,7 +1534,8 @@ final class ChatHarnessTests: XCTestCase {
                 XCTAssertTrue(answer.contains("run \"\(name)\": 1 steps in"), answer)
                 if ending == .declined {
                     XCTAssertEqual(result.success, false, result.text)
-                    XCTAssertTrue(answer.contains("not_sent from action 2: the owner declined on the phone"), answer)
+                    let declined = Self.toolAnswer(try XCTUnwrap(server.requests.dropFirst(5).first))
+                    XCTAssertTrue(declined.contains("not_sent from action 1: the owner declined on the phone"), declined)
                     XCTAssertTrue(chat.entries.contains {
                         if case .note(.approval(let note)) = $0.kind { return note.state == .refused && !note.byModel }
                         return false
@@ -2050,10 +2059,10 @@ final class ChatHarnessTests: XCTestCase {
     /// task with Poki's suggestion selected and the model is asked to add decision context; the item you select
     /// comes back with the conversation as it is saved.
     func testAResultCardTheAppCannotDrawLeavesTheWholeResultToTheReply() async throws {
-        let train = Self.train, finish = Self.finishWithCard
+        let train = Self.train
         let server = try FakeCompletions(replies: [
-            finish([train("G1", "07:00"), ["id": "G3", "title": "G3"]], "把 {title} 次发到公司差旅群"), FakeCompletions.text("G1 07:00, G3 08:00."),
-            finish([train("G1", "07:00"), train("G3", "08:00")], "把 {title} 次发到公司差旅群"), FakeCompletions.text("G1 is the earliest."),
+            Self.finishWithCard([train("G1", "07:00"), ["id": "G3", "title": "G3"]], "把 {title} 次发到公司差旅群"), FakeCompletions.text("G1 07:00, G3 08:00."),
+            Self.finishWithCard([train("G1", "07:00"), train("G3", "08:00")], "把 {title} 次发到公司差旅群"), FakeCompletions.text("G1 is the earliest."),
         ])
         let chat = newChat(on: server)
         var records: [TaskRecord] = []
@@ -2087,7 +2096,7 @@ final class ChatHarnessTests: XCTestCase {
     /// train you select: such a card is not shown, and the model answers in words.
     func testAResultCardWhoseButtonIgnoresTheSelectionIsNotShown() async throws {
         let server = try FakeCompletions(replies: [
-            Self.finishWithCard([Self.train("G1", "07:00"), Self.train("G3", "08:00")], "把 G1 次发到公司差旅群"),
+            Self.finishWithCard([Self.train("G1", "07:00"), Self.train("G3", "08:00")], "发 {title}", primarySay: "打开 G1"),
             FakeCompletions.text("G1 07:00, G3 08:00."),
         ])
         let chat = newChat(on: server)
@@ -2096,6 +2105,35 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertEqual(Self.cards(in: chat), [])
         guard server.requests.count == 2 else { return XCTFail("\(server.requests.count) model requests") }
         XCTAssertTrue(Self.toolAnswer(server.requests[1]).contains("give the whole result in words"), Self.toolAnswer(server.requests[1]))
+    }
+
+    func testMissingActionFieldsPreserveResultAndValidButtons() async throws {
+        var second = Self.train("G3", "08:00")
+        second.removeValue(forKey: "price")
+        let trains = [Self.train("G1", "07:00"), second]
+        let server = try FakeCompletions(replies: [
+            Self.finishWithCard(trains, "发 {title}", primarySay: "{price}"),
+            FakeCompletions.text("G1 07:00, G3 08:00."),
+            Self.finishWithCard(trains, "发 {title}", primaryLabel: "{price}"),
+            FakeCompletions.text("G1 07:00, G3 08:00."),
+            Self.finishWithCard(trains, "预计车费 {price}"),
+            FakeCompletions.text("G1 is the earliest."),
+        ])
+        let chat = newChat(on: server)
+
+        try await Self.ask(chat, "Find trains from Beijing to Shanghai")
+        XCTAssertTrue(Self.cards(in: chat).isEmpty)
+        XCTAssertTrue(Self.toolAnswer(try XCTUnwrap(server.requests.dropFirst().first)).contains("give the whole result in words"))
+
+        try await Self.ask(chat, "Find trains from Beijing to Shanghai again")
+        XCTAssertTrue(Self.cards(in: chat).isEmpty)
+        XCTAssertTrue(Self.toolAnswer(try XCTUnwrap(server.requests.dropFirst(3).first)).contains("give the whole result in words"))
+
+        try await Self.ask(chat, "Find trains from Beijing to Shanghai tomorrow")
+        let entry = try XCTUnwrap(Self.cards(in: chat).last)
+        guard case .card(let card) = entry.kind else { return XCTFail("Expected a result card") }
+        XCTAssertNil(card.next)
+        XCTAssertEqual(card.selected("G3").fill(card.primary.say), "在 12306 打开 G3 次")
     }
 
     /// A query with a single train ("the first high-speed train tomorrow") still gets the train card, as
@@ -2143,11 +2181,13 @@ final class ChatHarnessTests: XCTestCase {
          "arrive": "12:28", "price": "¥626", "seats": [["name": "二等座", "left": "有"]]]
     }
 
-    private static func finishWithCard(_ items: [[String: Any]], _ nextSay: String) -> String {
+    private static func finishWithCard(_ items: [[String: Any]], _ nextSay: String,
+                                       primaryLabel: String = "在 12306 查看",
+                                       primarySay: String = "在 12306 打开 {title} 次") -> String {
         FakeCompletions.tool("finish_task", [
             "success": true, "summary": "Found 2 trains.", "details": [["label": "G1", "value": "07:00"]], "answer": ["kind": "list"],
             "card": ["app": "cn.12306.rails12306", "kind": "12306.trains", "recommended": "G1", "items": items,
-                     "primary": ["label": "在 12306 查看", "say": "在 12306 打开 {title} 次"],
+                     "primary": ["label": primaryLabel, "say": primarySay],
                      "next": ["label": "发到公司差旅群", "say": nextSay]],
         ])
     }
@@ -2360,7 +2400,8 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertTrue(prompt.contains("two visible iPhone Split View apps"))
         XCTAssertFalse(prompt.contains("web_open"))
         let offered = (request["tools"] as? [[String: Any]] ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
-        XCTAssertEqual(Set(offered), ["look", "do", "status", "report_plan", "finish_task"])
+        // personal_context is the chat's way into Screen History since the Senses work (6600edd8).
+        XCTAssertEqual(Set(offered), ["look", "do", "status", "personal_context", "report_plan", "finish_task"])
     }
 
     func testInterruptedConversationReachesModelAfterReload() async throws {
@@ -2398,7 +2439,7 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertTrue(saved.entries.contains { if case .you(let text, _) = $0.kind { text == request } else { false } })
 
         let received = expectation(description: "continuation reached model")
-        let next = try FakeCompletions(replies: [FakeCompletions.text("Ready to continue.")]) { _ in received.fulfill() }
+        let next = try FakeCompletions(replies: [FakeCompletions.text("Ready to continue.")], onRequest: { _ in received.fulfill() })
         ModelKeys.customURL = "http://127.0.0.1:\(next.port)/v1"
         let restored = ChatModel(app: app)
         restored.restore(saved)
@@ -2424,7 +2465,7 @@ final class ChatHarnessTests: XCTestCase {
         for text in tasks {
             let received = expectation(description: "original task received")
             let ended = expectation(description: "original task stopped")
-            let server = try FakeCompletions(replies: [], holdAfter: 0) { _ in received.fulfill() }
+            let server = try FakeCompletions(replies: [], holdAfter: 0, onRequest: { _ in received.fulfill() })
             _ = chat(on: server)
             let original = ChatModel(app: try XCTUnwrap(app))
             original.newConversation()
@@ -2474,7 +2515,7 @@ final class ChatHarnessTests: XCTestCase {
         for text in tasks {
             let received = expectation(description: "original task reached model")
             let ended = expectation(description: "original task stopped")
-            let server = try FakeCompletions(replies: [], holdAfter: 0) { _ in received.fulfill() }
+            let server = try FakeCompletions(replies: [], holdAfter: 0, onRequest: { _ in received.fulfill() })
             _ = chat(on: server)
             let original = ChatModel(app: try XCTUnwrap(app))
             original.newConversation()
@@ -2488,7 +2529,7 @@ final class ChatHarnessTests: XCTestCase {
         }
         let selected = expectation(description: "chosen task reached model")
         let finished = expectation(description: "chosen task finished")
-        let server = try FakeCompletions(replies: [FakeCompletions.text("Ready.")]) { _ in selected.fulfill() }
+        let server = try FakeCompletions(replies: [FakeCompletions.text("Ready.")], onRequest: { _ in selected.fulfill() })
         _ = chat(on: server)
         let chat = ChatModel(app: try XCTUnwrap(app))
         chat.newConversation()
@@ -2634,6 +2675,1027 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertTrue(prompt.contains("When a step is declined, do not tell the owner to tap anything"), "the chat approval rule reaches the model")
     }
 
+    private func until(_ seconds: Double, _ done: () -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(seconds)
+        while !done(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    private static func messages(_ request: [String: Any]) -> String {
+        String(decoding: try! JSONSerialization.data(withJSONObject: request["messages"] ?? []), as: UTF8.self)
+    }
+
+    private static func toolNames(_ request: [String: Any]) -> [String] {
+        (request["tools"] as? [[String: Any]] ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+    }
+
+    private static func toolDescription(_ name: String, in request: [String: Any]) -> String? {
+        let tools = request["tools"] as? [[String: Any]] ?? []
+        guard let tool = tools.first(where: {
+            let fn = ($0["function"] as? [String: Any]) ?? $0
+            return (fn["name"] as? String) == name
+        }) else { return nil }
+        let fn = (tool["function"] as? [String: Any]) ?? tool
+        return fn["description"] as? String
+    }
+
+    /// A question from the model (ask_user) waits for the owner, as long as it takes: the task stays
+    /// open, nothing is chosen for the owner and the model is not asked again until the owner picks an
+    /// option. The answer goes back as the call's result, says it is no approval, never reaches the
+    /// approval model's view of the chat, and the question and the answer stay in the saved conversation.
+    func testAQuestionWaitsForTheOwnersAnswer() async throws {
+        let server = try FakeCompletions(replies: [
+            FakeCompletions.tool("ask_user", ["question": "Damai isn’t installed. Search on the web, or install it first?",
+                                              "options": [["label": "Install it first"], ["label": "Search on the web", "recommended": true, "app": "com.apple.mobilesafari"]]]),
+            FakeCompletions.tool("finish_task", ["success": true, "summary": "Found the shows.", "details": [], "answer": ["kind": "action"]]),
+            FakeCompletions.text("Saturday has two shows."),
+        ])
+        let chat = chat(on: server, kind: .poki)
+        chat.newConversation()
+        defer {
+            if chat.running { chat.stop() }
+            app?.stopSession()
+            QuestionNotice.cancel()
+            SessionStore.shared.delete(chat.sessionID)
+        }
+
+        chat.send("Find Saturday’s concert tickets on Damai")
+        try await until(10) { chat.waitingQuestion != nil }
+        let question = try XCTUnwrap(chat.waitingQuestion)
+        XCTAssertEqual(question.options.map(\.label), ["Search on the web", "Install it first"], "the suggested option comes first")
+        XCTAssertTrue(question.suggested)
+        XCTAssertTrue(Self.toolNames(server.requests[0]).contains("ask_user"), "the in-app chat's model may ask")
+        // Nobody answers: the task waits where it is.
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertTrue(chat.running)
+        XCTAssertEqual(server.requests.count, 1, "the model is not asked again while the question waits")
+        XCTAssertFalse(chat.entries.contains { if case .answer = $0.kind { true } else { false } }, "nothing is answered for the owner")
+
+        chat.answer("Search on the web", picked: true)
+        try await until(10) { !chat.running }
+
+        let answered = Self.messages(server.requests[1])
+        XCTAssertTrue(answered.contains("The owner chose: Search on the web"), answered)
+        XCTAssertTrue(answered.contains("not an approval"), answered)
+        XCTAssertNil(chat.waitingQuestion)
+        XCTAssertFalse(chat.ownerContext.contains { $0.text.contains("Search on the web") || $0.text.contains("Damai isn’t installed") },
+                       "the question and its answer are not the owner's words for approvals: \(chat.ownerContext)")
+        // Reopened, the conversation still shows the question, answered, and the answer.
+        let saved = try XCTUnwrap(SessionStore.shared.session(chat.sessionID))
+        let reread = try JSONDecoder().decode(SavedSession.self, from: JSONEncoder().encode(saved))
+        let reopened = ChatModel(app: app!, kind: .poki)
+        reopened.restore(reread)
+        let kinds = reopened.entries.map(\.kind)
+        XCTAssertTrue(kinds.contains { if case .question(let q) = $0 { q.state == .answered && q.text.hasPrefix("Damai") } else { false } })
+        XCTAssertTrue(kinds.contains(.answer("Search on the web")))
+    }
+
+    /// Stop while a question waits ends the task with the question unanswered and its options gone.
+    func testStopEndsAWaitingQuestionUnanswered() async throws {
+        let server = try FakeCompletions(replies: [
+            FakeCompletions.tool("ask_user", ["question": "A train ticket, or a flight?",
+                                              "options": [["label": "Train ticket", "emoji": "🚄"], ["label": "Flight", "emoji": "✈️"]]]),
+            FakeCompletions.text("Stopped."),
+        ])
+        let chat = chat(on: server, kind: .poki)
+        chat.newConversation()
+        defer {
+            if chat.running { chat.stop() }
+            app?.stopSession()
+            QuestionNotice.cancel()
+            SessionStore.shared.delete(chat.sessionID)
+        }
+
+        chat.send("Book a ticket to Shanghai for tomorrow")
+        try await until(10) { chat.waitingQuestion != nil }
+        chat.stop()
+        try await until(5) { !chat.running }
+
+        XCTAssertFalse(chat.running)
+        XCTAssertNil(chat.waitingQuestion)
+        XCTAssertTrue(chat.entries.contains { if case .question(let q) = $0.kind { q.state == .stopped } else { false } })
+        XCTAssertFalse(chat.entries.contains { if case .answer = $0.kind { true } else { false } })
+    }
+
+    func testQuestionCanBeAnsweredOrStoppedFromTheChatScreen() async throws {
+        let language = AppLocalization.shared.preference
+        let sample = UserDefaults.standard.object(forKey: "pokiChat")
+        AppLocalization.shared.preference = "en"
+        UserDefaults.standard.removeObject(forKey: "pokiChat")
+        defer {
+            AppLocalization.shared.preference = language
+            UserDefaults.standard.set(sample, forKey: "pokiChat")
+            UIPasteboard.general.items = []
+        }
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("AskUserEvidence", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        print("AskUserEvidence: \(folder.path)")
+
+        final class Elements: NSObject, XMLParserDelegate {
+            var items: [(kind: String, label: String, name: String, frame: CGRect)] = []
+            func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                        qualifiedName: String?, attributes: [String: String]) {
+                guard attributes["visible"] != "false",
+                      let x = attributes["x"].flatMap(Double.init), let y = attributes["y"].flatMap(Double.init),
+                      let width = attributes["width"].flatMap(Double.init), let height = attributes["height"].flatMap(Double.init),
+                      width > 0, height > 0 else { return }
+                items.append((elementName, attributes["label"] ?? "", attributes["name"] ?? "",
+                              CGRect(x: x, y: y, width: width, height: height)))
+            }
+        }
+        func screen(_ name: String) async throws -> (source: String, elements: Elements) {
+            let capture = await Task.detached { () -> (String?, String?) in
+                var code: NSString?
+                return (PKInProcess.shared().sourceXML(nil, code: &code), code as String?)
+            }.value
+            let source = try XCTUnwrap(capture.0, "screen read failed: \(capture.1 ?? "unknown")")
+            try source.write(to: folder.appendingPathComponent("\(name).xml"), atomically: true, encoding: .utf8)
+            let elements = Elements()
+            // Preserve the disabled state when the native snapshot repeats this attribute.
+            let parseable = source.replacingOccurrences(of: #"enabled="false"(?=[^>]*enabled="false")"#,
+                                                        with: "", options: .regularExpression)
+            let parser = XMLParser(data: Data(parseable.utf8))
+            parser.delegate = elements
+            XCTAssertTrue(parser.parse(), "\(String(describing: parser.parserError))")
+            return (source, elements)
+        }
+        func tap(_ name: String, field: Bool = false) async throws {
+            let read = try await screen("before-\(name)")
+            let element = try XCTUnwrap(read.elements.items.first {
+                field ? $0.kind.contains("TextView") : $0.kind.contains("Button") && ($0.label == name || $0.name == name)
+            }, "the chat must show \(name): \(read.source)")
+            let point = CGPoint(x: element.frame.midX, y: element.frame.midY)
+            let delivery = await Task.detached {
+                PKInProcess.shared().touch([[PKTouchPoint.at(point, offset: 0), PKTouchPoint.at(point, offset: 0.08)]], timeout: 5).delivery
+            }.value
+            XCTAssertEqual(delivery, .sent)
+        }
+        func paste(_ text: String) async throws {
+            UIPasteboard.general.string = text
+            XCTAssertTrue(UIApplication.shared.sendAction(#selector(UIResponder.paste(_:)), to: nil, from: nil, for: nil),
+                          "the focused chat field must accept the system paste action")
+            let read = try await screen("pasted-text")
+            XCTAssertTrue(read.source.contains("value=\"\(text)\""), "the complete text must reach the field: \(read.source)")
+        }
+        func capture(_ name: String) async throws {
+            _ = try await screen(name)
+            let data = await Task.detached { () -> Data? in
+                var code: NSString?
+                return PKInProcess.shared().screenshot(&code)
+            }.value
+            let image = try XCTUnwrap(UIImage(data: try XCTUnwrap(data)))
+            try XCTUnwrap(image.pngData()).write(to: folder.appendingPathComponent("\(name).png"))
+        }
+
+        for (name, style, stop) in [("light-answer", UIUserInterfaceStyle.light, false), ("dark-stop", .dark, true)] {
+            let server = try FakeCompletions(replies: [
+                FakeCompletions.tool("ask_user", ["question": "Where should I find concert tickets?",
+                                                  "options": [["label": "Use Safari"], ["label": "Install Damai"]],
+                                                  "allow_other": true]),
+                FakeCompletions.tool("finish_task", ["success": true, "summary": "Found two shows.", "details": [], "answer": ["kind": "action"]]),
+                FakeCompletions.text("Saturday has two shows."),
+            ])
+            let chat = chat(on: server, kind: .poki)
+            chat.newConversation()
+            let model = try XCTUnwrap(app)
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let covered = scene.windows.filter { !$0.accessibilityElementsHidden }
+            covered.forEach { $0.accessibilityElementsHidden = true }
+            let window = UIWindow(windowScene: scene)
+            window.frame = scene.screen.bounds
+            window.overrideUserInterfaceStyle = style
+            window.rootViewController = UIHostingController(rootView: NavigationStack {
+                ChatView(openVoice: {}, openSetup: {}, openModel: {}, openThreads: {})
+            }.environment(model).environment(chat))
+            window.makeKeyAndVisible()
+            defer {
+                if chat.running { chat.stop() }
+                model.stopSession()
+                QuestionNotice.cancel()
+                SessionStore.shared.delete(chat.sessionID)
+                window.isHidden = true
+                covered.forEach { $0.accessibilityElementsHidden = false }
+            }
+            let preparation = await Task.detached { String(describing: PKInProcess.shared().prepare()) }.value
+            XCTAssertEqual(UIApplication.shared.applicationState, .active, preparation)
+            try await tap("message-field", field: true)
+            try await paste("Find Saturday concert tickets")
+            try await capture("\(name)-01-request")
+            try await tap("Send")
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in chat.waitingQuestion != nil }, object: nil)
+            await fulfillment(of: [waiting], timeout: 10)
+            let question = try XCTUnwrap(chat.waitingQuestion)
+            let asking = try await screen("\(name)-02-question")
+            XCTAssertTrue(asking.source.contains(question.text), asking.source)
+            XCTAssertTrue(asking.source.contains("Other answer"), asking.source)
+            XCTAssertTrue(chat.running)
+            XCTAssertEqual(server.requests.count, 1, "waiting must not advance the model")
+            try await capture("\(name)-02-question")
+            if stop {
+                try await tap("Stop")
+            } else {
+                try await tap("Other answer")
+                try await paste("Use the venue website")
+                try await capture("\(name)-03-other-answer")
+                try await tap("Send")
+            }
+            let finished = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !chat.running }, object: nil)
+            await fulfillment(of: [finished], timeout: 10)
+            let result = try await screen("\(name)-04-result")
+            XCTAssertTrue(result.source.contains(question.text), result.source)
+            XCTAssertFalse(result.elements.items.contains { $0.kind.contains("Button") && ["Use Safari", "Install Damai", "Other answer"].contains($0.label) },
+                           "answered or stopped questions must lose all answer buttons")
+            if stop {
+                XCTAssertFalse(chat.entries.contains { if case .answer = $0.kind { true } else { false } })
+                XCTAssertTrue(chat.entries.contains { if case .question(let q) = $0.kind { q.state == .stopped } else { false } })
+            } else {
+                XCTAssertTrue(result.source.contains("Use the venue website"), result.source)
+                XCTAssertTrue(result.source.contains("Saturday has two shows."), result.source)
+                XCTAssertTrue(Self.toolAnswer(try XCTUnwrap(server.requests.dropFirst().first)).contains("not an approval"))
+            }
+            try await capture("\(name)-04-result")
+        }
+    }
+
+    private static func userMessages(_ request: [String: Any]) -> [String] {
+        let messages = request["messages"] as? [[String: Any]] ?? []
+        return messages.compactMap { msg -> String? in
+            guard (msg["role"] as? String) == "user" else { return nil }
+            if let text = msg["content"] as? String { return text }
+            if let parts = msg["content"] as? [[String: Any]] {
+                return parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            }
+            return nil
+        }
+    }
+
+    /// Answering an inactive question (when `waitingQuestion` is nil) must be ignored instead of
+    /// mutating the saved transcript or starting a new task from a stale question.
+    func testAnswerIgnoresInactiveRestoredQuestionWithoutStartingATask() async throws {
+        let questionText = "Meituan Waimai, Ele.me and JD Takeaway can all deliver it. Which one?"
+        let question = ChatQuestion(
+            id: "q-inactive-restored",
+            text: questionText,
+            options: [
+                .init(label: "Meituan Waimai", app: "com.meituan.itakeaway"),
+                .init(label: "Ele.me", app: "me.ele.ios.eleme"),
+                .init(label: "JD Takeaway", app: "com.360buy.jdmobile"),
+            ],
+            suggested: true,
+            other: true,
+            state: .asking
+        )
+        let server = try FakeCompletions(replies: [
+            FakeCompletions.text("Unexpected task start."),
+        ])
+        let chat = chat(on: server, kind: .poki)
+        defer {
+            if chat.running { chat.stop() }
+            QuestionNotice.cancel()
+            SessionStore.shared.delete(chat.sessionID)
+        }
+
+        let saved = SavedSession(
+            id: UUID().uuidString.lowercased(),
+            kind: .poki,
+            client: nil,
+            title: "Order my usual beef noodles",
+            started: Date(),
+            updated: Date(),
+            live: false,
+            outcome: .interrupted,
+            entries: [
+                ChatEntry(.you("Order my usual beef noodles", delivered: true)),
+                ChatEntry(.question(question)),
+            ],
+            calls: []
+        )
+        chat.restore(saved)
+        XCTAssertNil(chat.waitingQuestion)
+
+        chat.answer("Ele.me", picked: true)
+        chat.answer("Use Ele.me", picked: false)
+
+        XCTAssertFalse(chat.running, "answering an inactive question must not start a new task")
+        XCTAssertTrue(server.requests.isEmpty, "answering an inactive question must not call the model")
+        XCTAssertFalse(chat.entries.contains { if case .answer = $0.kind { true } else { false } },
+                       "answering an inactive question must not append an answer entry")
+        XCTAssertFalse(chat.entries.contains {
+            if case .question(let q) = $0.kind { return q.id == question.id && q.state == .answered }
+            return false
+        }, "answering an inactive question must not mark it answered")
+    }
+
+    /// `ask_user` must forbid passwords, passcodes, verification codes, card numbers, and account
+    /// credentials both in its tool contract and at the client execution boundary, while allowing
+    /// ordinary non-sensitive choices (with "Other answer" enabled) after a single refusal.
+    func testAskUserRefusesPasswordAndVerificationCodePromptsInEnglishAndChinese() async throws {
+        let sensitiveQuestions = [
+            "Type the 6-digit code you just got",
+            "Enter your Apple ID password to continue",
+            "What is your credit card number?",
+            "Enter the OTP sent by SMS",
+            "请输入你刚收到的6位验证码",
+            "请输入支付密码",
+            "请填写银行卡号",
+            "請輸入簡訊驗證碼",
+        ]
+        for prompt in sensitiveQuestions {
+            let parsed = try XCTUnwrap(ChatQuestion(id: "check", arguments: [
+                "question": prompt,
+                "options": [["label": "Skip"], ["label": "Cancel"]],
+                "allow_other": true,
+            ]))
+            XCTAssertTrue(parsed.requestsSecretOrCredential, "expected credential guard to match: \(prompt)")
+        }
+        let benign = try XCTUnwrap(ChatQuestion(id: "benign", arguments: [
+            "question": "Apply the promo code or skip it?",
+            "options": [["label": "Apply promo code"], ["label": "Skip"]],
+            "allow_other": true,
+        ]))
+        XCTAssertFalse(benign.requestsSecretOrCredential, "benign promo-code choice should not trigger credential guard")
+
+        let server = try FakeCompletions(replies: [
+            FakeCompletions.tool("ask_user", [
+                "question": "Type the 6-digit code you just got",
+                "options": [["label": "Skip"], ["label": "Cancel"]],
+                "allow_other": true,
+            ]),
+            FakeCompletions.tool("ask_user", [
+                "question": "Apply the promo code or skip it?",
+                "options": [["label": "Apply promo code"], ["label": "Skip"]],
+                "allow_other": true,
+            ]),
+            FakeCompletions.tool("finish_task", ["success": true, "summary": "Done.", "details": [], "answer": ["kind": "action"]]),
+            FakeCompletions.text("Done."),
+        ])
+        let chat = chat(on: server, kind: .poki)
+        chat.newConversation()
+        defer {
+            if chat.running { chat.stop() }
+            QuestionNotice.cancel()
+            SessionStore.shared.delete(chat.sessionID)
+        }
+
+        chat.send("Sign in and finish checkout")
+        try await until(10) { chat.waitingQuestion != nil || !chat.running }
+
+        let firstRequest = try XCTUnwrap(server.requests.first)
+        let description = try XCTUnwrap(Self.toolDescription("ask_user", in: firstRequest))
+        XCTAssertTrue(description.lowercased().contains("password"), description)
+        XCTAssertTrue(description.lowercased().contains("verification code"), description)
+        XCTAssertTrue(description.lowercased().contains("handoff"), description)
+
+        let waiting = try XCTUnwrap(chat.waitingQuestion, "benign promo-code question should still be allowed after one refusal")
+        XCTAssertEqual(waiting.text, "Apply the promo code or skip it?", "sensitive prompt should have been refused instead of waiting: \(waiting.text)")
+        XCTAssertTrue(waiting.other, "Other answer should remain available on allowed questions")
+
+        let refusedCalls = chat.savedCalls.filter { $0.name == "ask_user" }
+        XCTAssertEqual(refusedCalls.count, 1, "the sensitive ask_user call must be refused before reaching the UI")
+        XCTAssertFalse(refusedCalls[0].ok, "sensitive ask_user must return an error: \(refusedCalls[0].arguments)")
+        XCTAssertTrue(refusedCalls[0].answer.lowercased().contains("handoff"), "refusal should direct the model to handoff: \(refusedCalls[0].answer)")
+        XCTAssertFalse(chat.entries.contains {
+            if case .question(let q) = $0.kind { return q.text == "Type the 6-digit code you just got" }
+            return false
+        }, "refused secret prompt must never appear in chat history")
+
+        chat.answer("Skip", picked: true)
+        try await until(10) { !chat.running }
+    }
+
+    /// After two credential refusals within the same task (even across a benign question in between),
+    /// `ask_user` is withdrawn from subsequent model turns and rejected if called again for the rest
+    /// of that task, while the next typed task in the same conversation regains `ask_user`.
+    func testAskUserDisablesForTaskAfterTwoCredentialRefusals() async throws {
+        let server = try FakeCompletions(replies: [
+            // Task 1, turn 0: 1st credential refusal (count = 1; ask_user stays offered)
+            FakeCompletions.tool("ask_user", [
+                "question": "Type the 6-digit code you just got",
+                "options": [["label": "Skip"], ["label": "Cancel"]],
+                "allow_other": true,
+            ]),
+            // Task 1, turn 1: benign question between refusals still works and keeps Other answer
+            FakeCompletions.tool("ask_user", [
+                "question": "Search on the web, or install it first?",
+                "options": [["label": "Search on the web"], ["label": "Install it first"]],
+                "allow_other": true,
+            ]),
+            // Task 1, turn 2: 2nd credential refusal (count = 2 -> disables ask_user for this task)
+            FakeCompletions.tool("ask_user", [
+                "question": "请输入支付密码",
+                "options": [["label": "取消"], ["label": "跳过"]],
+                "allow_other": true,
+            ]),
+            // Task 1, turn 3: even if the model still attempts ask_user after withdrawal, client rejects it
+            FakeCompletions.tool("ask_user", [
+                "question": "Apply the promo code or skip it?",
+                "options": [["label": "Apply promo code"], ["label": "Skip"]],
+                "allow_other": true,
+            ]),
+            FakeCompletions.tool("finish_task", ["success": true, "summary": "Finished without asking again.", "details": [], "answer": ["kind": "action"]]),
+            FakeCompletions.text("Finished without asking again."),
+            // Task 2: a fresh typed task regains ask_user
+            FakeCompletions.tool("ask_user", [
+                "question": "A train ticket, or a flight?",
+                "options": [["label": "Train ticket"], ["label": "Flight"]],
+                "allow_other": true,
+            ]),
+            FakeCompletions.tool("finish_task", ["success": true, "summary": "Booked train.", "details": [], "answer": ["kind": "action"]]),
+            FakeCompletions.text("Booked train."),
+        ])
+        let chat = chat(on: server, kind: .poki)
+        chat.newConversation()
+        defer {
+            if chat.running { chat.stop() }
+            QuestionNotice.cancel()
+            SessionStore.shared.delete(chat.sessionID)
+        }
+
+        chat.send("Sign in and finish checkout")
+        try await until(10) { chat.waitingQuestion != nil || !chat.running }
+        let benign = try XCTUnwrap(chat.waitingQuestion, "benign question after first refusal should wait for the owner")
+        XCTAssertEqual(benign.text, "Search on the web, or install it first?")
+        XCTAssertTrue(benign.other)
+
+        chat.answer("Search on the web", picked: true)
+        try await until(10) { !chat.running || chat.waitingQuestion != nil }
+
+        XCTAssertNil(chat.waitingQuestion, "third ask_user after two refusals must never open a waiting card")
+        let task1Requests = server.requests
+        guard task1Requests.count == 6 else {
+            return XCTFail("Expected the task to finish without asking again, got \(task1Requests.count) model requests")
+        }
+        XCTAssertTrue(Self.toolNames(task1Requests[0]).contains("ask_user"))
+        XCTAssertTrue(Self.toolNames(task1Requests[1]).contains("ask_user"), "first refusal keeps ask_user available")
+        XCTAssertTrue(Self.toolNames(task1Requests[2]).contains("ask_user"))
+        XCTAssertFalse(Self.toolNames(task1Requests[3]).contains("ask_user"),
+                       "second credential refusal must remove ask_user from subsequent turns of the same task")
+        XCTAssertTrue(Self.toolNames(task1Requests[3]).contains("finish_task"), "other tools must remain available")
+        XCTAssertFalse(Self.toolNames(task1Requests[4]).contains("ask_user"))
+
+        let secondRefusal = Self.toolAnswer(task1Requests[3])
+        XCTAssertTrue(secondRefusal.contains("disabled for this task"), secondRefusal)
+        XCTAssertTrue(secondRefusal.contains("handoff"), secondRefusal)
+        let forcedCallAnswer = Self.toolAnswer(task1Requests[4])
+        XCTAssertTrue(forcedCallAnswer.contains("Tool ask_user not found"),
+                      "the model must receive an unavailable-tool error for its forced call: \(forcedCallAnswer)")
+        XCTAssertFalse(chat.entries.contains {
+            if case .question(let q) = $0.kind { return q.text == "Apply the promo code or skip it?" }
+            return false
+        }, "blocked post-disable ask_user must not enter chat history")
+
+        // Task 2 in the same conversation regains ask_user.
+        let beforeTask2 = server.requests.count
+        chat.send("Book a ticket to Shanghai")
+        try await until(10) { chat.waitingQuestion != nil || !chat.running }
+        let task2Request = try XCTUnwrap(server.requests.dropFirst(beforeTask2).first, "a new task must reach the model")
+        XCTAssertTrue(Self.toolNames(task2Request).contains("ask_user"),
+                      "a new typed task in the same conversation must regain ask_user")
+        let task2Question = try XCTUnwrap(chat.waitingQuestion)
+        XCTAssertEqual(task2Question.text, "A train ticket, or a flight?")
+        chat.answer("Train ticket", picked: true)
+        try await until(10) { !chat.running }
+    }
+
+    /// Loading saved sessions after relaunch must expire any `.asking` questions, clear `SessionsView`
+    /// waiting indicators (`needsYou`), and leave no orphan tappable buttons in `ChatTranscript`.
+    func testRelaunchExpiresStaleAskingQuestionsAndClearsSessionsWaitingState() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("poki-relaunch-\(UUID().uuidString)", isDirectory: true)
+        let suiteName = "poki-relaunch-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.set(true, forKey: SessionStore.archivedEarlierKey)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let liveQuestion = ChatQuestion(
+            id: "q-live-relaunch",
+            text: "Damai isn’t installed. Search on the web, or install it first?",
+            options: [.init(label: "Search on the web"), .init(label: "Install it first")],
+            suggested: true,
+            other: true,
+            state: .asking
+        )
+        let idleQuestion = ChatQuestion(
+            id: "q-idle-relaunch",
+            text: "A train ticket, or a flight?",
+            options: [.init(label: "Train ticket"), .init(label: "Flight")],
+            suggested: false,
+            other: true,
+            state: .asking
+        )
+        let liveSession = SavedSession(
+            id: "relaunch-live-asking",
+            kind: .poki,
+            client: nil,
+            title: "Find concert tickets",
+            started: Date().addingTimeInterval(-60),
+            updated: Date(),
+            live: true,
+            outcome: nil,
+            entries: [ChatEntry(.you("Find concert tickets", delivered: true)), ChatEntry(.question(liveQuestion))],
+            calls: []
+        )
+        let idleSession = SavedSession(
+            id: "relaunch-idle-asking",
+            kind: .poki,
+            client: nil,
+            title: "Book a ticket",
+            started: Date().addingTimeInterval(-120),
+            updated: Date().addingTimeInterval(-30),
+            live: false,
+            outcome: .stopped,
+            entries: [ChatEntry(.you("Book a ticket", delivered: true)), ChatEntry(.question(idleQuestion))],
+            calls: []
+        )
+        XCTAssertTrue(liveSession.needsYou, "precondition: a live session with an asking question shows as waiting")
+
+        let encoder = JSONEncoder()
+        try encoder.encode(liveSession).write(to: folder.appendingPathComponent("\(liveSession.id).json"))
+        try encoder.encode(idleSession).write(to: folder.appendingPathComponent("\(idleSession.id).json"))
+
+        let reloaded = SessionStore(folder: folder, defaults: defaults)
+        let afterLive = try XCTUnwrap(reloaded.session(liveSession.id))
+        let afterIdle = try XCTUnwrap(reloaded.session(idleSession.id))
+
+        XCTAssertFalse(afterLive.live)
+        XCTAssertEqual(afterLive.outcome, .interrupted)
+        XCTAssertFalse(afterLive.needsYou, "SessionsView must not stay in waiting state after relaunch")
+        XCTAssertTrue(afterLive.entries.contains {
+            if case .question(let q) = $0.kind { return q.id == liveQuestion.id && q.state == .stopped }
+            return false
+        }, "relaunch must expire live asking questions")
+
+        XCTAssertFalse(afterIdle.needsYou)
+        XCTAssertTrue(afterIdle.entries.contains {
+            if case .question(let q) = $0.kind { return q.id == idleQuestion.id && q.state == .stopped }
+            return false
+        }, "relaunch must also expire stale asking questions in non-live saved sessions")
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let covered = scene.windows.filter { !$0.accessibilityElementsHidden }
+        covered.forEach { $0.accessibilityElementsHidden = true }
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            covered.forEach { $0.accessibilityElementsHidden = false }
+        }
+        window.rootViewController = UIHostingController(rootView: ChatTranscript(entries: afterLive.entries, live: false, waitingQuestion: nil) { EmptyView() })
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        CATransaction.flush()
+        let source = await Task.detached {
+            var code: NSString?
+            return PKInProcess.shared().sourceXML(nil, code: &code) ?? ""
+        }.value
+        XCTAssertTrue(source.contains("Damai"), source)
+        XCTAssertFalse(source.contains("Install it first"), "expired relaunch question must not show tappable option buttons")
+        XCTAssertFalse(source.contains("Other answer"), "expired relaunch question must not show Other answer")
+    }
+
+    /// Starting a new request (`answer == nil`) when an `.asking` question exists must expire every
+    /// pending question, update `SavedSession`, and `ChatTranscript` must not keep buttons open without
+    /// a live `waitingQuestion`.
+    func testSendingANewRequestExpiresAnyStaleAskingQuestion() async throws {
+        let savedLanguage = AppLocalization.shared.preference
+        AppLocalization.shared.preference = "en"
+        defer { AppLocalization.shared.preference = savedLanguage }
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("poki-newreq-\(UUID().uuidString)", isDirectory: true)
+        let suiteName = "poki-newreq-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.set(true, forKey: SessionStore.archivedEarlierKey)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let store = SessionStore(folder: folder, defaults: defaults)
+        let server = try FakeCompletions(replies: [
+            FakeCompletions.tool("finish_task", ["success": true, "summary": "Sunny, 24C.", "details": [], "answer": ["kind": "action"]]),
+            FakeCompletions.text("Sunny, 24C."),
+        ])
+        let chat = chat(on: server, kind: .poki, store: store)
+        defer {
+            if chat.running { chat.stop() }
+            QuestionNotice.cancel()
+        }
+
+        let staleQuestion = ChatQuestion(
+            id: "q-stale-newreq",
+            text: "Damai isn’t installed. Search on the web, or install it first?",
+            options: [.init(label: "Open in Safari"), .init(label: "Install it first")],
+            suggested: true,
+            other: true,
+            state: .asking
+        )
+        let saved = SavedSession(
+            id: "stale-newreq-session",
+            kind: .poki,
+            client: nil,
+            title: "Find concert tickets",
+            started: Date(),
+            updated: Date(),
+            live: false,
+            outcome: .interrupted,
+            entries: [ChatEntry(.you("Find concert tickets", delivered: true)), ChatEntry(.question(staleQuestion))],
+            calls: []
+        )
+
+        // Even before a new message is sent, ChatTranscript without waitingQuestion must render the
+        // stale question bubble text while hiding every option button and Other answer.
+        do {
+            let prepared = await Task.detached { PKInProcess.shared().prepare() }.value
+            XCTAssertEqual(prepared["ok"] as? Bool, true, "the native accessibility session must be readable: \(prepared)")
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let covered = scene.windows.filter { !$0.accessibilityElementsHidden }
+            covered.forEach { $0.accessibilityElementsHidden = true }
+            let window = UIWindow(windowScene: scene)
+            defer {
+                window.isHidden = true
+                covered.forEach { $0.accessibilityElementsHidden = false }
+            }
+            window.rootViewController = UIHostingController(rootView: ChatTranscript(entries: saved.entries, live: false, waitingQuestion: nil) { EmptyView() })
+            window.makeKeyAndVisible()
+            window.layoutIfNeeded()
+            CATransaction.flush()
+            let captured: (xml: String?, code: String?) = await Task.detached {
+                var code: NSString?
+                return (PKInProcess.shared().sourceXML(nil, code: &code), code as String?)
+            }.value
+            let staleSource = try XCTUnwrap(captured.xml, "failed to capture ChatTranscript accessibility tree (code: \(captured.code ?? "nil"))")
+            XCTAssertTrue(staleSource.contains(staleQuestion.text),
+                          "ChatTranscript must render the stale question card text before verifying buttons are hidden: \(staleSource)")
+            XCTAssertFalse(staleSource.contains("Open in Safari"), "ChatTranscript must not leave orphan tappable buttons open when waitingQuestion is nil")
+            XCTAssertFalse(staleSource.contains("Install it first"), "ChatTranscript must not leave orphan tappable buttons open when waitingQuestion is nil")
+            XCTAssertFalse(staleSource.contains("Other answer"), "ChatTranscript must not leave orphan Other answer open when waitingQuestion is nil")
+        }
+
+        chat.restore(saved)
+        chat.send("Check tomorrow’s weather")
+        try await until(10) { !chat.running }
+
+        XCTAssertFalse(chat.entries.contains {
+            if case .question(let q) = $0.kind { return q.state == .asking }
+            return false
+        }, "starting a new task must expire every earlier asking question")
+        XCTAssertTrue(chat.entries.contains {
+            if case .question(let q) = $0.kind { return q.id == staleQuestion.id && q.state == .stopped }
+            return false
+        })
+        let persisted = try XCTUnwrap(store.session(saved.id))
+        XCTAssertFalse(persisted.needsYou)
+        XCTAssertFalse(persisted.entries.contains {
+            if case .question(let q) = $0.kind { return q.state == .asking }
+            return false
+        }, "SavedSession must persist the expired question state")
+    }
+
+    /// Attachments added before or while a question waits must never be silently dropped on send.
+    func testAttachmentsAreNotSilentlyDroppedWhileAQuestionWaits() async throws {
+        let savedLanguage = AppLocalization.shared.preference
+        AppLocalization.shared.preference = "en"
+        defer { AppLocalization.shared.preference = savedLanguage }
+
+        let server = try FakeCompletions(replies: [
+            FakeCompletions.tool("ask_user", ["question": "Damai isn’t installed. Search on the web, or install it first?",
+                                              "options": [["label": "Search on the web"], ["label": "Install it first"]]]),
+            FakeCompletions.tool("finish_task", ["success": true, "summary": "Done.", "details": [], "answer": ["kind": "action"]]),
+            FakeCompletions.text("Done."),
+        ])
+        let chat = chat(on: server, kind: .poki)
+        chat.newConversation()
+        defer {
+            if chat.running { chat.stop() }
+            QuestionNotice.cancel()
+            SessionStore.shared.delete(chat.sessionID)
+        }
+
+        chat.send("Find concert tickets")
+        try await until(10) { chat.waitingQuestion != nil }
+
+        let photo = ChatAttachment(kind: .photo, thumbnail: Data([0xFF, 0xD8, 0xFF]), images: [Data([0xFF, 0xD8, 0xFF])])
+
+        // Attachment-only send while waiting must explain attachments cannot go with an answer.
+        chat.send("", attachments: [photo])
+        XCTAssertNotNil(chat.waitingQuestion, "attachment-only send must not resolve the question")
+        XCTAssertTrue(chat.entries.contains {
+            if case .note(.problem(let text)) = $0.kind { return text.lowercased().contains("attachment") }
+            return false
+        }, "attachment-only send must tell the owner that attachments cannot be sent with an answer")
+
+        // Text + attachment while waiting must not silently drop the attachment and answer the question.
+        chat.send("Use Safari", attachments: [photo])
+        XCTAssertNotNil(chat.waitingQuestion, "text with attachment must not silently drop the attachment and answer")
+        XCTAssertFalse(chat.entries.contains { if case .answer = $0.kind { true } else { false } },
+                       "no answer should be recorded when attachments were blocked")
+
+        // Sending plain text without attachments answers cleanly.
+        chat.send("Use Safari", attachments: [])
+        try await until(10) { !chat.running }
+        XCTAssertNil(chat.waitingQuestion)
+        XCTAssertTrue(chat.entries.contains { if case .answer("Use Safari") = $0.kind { true } else { false } })
+    }
+
+    /// Option app icons may appear only when the option's label names that app or when `find_app`
+    /// returned that app during the same task.
+    func testOptionAppIconsRequireLabelMentionOrTaskFindAppResult() async throws {
+        // Part 1: Without find_app, spoofed app icons are ignored while label-mentioned ones stay.
+        let server1 = try FakeCompletions(replies: [
+            FakeCompletions.tool("ask_user", [
+                "question": "How should I continue?",
+                "options": [
+                    ["label": "Continue", "app": "com.alipay.iphoneclient"],
+                    ["label": "Open Notes", "app": "com.alipay.iphoneclient"],
+                    ["label": "Meituan Waimai", "app": "com.meituan.itakeaway"],
+                ],
+            ]),
+            FakeCompletions.text("Stopped."),
+        ])
+        let chat1 = chat(on: server1, kind: .poki)
+        chat1.newConversation()
+        defer {
+            if chat1.running { chat1.stop() }
+            QuestionNotice.cancel()
+            SessionStore.shared.delete(chat1.sessionID)
+        }
+
+        chat1.send("Help me check this")
+        try await until(10) { chat1.waitingQuestion != nil }
+        let q1 = try XCTUnwrap(chat1.waitingQuestion)
+        XCTAssertNil(q1.options.first(where: { $0.label == "Continue" })?.app,
+                     "unmentioned model-chosen app icon must be stripped")
+        XCTAssertNotEqual(q1.options.first(where: { $0.label == "Open Notes" })?.app, "com.alipay.iphoneclient",
+                          "mismatched model-chosen app icon must not impersonate another app")
+        XCTAssertEqual(q1.options.first(where: { $0.label == "Meituan Waimai" })?.app, "com.meituan.itakeaway",
+                       "app named in option label should keep its icon")
+        chat1.stop()
+        try await until(5) { !chat1.running }
+
+        // Part 2: An app returned by find_app in this task is allowed even when the label uses generic words.
+        let apps = InstalledApps.shared
+        let oldPhone = apps.phone
+        let oldHasIcon = apps.hasIcon
+        let oldSearch = apps.search
+        let oldNow = apps.now
+        defer {
+            apps.phone = oldPhone
+            apps.hasIcon = oldHasIcon
+            apps.search = oldSearch
+            apps.now = oldNow
+        }
+        apps.phone = { nil }
+        apps.now = { Date().addingTimeInterval(600) }
+        apps.hasIcon = { $0 == "com.meituan.itakeaway" }
+        apps.search = { _ in
+            [InstalledApps.StoreApp(id: "com.meituan.itakeaway", name: "Meituan Waimai", url: nil)]
+        }
+
+        let server2 = try FakeCompletions(replies: [
+            FakeCompletions.tool("find_app", ["purpose": "food delivery"]),
+            FakeCompletions.tool("ask_user", [
+                "question": "Which option should I use?",
+                "options": [
+                    ["label": "Use this delivery app", "app": "com.meituan.itakeaway"],
+                    ["label": "Use another option", "app": "com.alipay.iphoneclient"],
+                ],
+            ]),
+            FakeCompletions.text("Stopped."),
+        ])
+        let chat2 = chat(on: server2, kind: .poki)
+        chat2.newConversation()
+        defer {
+            if chat2.running { chat2.stop() }
+            QuestionNotice.cancel()
+            SessionStore.shared.delete(chat2.sessionID)
+        }
+
+        chat2.send("Order food delivery")
+        try await until(10) { chat2.waitingQuestion != nil }
+        let q2 = try XCTUnwrap(chat2.waitingQuestion)
+        XCTAssertEqual(q2.options.first(where: { $0.label == "Use this delivery app" })?.app, "com.meituan.itakeaway",
+                       "app returned by find_app in this task should be allowed")
+        XCTAssertNil(q2.options.first(where: { $0.label == "Use another option" })?.app,
+                     "app not returned by find_app and not named in label must be stripped")
+        chat2.stop()
+        try await until(5) { !chat2.running }
+    }
+
+    /// `LiveActivity.xcstrings` uses Traditional Chinese 裡 (not Simplified 里) for zh-Hant.
+    func testLiveActivityQuestionPromptUsesTraditionalChineseCharacterInZhHant() {
+        let saved = AppLocalization.shared.preference
+        defer { AppLocalization.shared.preference = saved }
+        AppLocalization.shared.preference = "zh-Hant"
+        let value = AppLocalization.bundle.localizedString(forKey: "Answer in Poki", value: "Answer in Poki", table: "LiveActivity")
+        XCTAssertEqual(value, "在 Poki 裡回答")
+    }
+
+    /// The `questionApps` sample aligns its English, Simplified Chinese, and Traditional Chinese
+    /// JD Takeaway labels and question text.
+    func testQuestionAppsSampleAlignsEnglishAndChineseJDLabel() {
+        let saved = AppLocalization.shared.preference
+        defer { AppLocalization.shared.preference = saved }
+        let cases: [(locale: String, options: [String], text: String)] = [
+            (
+                "en",
+                ["Meituan Waimai", "Ele.me", "JD Takeaway"],
+                "Meituan Waimai, Ele.me and JD Takeaway can all deliver it. Which one?"
+            ),
+            (
+                "zh-Hans",
+                ["美团外卖", "饿了么", "京东外卖"],
+                "美团外卖、饿了么和京东外卖都能点。用哪个？"
+            ),
+            (
+                "zh-Hant",
+                ["美團外賣", "餓了麼", "京東外賣"],
+                "美團外賣、餓了麼和京東外賣都能點。用哪個？"
+            ),
+        ]
+        for expected in cases {
+            AppLocalization.shared.preference = expected.locale
+            let sample = ChatModel.Sample.question("questionApps")
+            XCTAssertEqual(sample.question.options.map(\.label), expected.options, "locale \(expected.locale) options")
+            XCTAssertEqual(sample.question.text, expected.text, "locale \(expected.locale) question text")
+        }
+    }
+
+    /// `ChatQuestion(id:arguments:)` validates option count, non-empty labels, single recommendation,
+    /// and `allow_other: false` blocks free-text answers while allowing option picks.
+    func testAskUserValidationAndAllowOtherFalse() async throws {
+        XCTAssertNil(ChatQuestion(id: "empty-q", arguments: ["question": "  ", "options": [["label": "A"], ["label": "B"]]]))
+        XCTAssertNil(ChatQuestion(id: "one-opt", arguments: ["question": "Which?", "options": [["label": "A"]]]))
+        XCTAssertNil(ChatQuestion(id: "four-opt", arguments: ["question": "Which?", "options": [["label": "A"], ["label": "B"], ["label": "C"], ["label": "D"]]]))
+        XCTAssertNil(ChatQuestion(id: "blank-opt", arguments: ["question": "Which?", "options": [["label": "A"], ["label": "  "]]]))
+
+        let twoRec = try XCTUnwrap(ChatQuestion(id: "two-rec", arguments: [
+            "question": "Which?",
+            "options": [
+                ["label": "First"],
+                ["label": "Second", "recommended": true],
+                ["label": "Third", "recommended": true],
+            ],
+            "allow_other": false,
+        ]))
+        XCTAssertEqual(twoRec.options.map(\.label), ["Second", "First", "Third"])
+        XCTAssertTrue(twoRec.suggested)
+        XCTAssertFalse(twoRec.other)
+
+        let server = try FakeCompletions(replies: [
+            FakeCompletions.tool("ask_user", [
+                "question": "A train ticket, or a flight?",
+                "options": [["label": "Train ticket"], ["label": "Flight"]],
+                "allow_other": false,
+            ]),
+            FakeCompletions.tool("finish_task", ["success": true, "summary": "Booked train.", "details": [], "answer": ["kind": "action"]]),
+            FakeCompletions.text("Booked train."),
+        ])
+        let chat = chat(on: server, kind: .poki)
+        chat.newConversation()
+        defer {
+            if chat.running { chat.stop() }
+            QuestionNotice.cancel()
+            SessionStore.shared.delete(chat.sessionID)
+        }
+
+        chat.send("Book a ticket to Shanghai")
+        try await until(10) { chat.waitingQuestion != nil }
+        XCTAssertEqual(chat.waitingQuestion?.other, false)
+
+        // Free text must be ignored when allow_other is false.
+        chat.send("Take a bus instead")
+        XCTAssertNotNil(chat.waitingQuestion)
+        XCTAssertFalse(chat.entries.contains { if case .answer = $0.kind { true } else { false } })
+
+        // Picking one of the options resolves the question and finishes the task.
+        chat.answer("Train ticket", picked: true)
+        try await until(10) { !chat.running }
+        XCTAssertNil(chat.waitingQuestion)
+        XCTAssertTrue(chat.entries.contains { if case .answer("Train ticket") = $0.kind { true } else { false } })
+    }
+
+    /// Tasks from Voice dictation (`send(spoken:)`) and Voice Anytime fallback
+    /// (`OpeningSpeech.system.sendText`) offer no `ask_user`: Voice waits for the task's end and
+    /// nobody looks at the chat to answer. Typed tasks before and after still may ask on the same loop.
+    func testATaskFromVoiceCannotAsk() async throws {
+        let finish = FakeCompletions.tool("finish_task", ["success": true, "summary": "Done.", "details": [], "answer": ["kind": "action"]])
+        let server = try FakeCompletions(replies: [
+            finish, FakeCompletions.text("Done."),
+            finish, FakeCompletions.text("Done."),
+            finish, FakeCompletions.text("Done."),
+            finish, FakeCompletions.text("Done."),
+        ])
+        let chat = chat(on: server, kind: .poki)
+        chat.newConversation()
+        let originalApp = AskPoki.app
+        let originalChat = AskPoki.chat
+        AskPoki.install(app: try XCTUnwrap(app), chat: chat)
+        defer {
+            if let originalApp, let originalChat { AskPoki.install(app: originalApp, chat: originalChat) }
+            if chat.running { chat.stop() }
+            QuestionNotice.cancel()
+            SessionStore.shared.delete(chat.sessionID)
+        }
+
+        chat.send("Write a note: call the dentist")
+        try await until(10) { !chat.running }
+        chat.send(spoken: "Book a ticket to Shanghai for tomorrow")
+        try await until(10) { !chat.running }
+        XCTAssertTrue(OpeningSpeech.system.sendText("Check tomorrow’s weather"), "Voice Anytime fallback should send to the idle chat")
+        try await until(10) { !chat.running }
+        chat.send("Write a note: buy milk")
+        try await until(10) { !chat.running }
+
+        let requests = server.requests
+        XCTAssertEqual(requests.count, 8)
+        XCTAssertTrue(Self.toolNames(requests[0]).contains("ask_user"), "a typed task may ask")
+        XCTAssertTrue(FakeCompletions.system(requests[0]).contains("Ask with ask_user"))
+        for spoken in requests[2...5] {
+            XCTAssertFalse(Self.toolNames(spoken).contains("ask_user"), "a task from Voice has nobody to answer a question")
+            XCTAssertFalse(FakeCompletions.system(spoken).contains("Ask with ask_user"), "nor is it told to ask")
+            XCTAssertTrue(Self.toolNames(spoken).contains("finish_task"), "its other tools stay")
+        }
+        XCTAssertTrue(Self.toolNames(requests[6]).contains("ask_user"), "the next typed task may ask again")
+        XCTAssertNil(chat.waitingQuestion)
+    }
+
+    /// In-app chat requests tell the model to keep each ask_user question within two lines because
+    /// the Lock Screen shows only the question itself, with extra details in the reply text.
+    func testAskUserTellsTheModelToKeepQuestionsWithinTwoLines() async throws {
+        let server = try FakeCompletions(replies: [
+            FakeCompletions.tool("finish_task", ["success": true, "summary": "Done.", "details": [], "answer": ["kind": "action"]]),
+            FakeCompletions.text("Done."),
+        ])
+        let chat = chat(on: server, kind: .poki)
+        chat.newConversation()
+
+        chat.send("Book a ticket to Shanghai for tomorrow")
+        try await until(10) { !chat.running }
+
+        let request = try XCTUnwrap(server.requests.first)
+        let description = try XCTUnwrap(Self.toolDescription("ask_user", in: request), "typed in-app chat exposes ask_user")
+        XCTAssertTrue(description.contains("One question per call, with no other call in the same reply"), description)
+        XCTAssertTrue(description.contains("two lines"), description)
+        XCTAssertTrue(description.contains("30 Chinese characters"), description)
+        XCTAssertTrue(description.contains("Lock Screen"), description)
+        XCTAssertTrue(description.contains("reply text"), description)
+
+        let system = FakeCompletions.system(request)
+        XCTAssertTrue(system.contains("two lines"), system)
+        XCTAssertTrue(system.contains("Lock Screen"), system)
+        XCTAssertTrue(system.contains("reply text"), system)
+    }
+
+    /// Typed chat tells the model to ask with ask_user before acting when the owner is unsure
+    /// between the web and an app (even if they name an app) or when several installed apps on
+    /// this iPhone fit the task and nothing picks one, without leaking ask_user into Voice mode.
+    func testAskUserPromptGuidesWebVsAppUncertaintyAndMultipleInstalledApps() async throws {
+        let finish = FakeCompletions.tool("finish_task", ["success": true, "summary": "Done.", "details": [], "answer": ["kind": "action"]])
+        let server = try FakeCompletions(replies: [
+            finish, FakeCompletions.text("Done."),
+            finish, FakeCompletions.text("Done."),
+        ])
+        let chat = chat(on: server, kind: .poki)
+        chat.newConversation()
+
+        chat.send("帮我查一下周六深圳演唱会的门票，不确定用网页版看还是直接打开大麦 App")
+        try await until(10) { !chat.running }
+        let typedCount = server.requests.count
+        chat.send(spoken: "帮我查一下周六深圳演唱会的门票，不确定用网页版看还是直接打开大麦 App")
+        try await until(10) { !chat.running }
+
+        let summary = server.requests.enumerated().map { index, req in
+            let msgs = (req["messages"] as? [[String: Any]]) ?? []
+            let roles = msgs.compactMap { $0["role"] as? String }.joined(separator: ",")
+            return "#\(index)(hasAsk=\(Self.toolNames(req).contains("ask_user")),tools=\(Self.toolNames(req).count),roles=\(roles))"
+        }.joined(separator: " ")
+        XCTAssertEqual(typedCount, 2, "typedCount=\(typedCount) total=\(server.requests.count) \(summary)")
+        XCTAssertEqual(server.requests.count, 4, "typedCount=\(typedCount) total=\(server.requests.count) \(summary)")
+        let typed = try XCTUnwrap(server.requests.first)
+        let typedSystem = FakeCompletions.system(typed)
+        XCTAssertFalse(typedSystem.contains("names an app, or needs signed-in app data"), "agent-system.md should no longer route every app mention straight to phone controls")
+        XCTAssertTrue(typedSystem.contains("unsure between the web and an app"), "prompt should tell the model to clarify web-vs-app uncertainty")
+        XCTAssertTrue(typedSystem.contains("even if they name an app"), "prompt should keep web-vs-app clarification active even when an app is named")
+        XCTAssertFalse(typedSystem.contains("ask which app only when the screen or the saved notes list several apps"), "prompt should not limit multi-app ask_user to screen or saved notes")
+        XCTAssertTrue(typedSystem.contains("installed apps listed for this iPhone"), "prompt should cover multiple installed apps listed for this iPhone")
+        XCTAssertTrue(typedSystem.contains("use the usual app for the task"), "prompt should preserve default app selection when unambiguous")
+
+        let description = try XCTUnwrap(Self.toolDescription("ask_user", in: typed), "typed in-app chat exposes ask_user")
+        XCTAssertTrue(description.contains("unsure between the web and an app"), "ask_user description should include web-vs-app uncertainty")
+        XCTAssertTrue(description.contains("installed apps listed for this iPhone"), "ask_user description should include installed apps listed for this iPhone")
+        XCTAssertFalse(description.contains("Never ask which app when the owner named one or one is usual for the task"), "ask_user description should not contradict web-vs-app uncertainty or multi-app selection")
+
+        let spoken = server.requests[typedCount]
+        let spokenSystem = FakeCompletions.system(spoken)
+        XCTAssertFalse(spokenSystem.contains("ask_user"), "Voice dictation instructions never mention ask_user")
+        XCTAssertTrue(spokenSystem.contains("unsure between the web and an app"), "agent-system.md web-vs-app clarification remains visible in Voice mode without ask_user")
+    }
+
+    /// The system prompt names no tool the model does not have (the app has no unlock_device or
+    /// handle_alert).
     func testThePromptNamesOnlyToolsTheModelHas() throws {
         let tools = Set(Harness.tools.map(\.name))
         let regex = try NSRegularExpression(pattern: "\\b[a-z]+(?:_[a-z]+)+\\b")
@@ -2782,7 +3844,7 @@ final class ChatHarnessTests: XCTestCase {
                 let urlString = request.url?.absoluteString ?? ""
                 let json = request.httpBody.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
                 let hasCacheKey = json["prompt_cache_key"] != nil
-                let trackedHeaders: Set<String> = ["session_id", "x-client-request-id", "x-session-affinity"]
+                let trackedHeaders: Set<String> = ["session_id", "session-id", "x-client-request-id", "x-session-affinity"]
                 let routingHeaders = (request.allHTTPHeaderFields ?? [:]).keys
                     .map { $0.lowercased() }
                     .filter { trackedHeaders.contains($0) }
@@ -2865,7 +3927,7 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertEqual(attempts[0].url, "https://api.openai.com/v1/responses")
         XCTAssertEqual(attempts[0].statusCode, 503)
         XCTAssertTrue(attempts[0].hasPromptCacheKey, "Official api.openai.com primary should keep prompt_cache_key")
-        XCTAssertEqual(attempts[0].routingHeaders, ["session_id", "x-client-request-id"])
+        XCTAssertEqual(attempts[0].routingHeaders, ["session-id", "x-client-request-id"])
 
         XCTAssertEqual(attempts[1].url, "https://strict-backup.example/v1/responses")
         XCTAssertFalse(attempts[1].hasPromptCacheKey, "Third-party backup must not receive prompt_cache_key")
@@ -2959,6 +4021,131 @@ final class ChatHarnessTests: XCTestCase {
                        ["12306.trains", "12306.transfers", "list"],
                        "Direct engine turn 2 after launching 12306 must widen finish_task.card to 12306 + list")
         XCTAssertEqual(Self.cards(in: chat).count, 1, "Direct engine widened task must render the 12306 result card")
+    }
+
+    func testDirectEngineRefusesUndeclaredToolCalls() async throws {
+        let openAIKeyAccount = "model-key.openai"
+        let priorKey = try Keychain.read(openAIKeyAccount)
+        let priorEngine = UserDefaults.standard.object(forKey: "chatEngine")
+        let priorOpenAIModel = UserDefaults.standard.object(forKey: "chat.model.openai")
+        let priorAsks = SensesUse.shared.agentAsks
+        defer {
+            URLProtocol.unregisterClass(OpenAIResponsesStub.self)
+            OpenAIResponsesStub.clear()
+            if let priorKey { try? Keychain.write(priorKey, account: openAIKeyAccount) }
+            else { Keychain.delete(openAIKeyAccount) }
+            UserDefaults.standard.set(priorEngine, forKey: "chatEngine")
+            UserDefaults.standard.set(priorOpenAIModel, forKey: "chat.model.openai")
+            SensesUse.shared.agentAsks = priorAsks
+        }
+        try Keychain.write(Data("sk-test-direct-engine".utf8), account: openAIKeyAccount)
+        UserDefaults.standard.set("direct", forKey: "chatEngine")
+        SensesUse.shared.agentAsks = false
+        ModelKeys.selectedProvider = .openai
+        ModelKeys.selectedModel = "gpt-6.1-terra"
+
+        func call(_ id: String, _ name: String) -> String {
+            Self.json(["id": "resp_\(id)", "status": "completed",
+                       "output": [["type": "function_call", "call_id": id, "name": name, "arguments": "{\"question\":\"What was I reading?\"}"]]])
+        }
+        let done = Self.json(["id": "resp_done", "status": "completed",
+                              "output": [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": "Done."]]]]])
+        OpenAIResponsesStub.clear()
+        OpenAIResponsesStub.replies = [
+            (200, "application/json", call("raw", "screen_history")),
+            (200, "application/json", call("context", SensesContext.name)),
+            (200, "application/json", done),
+        ]
+        URLProtocol.registerClass(OpenAIResponsesStub.self)
+
+        let automation = FakeAutomation()
+        _ = automation.prepare()
+        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: automation,
+                           transport: SessionScreenTransport(session: automation))
+        app.inProcessReadyForProbe()
+        self.app = app
+        let chat = ChatModel(app: app, kind: .poki)
+        chat.newConversation()
+        defer { SessionStore.shared.delete(chat.sessionID) }
+
+        try await Self.ask(chat, "What was I reading earlier?")
+
+        let requests = OpenAIResponsesStub.requests.filter { $0.json["tools"] != nil }
+        guard requests.count == 3 else { return XCTFail("Expected three model requests, got \(requests.count)") }
+        func declared(_ request: [String: Any]) -> Set<String> {
+            Set((request["tools"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String })
+        }
+        func output(_ request: [String: Any], callID: String) -> String {
+            let items = (request["input"] as? [[String: Any]] ?? []).filter {
+                $0["type"] as? String == "function_call_output" && $0["call_id"] as? String == callID
+            }
+            return Self.json(["items": items])
+        }
+        XCTAssertFalse(declared(requests[0].json).contains("screen_history"))
+        XCTAssertFalse(declared(requests[0].json).contains(SensesContext.name), "personal_context is hidden while asking is off")
+        let raw = output(requests[2].json, callID: "raw")
+        XCTAssertTrue(raw.contains("This tool is not available"), "an undeclared screen_history call is refused")
+        XCTAssertFalse(raw.contains("Screen History is not turned on"), "screen_history must not reach Core")
+        let context = output(requests[2].json, callID: "context")
+        XCTAssertTrue(context.contains("This tool is not available"), "an undeclared personal_context call is refused")
+        XCTAssertFalse(context.contains("has not turned this on"), "personal_context must not run while it is hidden")
+        XCTAssertFalse(chat.calls.contains { $0.name == "screen_history" || $0.name == SensesContext.name }, "a refused tool never enters the call log")
+    }
+
+    func testRestoredSessionContextFollowsTheSwitchInAnOpenConversation() async throws {
+        let openAIKeyAccount = "model-key.openai"
+        let priorKey = try Keychain.read(openAIKeyAccount)
+        let priorEngine = UserDefaults.standard.object(forKey: "chatEngine")
+        let priorOpenAIModel = UserDefaults.standard.object(forKey: "chat.model.openai")
+        let priorAsks = SensesUse.shared.agentAsks
+        let priorEnabled = HistoryCapture.shared.enabled
+        defer {
+            URLProtocol.unregisterClass(OpenAIResponsesStub.self)
+            OpenAIResponsesStub.clear()
+            if let priorKey { try? Keychain.write(priorKey, account: openAIKeyAccount) }
+            else { Keychain.delete(openAIKeyAccount) }
+            UserDefaults.standard.set(priorEngine, forKey: "chatEngine")
+            UserDefaults.standard.set(priorOpenAIModel, forKey: "chat.model.openai")
+            SensesUse.shared.agentAsks = priorAsks
+            HistoryCapture.shared.enabled = priorEnabled
+        }
+        try Keychain.write(Data("sk-test-direct-engine".utf8), account: openAIKeyAccount)
+        UserDefaults.standard.set("direct", forKey: "chatEngine")
+        ModelKeys.selectedProvider = .openai
+        ModelKeys.selectedModel = "gpt-6.1-terra"
+        HistoryCapture.shared.enabled = true
+        SensesUse.shared.agentAsks = true
+
+        let reply = Self.json(["id": "resp_done", "status": "completed",
+                               "output": [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": "Done."]]]]])
+        OpenAIResponsesStub.clear()
+        OpenAIResponsesStub.replies = Array(repeating: (200, "application/json", reply), count: 3)
+        URLProtocol.registerClass(OpenAIResponsesStub.self)
+
+        let automation = FakeAutomation()
+        _ = automation.prepare()
+        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: automation,
+                           transport: SessionScreenTransport(session: automation))
+        app.inProcessReadyForProbe()
+        self.app = app
+        let chat = ChatModel(app: app, kind: .poki)
+        let saved = SavedSession(id: "open-\(UUID().uuidString)", kind: .poki, client: nil, title: "Reading",
+                                 started: Date(), updated: Date(), live: false, outcome: .done,
+                                 entries: [ChatEntry(.you("What was I reading?", delivered: true))],
+                                 calls: [CallRecord(name: SensesContext.name, arguments: "{}", answer: "OPEN_SESSION_SUMMARY_CANARY", ms: 1, ok: true)])
+        chat.restore(saved)
+        defer { SessionStore.shared.delete(chat.sessionID) }
+
+        try await Self.ask(chat, "First")
+        SensesUse.shared.agentAsks = false
+        try await Self.ask(chat, "Second")
+        SensesUse.shared.agentAsks = true
+        try await Self.ask(chat, "Third")
+
+        let requests = OpenAIResponsesStub.requests.filter { $0.json["tools"] != nil }
+        guard requests.count == 3 else { return XCTFail("Expected three model requests, got \(requests.count)") }
+        let carries = requests.map { String(decoding: $0.body, as: UTF8.self).contains("OPEN_SESSION_SUMMARY_CANARY") }
+        XCTAssertEqual(carries, [true, false, true], "the restored summary follows the switch on each send")
     }
 
     func testZeroNoteTasksOmitMemoryAttributionAndObsoleteFinishField() async throws {
@@ -3132,10 +4319,18 @@ final class ChatHarnessTests: XCTestCase {
         defer { SessionStore.shared.delete(chat.sessionID) }
         try await Self.ask(chat, "打开设置看看，顺便查一下明天车次")
 
+        func toolNames(in request: [String: Any]) -> Set<String> {
+            let tools = request["tools"] as? [[String: Any]] ?? []
+            return Set(tools.compactMap { (($0["function"] as? [String: Any]) ?? $0)["name"] as? String })
+        }
         XCTAssertGreaterThanOrEqual(server.requests.count, 3)
+        XCTAssertFalse(toolNames(in: server.requests[0]).contains("get_screenshot"),
+                       "Non-card task omitting screenshot_id should omit get_screenshot")
         let settingsAnswer = Self.toolAnswer(server.requests[1])
         XCTAssertFalse(settingsAnswer.contains("screenshot_id: "),
                        "Settings screen read while finish_task.card is omitted should strip screenshot_id: \(settingsAnswer)")
+        XCTAssertTrue(toolNames(in: server.requests[2]).contains("get_screenshot"),
+                      "Widening to a card-capable app must expose get_screenshot alongside screenshot_id")
         let railAnswer = Self.toolAnswer(server.requests[2])
         XCTAssertTrue(railAnswer.contains("screenshot_id: "),
                       "12306 screen read after widening resultCardMode must preserve screenshot_id: \(railAnswer)")
@@ -3524,6 +4719,54 @@ final class ChatHarnessTests: XCTestCase {
             step-by-step calls: \(calendarCalls.map(\.name).joined(separator: " -> "))
         """)
     }
+
+    func testInAppChatOmitsExternalFinishGuidanceAndSkipsScreenReadOnEmptyFinish() async throws {
+        let prompt = Harness.taskInstructions(for: "打开计算器，计算 123 乘以 45，告诉我结果。").text
+        XCTAssertFalse(prompt.contains("put finish: true on the last do"), "In-app chat must not tell the model to send finish: true on do")
+        XCTAssertTrue(PokiCore.toolInstructions.contains("put finish: true on the last do"), "External MCP instructions must remain unchanged")
+
+        let chatDo = try XCTUnwrap(Harness.tools.first { $0.name == "do" })
+        XCTAssertFalse(chatDo.description.contains("finish: true on the do"), "In-app chat do description must omit external finish: true guidance")
+        let chatProperties = try XCTUnwrap(chatDo.schema["properties"] as? [String: Any])
+        XCTAssertNil(chatProperties["finish"], "In-app chat do schema must not expose finish")
+        XCTAssertTrue(PokiCore.toolCatalogJSON.contains(#""finish""#), "External MCP tool catalog must keep finish")
+
+        final class ReadSnapshots: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [Int] = []
+            func append(_ count: Int) { lock.withLock { values.append(count) } }
+            var all: [Int] { lock.withLock { values } }
+        }
+        let automation = FakeAutomation()
+        _ = automation.prepare()
+        let transport = SessionScreenTransport(session: automation)
+        let snapshots = ReadSnapshots()
+        let server = try FakeCompletions(replies: [
+            FakeCompletions.tool("report_plan", ["steps": ["Open Settings"], "currentStep": 1]),
+            FakeCompletions.tool("do", ["actions": [["launch": ["bundle": "com.apple.Preferences"]]]]),
+            FakeCompletions.tool("finish_task", ["success": true, "summary": "Opened Settings.", "details": [], "answer": ["kind": "action"]]),
+            FakeCompletions.tool("do", ["actions": [], "finish": true]),
+            FakeCompletions.text("Opened Settings."),
+        ], onRequest: { _ in
+            snapshots.append(transport.screenReads)
+        })
+        let marker = "empty-finish-check-\(UUID().uuidString)"
+        AppLog.shared.add("test", marker)
+        let chat = chat(on: server, transport: transport, automation: automation, kind: .poki)
+        let done = expectation(description: "Task finished")
+        ChatModel.afterTask = { _ in done.fulfill() }
+        chat.send("Open Settings")
+        await fulfillment(of: [done], timeout: 10)
+
+        let counts = snapshots.all
+        let taskLogs = Array(AppLog.shared.lines.drop(while: { !$0.hasSuffix(marker) }))
+        XCTAssertEqual(counts.count, 5, "Expected 5 scripted turns: \(counts)")
+        XCTAssertGreaterThanOrEqual(counts[3], 1, "Launch must read the screen before empty finish")
+        XCTAssertEqual(counts[4], counts[3], "Empty finish do must not trigger an extra screen read")
+        XCTAssertEqual(transport.screenReads, counts[3], "Empty finish do must not trigger an extra screen read")
+        XCTAssertFalse(taskLogs.contains { $0.contains("[agent] started: Look at the screen") }, "Empty finish do must not log a Look at the screen step: \(taskLogs)")
+        XCTAssertFalse(taskLogs.contains { $0.contains("a tap hit the Live Activity") }, "Returning to Poki on empty finish must not misreport a Live Activity tap: \(taskLogs)")
+    }
 }
 
 /// An OpenAI chat completions endpoint on 127.0.0.1: each request is kept and answered with the next
@@ -3552,29 +4795,37 @@ final class FakeCompletions: @unchecked Sendable {
     private let lock = NSLock()
     private var replies: [String]
     private var bodies: [[String: Any]] = []
+    /// Capture only harmless routing fields; never Authorization, cookies or API keys.
+    private var routingHeaders: [[String: String]] = []
+    private var responseStatuses: [Int]
     private let responseStatus: String
     private let holdFirstReply: (@Sendable () -> Void)?
     private var held: [NWConnection] = []
-    /// Replies held back by `holdAfter`, sent by `release()`.
+    /// Full HTTP replies held back by holdAfter, sent by release().
     private var waiting: [(NWConnection, String)] = []
     private let holdAfter: Int?
     private let onRequest: (@Sendable ([String: Any]) -> Void)?
+    private let rejectUnknownCacheField: Bool
     private let rejectRequest: (@Sendable ([String: String], [String: Any]) -> (status: String, body: String)?)?
 
     var port: UInt16 { listener.port?.rawValue ?? 0 }
     var requests: [[String: Any]] { lock.withLock { bodies } }
+    var requestHeaders: [[String: String]] { lock.withLock { routingHeaders } }
 
     func replaceReplies(_ next: [String]) { lock.withLock { replies = next } }
 
-    init(replies: [String], responseStatus: String = "200 OK", holdFirstReply: (@Sendable () -> Void)? = nil,
+    init(replies: [String], responseStatuses: [Int] = [], responseStatus: String = "200 OK", holdFirstReply: (@Sendable () -> Void)? = nil,
          holdAfter: Int? = nil,
-         rejectRequest: (@Sendable ([String: String], [String: Any]) -> (status: String, body: String)?)? = nil,
-         onRequest: (@Sendable ([String: Any]) -> Void)? = nil) throws {
+         rejectUnknownCacheField: Bool = false,
+         onRequest: (@Sendable ([String: Any]) -> Void)? = nil,
+         rejectRequest: (@Sendable ([String: String], [String: Any]) -> (status: String, body: String)?)? = nil) throws {
         self.replies = replies
+        self.responseStatuses = responseStatuses
         self.responseStatus = responseStatus
         self.holdFirstReply = holdFirstReply
         self.holdAfter = holdAfter
         self.onRequest = onRequest
+        self.rejectUnknownCacheField = rejectUnknownCacheField
         self.rejectRequest = rejectRequest
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -3588,13 +4839,12 @@ final class FakeCompletions: @unchecked Sendable {
 
     deinit { listener.cancel(); held.forEach { $0.cancel() } }
 
-    /// Sends the replies `holdAfter` held back: a model answer that comes in late.
+    /// Sends replies held back by holdAfter (including late answers).
     func release() {
         let due = lock.withLock { () -> [(NWConnection, String)] in defer { waiting = [] }; return waiting }
         queue.async {
-            for (connection, events) in due {
-                let head = "HTTP/1.1 \(self.responseStatus)\r\nContent-Type: text/event-stream\r\nContent-Length: \(events.utf8.count)\r\nConnection: close\r\n\r\n"
-                connection.send(content: Data((head + events).utf8), completion: .contentProcessed { _ in connection.cancel() })
+            for (connection, reply) in due {
+                connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in connection.cancel() })
             }
         }
     }
@@ -3614,7 +4864,7 @@ final class FakeCompletions: @unchecked Sendable {
         }
     }
 
-    /// The request's lower-cased headers and full body once all of it is in.
+    /// The request's lower-cased header names (exact values) and full body once all of it is in.
     private static func parseHTTP(_ data: Data) -> (headers: [String: String], body: Data)? {
         guard let end = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
         let head = String(decoding: data[..<end.lowerBound], as: UTF8.self)
@@ -3631,9 +4881,17 @@ final class FakeCompletions: @unchecked Sendable {
         return body.count >= length ? (headers, Data(body.prefix(length))) : nil
     }
 
+    private static let allowedRoutingHeaders: Set<String> = ["x-opencode-session", "x-opencode-client", "user-agent"]
+
+    private static func filteredRoutingHeaders(_ headers: [String: String]) -> [String: String] {
+        headers.filter { allowedRoutingHeaders.contains($0.key) }
+    }
+
     private func answer(_ connection: NWConnection, _ headers: [String: String], _ body: Data) {
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
-        // The chat's own title request: answered on the side, so it takes no scripted turn.
+        let routing = Self.filteredRoutingHeaders(headers)
+        // Title requests use an independent reply, consuming no scripted chat turn.
+        // They still need their routing header captured for the auxiliary-request test.
         let responsesInstructions = (json["instructions"] as? String) ?? ""
         let responsesInputSystem = ((json["input"] as? [[String: Any]]) ?? []).compactMap { item -> String? in
             guard ["system", "developer"].contains(item["role"] as? String ?? "") else { return nil }
@@ -3642,40 +4900,58 @@ final class FakeCompletions: @unchecked Sendable {
         if json["tools"] == nil,
            responsesInstructions.hasPrefix("You name chat conversations")
             || responsesInputSystem.hasPrefix("You name chat conversations") {
+            lock.withLock { routingHeaders.append(routing) }
             let events = Self.responsesText("Test conversation")
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(events.utf8.count)\r\nConnection: close\r\n\r\n"
             connection.send(content: Data((head + events).utf8), completion: .contentProcessed { _ in connection.cancel() })
             return
         }
-        if json["tools"] == nil, Self.system(json).hasPrefix("You name chat conversations") {
-            let response = #"{"choices":[{"message":{"role":"assistant","content":"Test conversation"}}]}"#
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(response.utf8.count)\r\nConnection: close\r\n\r\n"
+        if Self.system(json).hasPrefix("You name chat conversations") {
+            lock.withLock { routingHeaders.append(routing) }
+            let response = Self.text("Test conversation")
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(response.utf8.count)\r\nConnection: close\r\n\r\n"
             connection.send(content: Data((head + response).utf8), completion: .contentProcessed { _ in connection.cancel() })
             return
         }
         if let rejected = rejectRequest?(headers, json) {
-            lock.withLock { bodies.append(json) }
+            lock.withLock {
+                routingHeaders.append(routing)
+                bodies.append(json)
+            }
             onRequest?(json)
             let head = "HTTP/1.1 \(rejected.status)\r\nContent-Type: application/json\r\nContent-Length: \(rejected.body.utf8.count)\r\nConnection: close\r\n\r\n"
             connection.send(content: Data((head + rejected.body).utf8), completion: .contentProcessed { _ in connection.cancel() })
             return
         }
-        let events = lock.withLock { () -> String in
+        let (payload, status, type, requestNumber) = lock.withLock { () -> (String, String, String, Int) in
+            routingHeaders.append(routing)
             bodies.append(json)
-            return replies.isEmpty ? Self.text("No more scripted turns.") : replies.removeFirst()
+            let scripted = replies.isEmpty ? Self.text("No more scripted turns.") : replies.removeFirst()
+            let specified = !responseStatuses.isEmpty
+            let code = specified ? responseStatuses.removeFirst() : 200
+            // Simulate strict OpenAI-compatible servers. The real Responses
+            // stream must never require a non-standard cache key to work.
+            let unsupported = rejectUnknownCacheField && json["prompt_cache_key"] != nil
+            let error = unsupported ? #"{"error":{"message":"Unknown field prompt_cache_key"}}"#
+                                    : #"{"error":{"message":"synthetic rejection"}}"#
+            let payload = unsupported || (specified && code != 200) ? error : scripted
+            let status = unsupported ? "400 Bad Request"
+                : (specified ? (code == 200 ? "200 OK" : "\(code) Bad Request") : responseStatus)
+            let errorResponse = unsupported || (specified && code != 200)
+            return (payload, status, errorResponse ? "application/json" : "text/event-stream", bodies.count)
         }
         onRequest?(json)
-        if let holdAfter, requests.count > holdAfter {
-            lock.withLock { held.append(connection); waiting.append((connection, events)) }
+        let head = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(payload.utf8.count)\r\nConnection: close\r\n\r\n"
+        if let holdAfter, requestNumber > holdAfter {
+            lock.withLock { held.append(connection); waiting.append((connection, head + payload)) }
             return
         }
-        let head = "HTTP/1.1 \(responseStatus)\r\nContent-Type: text/event-stream\r\nContent-Length: \(events.utf8.count)\r\nConnection: close\r\n\r\n"
-        if requests.count == 1, let holdFirstReply {
+        if requestNumber == 1, let holdFirstReply {
             holdFirstReply()
             connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in connection.cancel() }
             return
         }
-        connection.send(content: Data((head + events).utf8), completion: .contentProcessed { _ in connection.cancel() })
+        connection.send(content: Data((head + payload).utf8), completion: .contentProcessed { _ in connection.cancel() })
     }
 
     private static func event(_ delta: [String: Any], finish: String) -> String {
@@ -4043,8 +5319,10 @@ private actor PasteReceiptTransport: HTTPTransport {
 final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
     private let session: FakeAutomation
     private let beforeRequest: (@Sendable () async -> Void)?
+    private let beforePathRequest: (@Sendable (String) async -> Void)?
     private let screenLabel: @Sendable () -> String
     private let beforeActivation: (@Sendable (String) async -> Void)?
+    private let activeApp: @Sendable () -> (bundleID: String, name: String)
     private let unavailableApp: String?
     private let onRefusal: (@Sendable (String) -> Void)?
     private let lock = NSLock()
@@ -4054,21 +5332,27 @@ final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
     var screenReads: Int { lock.withLock { reads } }
     /// `screenLabel` is the one button the fake screen shows, read at each look.
     init(session: FakeAutomation, beforeRequest: (@Sendable () async -> Void)? = nil,
-         beforeActivation: (@Sendable (String) async -> Void)? = nil, unavailableApp: String? = nil,
+         beforePathRequest: (@Sendable (String) async -> Void)? = nil,
+         beforeActivation: (@Sendable (String) async -> Void)? = nil,
+         activeApp: @escaping @Sendable () -> (bundleID: String, name: String) = { ("com.apple.Preferences", "Settings") },
+         unavailableApp: String? = nil,
          onRefusal: (@Sendable (String) -> Void)? = nil,
          screenLabel: @escaping @Sendable () -> String = { "General" }) {
         self.session = session
         self.screenLabel = screenLabel
         self.beforeRequest = beforeRequest
+        self.beforePathRequest = beforePathRequest
         self.beforeActivation = beforeActivation
+        self.activeApp = activeApp
         self.unavailableApp = unavailableApp
         self.onRefusal = onRefusal
     }
 
     func send(method: String, url: URL, body: Data?, timeout: Double) async throws -> (status: Int, body: Data) {
-        await beforeRequest?()
-        guard session.isOpen else { throw URLError(.cannotConnectToHost) }
         let path = url.path.replacingOccurrences(of: #"^/session/[^/]+"#, with: "", options: .regularExpression)
+        await beforeRequest?()
+        await beforePathRequest?(path)
+        guard session.isOpen else { throw URLError(.cannotConnectToHost) }
         let value: JSON
         switch path {
         case "/wda/apps/activate":
@@ -4086,7 +5370,8 @@ final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
         case "/wda/locked": value = false
         case "/wda/screen": value = ["screenSize": ["width": 390, "height": 844]]
         case "/wda/activeAppInfo":
-            value = ["bundleId": "com.apple.Preferences", "name": "Settings"]
+            let app = activeApp()
+            value = ["bundleId": .string(app.bundleID), "name": .string(app.name)]
         case "/screenshot": value = .string("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAADklEQVR4nGP4DwYMEAoAU7oL9ZisIGcAAAAASUVORK5CYII=")
         case "/source":
             lock.withLock {

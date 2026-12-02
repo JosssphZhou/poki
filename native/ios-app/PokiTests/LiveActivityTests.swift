@@ -8,6 +8,82 @@ import XCTest
 
 @MainActor
 final class LiveActivityTests: XCTestCase {
+    func testActivityPayloadBoundsUnicodeWithoutChangingControllerState() throws {
+        let activity = ActivityController()
+        let headline = String(repeating: "👩🏽‍💻", count: 500)
+        let result = String(repeating: "e" + String(repeating: "\u{0301}", count: 90), count: 80)
+        activity.update {
+            $0.headline = headline
+            $0.result = result
+        }
+
+        let payload = try XCTUnwrap(activity.content()).state
+        XCTAssertLessThanOrEqual(try JSONEncoder().encode(payload).count, 3_500)
+        XCTAssertFalse(payload.headline.isEmpty)
+        XCTAssertEqual(payload.phase, activity.state.phase)
+        XCTAssertEqual(activity.state.headline, headline)
+        XCTAssertEqual(activity.state.result, result)
+    }
+
+    func testOversizedPlanKeepsApprovalIdentityAndExpiry() throws {
+        let activity = ActivityController()
+        let expires = Date().addingTimeInterval(120)
+        activity.update {
+            $0.phase = .approval
+            $0.approval = .init(id: "approval-id", app: "Notes", summary: "Edit note",
+                                reason: "deleting", expires: expires)
+            $0.plan = .init(steps: Array(repeating: String(repeating: "查", count: 60), count: 80), current: 2)
+        }
+
+        let content = try XCTUnwrap(activity.content())
+        XCTAssertLessThanOrEqual(try JSONEncoder().encode(content.state).count, 3_500)
+        XCTAssertEqual(content.state.phase, .approval)
+        XCTAssertEqual(content.state.approval?.id, "approval-id")
+        XCTAssertEqual(content.staleDate, expires)
+        XCTAssertEqual(activity.state.plan?.steps.count, 80)
+    }
+
+    func testLargeClassifierIntentDoesNotSuppressLiveApproval() throws {
+        let activity = ActivityController()
+        let intent = String(repeating: "a", count: 4_096)
+        let expiry = Date().addingTimeInterval(60)
+        activity.update {
+            $0.phase = .approval
+            $0.approval = .init(id: "approval-id", app: "Notes", summary: "Confirm action",
+                                reason: "Owner approval required", expires: expiry,
+                                session: "agent-session", intent: intent)
+        }
+
+        let content = try XCTUnwrap(activity.content())
+        XCTAssertEqual(content.state.approval?.id, "approval-id")
+        XCTAssertEqual(content.state.approval?.summary, "Confirm action")
+        XCTAssertEqual(content.staleDate, expiry)
+        XCTAssertNil(content.state.approval?.intent)
+        XCTAssertNil(content.state.approval?.session)
+        XCTAssertEqual(activity.state.approval?.intent, intent)
+        XCTAssertEqual(activity.state.approval?.session, "agent-session")
+    }
+
+    func testEscapedFallbackStillFitsAndKeepsApprovalIdentity() throws {
+        let activity = ActivityController()
+        let escaped = String(repeating: "\u{0001}", count: 160)
+        let expiry = Date().addingTimeInterval(60)
+        activity.update {
+            $0.phase = .approval
+            $0.headline = escaped
+            $0.approval = .init(id: "approval-id", app: escaped, summary: escaped,
+                                reason: escaped, expires: expiry)
+            $0.handoff = .init(id: "handoff-id", kind: .other, text: escaped, app: escaped, since: Date())
+        }
+
+        let content = try XCTUnwrap(activity.content())
+        XCTAssertLessThanOrEqual(try JSONEncoder().encode(content.state).count, 3_500)
+        XCTAssertEqual(content.state.approval?.id, "approval-id")
+        XCTAssertEqual(content.state.handoff?.id, "handoff-id")
+        XCTAssertEqual(content.staleDate, expiry)
+        XCTAssertEqual(activity.state.headline, escaped)
+    }
+
     func testSplitViewChatKeepsStopAvailableWhileWaitingForTheModel() async throws {
         let activity = ActivityController()
         activity.finishAfter = .milliseconds(20)
@@ -24,6 +100,14 @@ final class LiveActivityTests: XCTestCase {
         XCTAssertEqual(activity.state.phase, .done)
     }
 
+    func testReadyOffStartsNoIdleActivityAndKeepsItWanted() {
+        let activity = ActivityController()
+        activity.start(deviceName: "iPhone")
+        XCTAssertFalse(activity.isRunning, "With Ready off nothing shows while Poki waits")
+        XCTAssertTrue(activity.waitsForWork)
+        XCTAssertNil(activity.lastError, "Waiting for work is not a fault")
+    }
+
     func testStoppedRunShowsItsOutcomeBeforeReturningToIdle() async throws {
         let activity = ActivityController()
         activity.foldAfter = .milliseconds(20)
@@ -36,6 +120,78 @@ final class LiveActivityTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(activity.state.phase, .idle)
+    }
+
+    func testNewRunAndNilThumbnailClearPreviousTaskThumbnail() {
+        let activity = ActivityController()
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20))
+        let jpeg = renderer.jpegData(withCompressionQuality: 0.7) { context in
+            UIColor.systemOrange.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        }
+
+        activity.update { $0.phase = .working; $0.headline = "Open Calculator" }
+        activity.setThumbnail(jpeg)
+        XCTAssertTrue(activity.state.hasThumbnail)
+        activity.finishNow(alert: false)
+        XCTAssertEqual(activity.state.phase, .done)
+        XCTAssertTrue(activity.state.hasThumbnail, "finished task keeps its final thumbnail on Done")
+
+        activity.update { $0.phase = .working; $0.headline = "Thinking" }
+        XCTAssertFalse(activity.state.hasThumbnail, "a new run must not inherit the previous task's thumbnail")
+        if let url = SharedContainer.thumbnailURL {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        }
+
+        activity.setThumbnail(jpeg)
+        XCTAssertTrue(activity.state.hasThumbnail)
+        activity.setThumbnail(nil)
+        XCTAssertFalse(activity.state.hasThumbnail, "a step without a fresh screenshot clears the thumbnail")
+    }
+
+    func testQuestionPhaseSetsStaleDateAndReachesStaleFace() throws {
+        let activity = ActivityController()
+        let before = Date.now
+        activity.update {
+            $0.phase = .question
+            $0.question = .init(id: "q-stale", text: "A train ticket, or a flight?", since: before)
+        }
+        let after = Date.now
+
+        let content = try XCTUnwrap(activity.content())
+        XCTAssertEqual(content.state.phase, .question)
+        let staleDate = try XCTUnwrap(content.staleDate, "question phase must set a staleDate so a killed or suspended app goes stale")
+        let delay = staleDate.timeIntervalSince(before)
+        XCTAssertGreaterThanOrEqual(delay, 600, "question staleDate should not expire sooner than working phase")
+        XCTAssertLessThanOrEqual(staleDate.timeIntervalSince(after), 3_600, "question staleDate should be bounded")
+
+        let staleFace = content.state.face(stale: true)
+        XCTAssertTrue(staleFace.stale)
+        XCTAssertEqual(staleFace.event, "Not updating")
+        XCTAssertEqual(staleFace.meta, .none)
+        XCTAssertEqual(staleFace.bottom, .none)
+    }
+
+    func testQuestionNoticeCapsNotificationBodyTo160Characters() async throws {
+        let center = UNUserNotificationCenter.current()
+        let allowed = try await center.requestAuthorization(options: [.provisional])
+        XCTAssertTrue(allowed, "the simulator must allow test notifications")
+        defer { QuestionNotice.cancel() }
+        QuestionNotice.cancel()
+
+        let expectedBody = String(repeating: "Q", count: 160)
+        let longText = expectedBody + "EXTRA_PAGE_TEXT_THAT_MUST_BE_TRUNCATED"
+        QuestionNotice.schedule(text: longText)
+        let longRequest = await center.pendingNotificationRequests().first { $0.identifier == QuestionNotice.id }
+        let capped = try XCTUnwrap(longRequest, "QuestionNotice.schedule must register a pending notification")
+        XCTAssertEqual(capped.content.body.count, 160, "notification body must be capped to 160 characters")
+        XCTAssertEqual(capped.content.body, expectedBody)
+
+        let shortText = "A train ticket, or a flight?"
+        QuestionNotice.schedule(text: shortText)
+        let shortRequest = await center.pendingNotificationRequests().first { $0.identifier == QuestionNotice.id }
+        let preserved = try XCTUnwrap(shortRequest, "short question text should be preserved verbatim")
+        XCTAssertEqual(preserved.content.body, shortText)
     }
 
     private var language = AppLocalization.system
@@ -497,6 +653,88 @@ final class LiveActivityTests: XCTestCase {
                 let banner = try await waitForDeliveredNotice("poki-reply")
                 XCTAssertEqual(banner.request.content.body, "The task has ended. Open Poki to see the result.")
             }
+        }
+    }
+
+    func testNonDynamicIslandApprovalIntentResolvesBeforeReturningAndSchedulesFallbackNotice() async throws {
+        try await withFinishWindow(dynamicIsland: false) {
+            InProcessWDA.gate.withLock { $0 = InProcessWDA.OpenGate() }
+            let defaults = UserDefaults.standard
+            let keys = ["relayAddress", "relayEnabled", "wantsOn", ApprovalClassifier.modeKey]
+            let saved = keys.map { defaults.object(forKey: $0) }
+            let setup = SetupState.load()
+            let automation = FakeAutomation()
+            // Ordinary-page Delete is allowed under ESP-1328; use a payment button so approval always triggers.
+            let transport = SessionScreenTransport(session: automation, screenLabel: { "Pay" })
+            let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: automation, transport: transport)
+            defer {
+                automation.answer(nil)
+                if app.sessionOn { app.stopSession() }
+                for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) }
+                setup.save()
+            }
+            UserDefaults.standard.set(ApprovalClassifier.Mode.confirm.rawValue, forKey: ApprovalClassifier.modeKey)
+            app.loopback.simulate(.working(ms: 9))
+            app.setup.loopback = .proxy
+            XCTAssertTrue(app.setRelay("https://relay.invalid"))
+            app.becameActive()
+            app.startSession()
+            app.wakeRunner()
+            for _ in 0..<150 where !["failed", "running"].contains(app.runner.state) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            app.runnerChanged(RunnerStatus(state: "running", code: "local_ddi"))
+            for _ in 0..<150 where !app.hasOpenInProcessSession {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            await app.chatTaskBegan()
+
+            let look = await app.runTool("look", arguments: "{}")
+            XCTAssertFalse(look.isError, look.text)
+
+            let allowTask = Task { await app.runTool("do", arguments: #"{"actions":[{"tap":1}]}"#) }
+            for _ in 0..<150 where app.approvals.isEmpty {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let first = try XCTUnwrap(app.approvals.first, "Sensitive tap must raise a pending approval")
+            let firstNoticeID = "approval-\(first.id)"
+            defer { clearNotice(firstNoticeID) }
+
+            var scheduledFallback: UNNotificationRequest?
+            for _ in 0..<50 {
+                let pending = await UNUserNotificationCenter.current().pendingNotificationRequests()
+                if let match = pending.first(where: { $0.identifier == firstNoticeID }) {
+                    scheduledFallback = match
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertNotNil(scheduledFallback, "Without a Dynamic Island, a fallback approval notification must be scheduled after the Live Activity banner dismisses")
+
+            let allowStarted = ContinuousClock.now
+            _ = try await ApproveActionIntent(approvalID: first.id).perform()
+            let allowResult = await allowTask.value
+            let allowElapsed = ContinuousClock.now - allowStarted
+            XCTAssertFalse(allowResult.isError, allowResult.text)
+            XCTAssertLessThan(allowElapsed, .milliseconds(900), "On a device without a Dynamic Island, ApproveActionIntent must resolve before returning instead of waiting behind an unawaited collapse sleep")
+
+            let pendingAfterAllow = await UNUserNotificationCenter.current().pendingNotificationRequests()
+            XCTAssertFalse(pendingAfterAllow.contains { $0.identifier == firstNoticeID }, "Answering on the Live Activity must cancel the fallback approval notification")
+
+            let denyTask = Task { await app.runTool("do", arguments: #"{"actions":[{"tap":1}]}"#) }
+            for _ in 0..<150 where app.approvals.isEmpty {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let second = try XCTUnwrap(app.approvals.first, "Second sensitive tap must raise a pending approval")
+            let secondNoticeID = "approval-\(second.id)"
+            defer { clearNotice(secondNoticeID) }
+
+            let denyStarted = ContinuousClock.now
+            _ = try await DenyActionIntent(approvalID: second.id).perform()
+            let denyResult = await denyTask.value
+            let denyElapsed = ContinuousClock.now - denyStarted
+            XCTAssertTrue(denyResult.isError || denyResult.text.lowercased().contains("denied") || denyResult.text.lowercased().contains("not"), denyResult.text)
+            XCTAssertLessThan(denyElapsed, .milliseconds(900), "On a device without a Dynamic Island, DenyActionIntent must resolve before returning")
         }
     }
 
