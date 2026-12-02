@@ -273,6 +273,12 @@ final class PiLoop {
                         model: model, sessionId: sessionID, headers: options.headers)
                     options.sessionId = Self.sessionCacheKey(for: provider, model: model, sessionID: sessionID)
                 }
+                if model.api == .googleGenerativeAI {
+                    options.httpClient = GeminiRetryTransport(
+                        underlying: options.httpClient ?? DefaultProviderHTTPClient(env: options.env))
+                    options.maxRetries = 2
+                    options.maxRetryDelayMs = 60_000
+                }
                 if provider.signsIn, model.provider == "openai-codex" {
                     options.httpClient = ChatGPTAccount.ResponsesClient(transport: DefaultProviderHTTPClient(env: options.env))
                 }
@@ -287,6 +293,9 @@ final class PiLoop {
                     } else {
                         trace.record("model_request", "boundary=provider_handoff")
                     }
+                }
+                if model.api == .googleGenerativeAI {
+                    return try streamGeminiWithRetry(model: model, context: Context(messages: messages), options: options)
                 }
                 return try streamSimple(model: model, context: Context(messages: messages), options: options)
             },

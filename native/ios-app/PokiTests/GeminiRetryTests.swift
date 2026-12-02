@@ -1,0 +1,96 @@
+import Foundation
+import PiSwiftAI
+import PiSwiftAgent
+import XCTest
+@testable import Poki
+
+final class GeminiRetryTests: XCTestCase {
+    private struct Fixture: ProviderHTTPClient {
+        let response: ProviderHTTPResponse
+        func send(_ request: URLRequest) async throws -> ProviderHTTPResponse { response }
+    }
+
+    func testBodyDelayHonorsLongerHeaderAndPreservesError() async throws {
+        let body = Data(#"{"error":{"status":"RESOURCE_EXHAUSTED","message":"Please retry in 3.811770317s.","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"3s"}]}}"#.utf8)
+        let transport = GeminiRetryTransport(underlying: Fixture(response:
+            ProviderHTTPResponse(statusCode: 429, headers: ["Retry-After": "5"], body: body)))
+        let result = try await transport.send(URLRequest(url: URL(string: "https://fixture.invalid")!))
+        XCTAssertEqual(result.headers["retry-after-ms"], "5000.0")
+        var preserved = Data()
+        for try await chunk in result.body { preserved.append(chunk) }
+        XCTAssertEqual(preserved, body)
+    }
+
+    func testQuotaWithoutRetryGuidanceStopsRetrying() async throws {
+        let body = Data(#"{"error":{"status":"RESOURCE_EXHAUSTED","message":"Daily quota exhausted."}}"#.utf8)
+        let transport = GeminiRetryTransport(underlying: Fixture(response:
+            ProviderHTTPResponse(statusCode: 429, body: body)))
+        let result = try await transport.send(URLRequest(url: URL(string: "https://fixture.invalid")!))
+        XCTAssertEqual(result.headers["x-should-retry"], "false")
+    }
+
+    func testBodyOnlyDelayUsesLongerMessageGuidance() async throws {
+        let body = Data(#"{"error":{"status":"RESOURCE_EXHAUSTED","message":"Please retry in 3.811770317s.","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"3s"}]}}"#.utf8)
+        let transport = GeminiRetryTransport(underlying: Fixture(response:
+            ProviderHTTPResponse(statusCode: 429, body: body)))
+        let result = try await transport.send(URLRequest(url: URL(string: "https://fixture.invalid")!))
+        XCTAssertEqual(result.headers["retry-after-ms"], "3812.0")
+    }
+    func testProviderRetryDoesNotRepeatCompletedAgentTool() async throws {
+        actor Attempts: ProviderHTTPClient {
+            var requests = 0
+            var executions = 0
+            func execute() { executions += 1 }
+            func counts() -> (Int, Int) { (requests, executions) }
+            func send(_ request: URLRequest) async throws -> ProviderHTTPResponse {
+                requests += 1
+                if requests == 1 {
+                    return ProviderHTTPResponse(statusCode: 429, body: Data(
+                        #"{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0.01s"}]}}"#.utf8))
+                }
+                let payload = #"{"candidates":[{"content":{"parts":[{"text":"Done"}]},"finishReason":"STOP"}]}"#
+                return ProviderHTTPResponse(statusCode: 200, body: Data("data: \(payload)\n\n".utf8))
+            }
+        }
+        let attempts = Attempts()
+        let model = Model(id: "fixture", name: "Fixture", api: .googleGenerativeAI,
+                          provider: "google", baseUrl: "https://fixture.invalid",
+                          reasoning: false, input: [.text],
+                          cost: ModelCost(input: 0, output: 0, cacheRead: 0, cacheWrite: 0),
+                          contextWindow: 8192, maxTokens: 1024)
+        let tool = AgentTool(label: "Action", name: "action", description: "Fixture action",
+                             parameters: ["type": AnyCodable("object")]) { _, _, _, _ in
+            await attempts.execute()
+            return AgentToolResult(content: [.text(TextContent(text: "Completed"))])
+        }
+        let calls = LockedState(0)
+        let stream = agentLoop(prompts: [.user(UserMessage(content: .text("Do it")))],
+            context: AgentContext(messages: [], tools: [tool]),
+            config: AgentLoopConfig(model: model, convertToLlm: { $0.compactMap(\.asMessage) }),
+            streamFn: { model, context, options in
+                let first = calls.withLock { count in defer { count += 1 }; return count == 0 }
+                if first {
+                    let message = AssistantMessage(content: [.toolCall(ToolCall(id: "one", name: "action", arguments: [:]))],
+                        api: .googleGenerativeAI, provider: "google", model: "fixture",
+                        usage: Usage(input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0),
+                        stopReason: .toolUse)
+                    let result = AssistantMessageEventStream()
+                    result.push(.done(reason: .toolUse, message: message))
+                    result.end(message)
+                    return result
+                }
+                var options = options
+                options.apiKey = "fixture"
+                options.maxRetries = 2
+                options.httpClient = GeminiRetryTransport(underlying: attempts)
+                return try streamGeminiWithRetry(model: model, context: Context(messages: context.messages), options: options)
+            })
+        for await _ in stream {}
+        let messages = await stream.result()
+        let counts = await attempts.counts()
+        XCTAssertEqual(counts.0, 2)
+        XCTAssertEqual(counts.1, 1)
+        XCTAssertTrue(messages.contains { if case .assistant(let answer) = $0 { return answer.stopReason == .stop }; return false })
+    }
+
+}
