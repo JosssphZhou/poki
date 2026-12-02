@@ -114,9 +114,15 @@ final class MemorySourceNavigationUITests: XCTestCase {
         XCTAssertTrue(result.waitForExistence(timeout: 20), "A full-text matching message must be listed")
         screenshot(app, name: "Conversation search matching result")
         result.tap()
-        let target = app.staticTexts[phrase]
+        let transcript = app.scrollViews.containing(.staticText, identifier: phrase).firstMatch
+        let target = transcript.staticTexts[phrase]
         XCTAssertTrue(target.waitForExistence(timeout: 15), "Search must open the matching transcript message")
-        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: target)
+        // A readable message bubble is static text and can have no touch target.
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard target.exists, !(result.exists && result.isHittable) else { return false }
+            let frame = target.frame
+            return !frame.isEmpty && app.frame.intersection(transcript.frame).contains(frame)
+        }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 12), .completed,
                        "The exact matching message must settle within the viewport")
         screenshot(app, name: "Conversation search exact message in viewport")
