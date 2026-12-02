@@ -31,6 +31,7 @@ struct PokiApp: App {
         // reads what that version left behind, so it runs before the conversations and the model load.
         FieldDictation.keepButtonForUpgrade()
         #if DEBUG
+        RecentAppPreferences.cleanFixtureIfRequested()
         // Only a dedicated UI-test launch flag installs the disposable Memory
         // source records; production launches never write synthetic conversations.
         MemorySourceUITestFixture.installIfRequested()
@@ -77,6 +78,14 @@ struct PokiApp: App {
                 #if DEBUG
                 .overlay { if UserDefaults.standard.string(forKey: "pokiScreen") == "fonts" { FontCompare().background(Color(.systemBackground)) } }
                 .overlay { if UserDefaults.standard.string(forKey: "pokiScreen") == "bear" { BearStage() } }
+                .overlay(alignment: .top) {
+                    if ProcessInfo.processInfo.arguments.contains("-pokiUITestRecentsFingerprint") {
+                        Text(RecentAppPreferences.persistedFingerprint)
+                            .font(.caption2).accessibilityIdentifier("fixture.recents.fingerprint")
+                        Text(RecentAppPreferences.fixtureHistoryIsNonempty ? "nonempty" : "empty")
+                            .font(.caption2).accessibilityIdentifier("fixture.recents.history")
+                    }
+                }
                 #endif
                 .environment(\.startupLog, startupLog)
                 .environment(\.inDuoSplitView, inDuoSplitView)
