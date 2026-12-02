@@ -70,14 +70,14 @@ pub fn add(name: &str, url: &str) -> Result<Connector> {
     Ok(c)
 }
 
+/// The grant goes first: a link that is still listed can be forgotten again if deleting it fails.
 pub fn forget(url: &str) -> Result<()> {
-    let mut list = all()?;
-    list.retain(|c| c.url != url);
-    save(&list)?;
     if let Ok(parts) = parse(url) {
         crate::apple::store::secret_delete(&grant_name(&parts))?;
     }
-    Ok(())
+    let mut list = all()?;
+    list.retain(|c| c.url != url);
+    save(&list)
 }
 
 fn save(list: &[Connector]) -> Result<()> {
@@ -218,12 +218,14 @@ fn grant_name(parts: &Parts) -> String {
     format!("relay-grant-{}", hash.iter().take(12).map(|b| format!("{b:02x}")).collect::<String>())
 }
 
-/// The access token from a token answer, keeping its refresh token for the next sign-in.
+/// The access token from a token answer, keeping its refresh token for the next sign-in. A grant
+/// that cannot be kept fails the sign-in, since every later one would ask the owner again.
 fn keep_grant(name: &str, client_id: &str, tok: &serde_json::Value) -> Result<String> {
     let access = tok["access_token"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| Error::msg("The relay gave no access token."))?;
     if let Some(refresh) = tok["refresh_token"].as_str().filter(|t| !t.is_empty()) {
         let grant = Grant { client_id: client_id.into(), refresh_token: refresh.into() };
-        let _ = crate::apple::store::secret_set(name, &serde_json::to_string(&grant)?);
+        crate::apple::store::secret_set(name, &serde_json::to_string(&grant)?)
+            .map_err(|e| Error::msg(format!("The phone allowed poki-mcp, but Poki Setup could not keep its sign-in, so the phone would ask again next time: {e}")))?;
     }
     Ok(access.into())
 }
@@ -511,6 +513,35 @@ mod tests {
         forget(&url).unwrap();
         assert!(crate::apple::store::secret_get(&grant_name(&parse(&url).unwrap())).is_none());
         assert!(crate::apple::store::secret_get(&grant_name(&parse(&other).unwrap())).is_some(), "another link keeps its grant");
+    }
+
+    fn grant_file(parts: &Parts) -> std::path::PathBuf {
+        crate::paths::state_dir().unwrap().join(format!("{}.secret", grant_name(parts)))
+    }
+
+    #[tokio::test]
+    async fn a_grant_that_cannot_be_kept_fails_the_sign_in() {
+        let _home = file_secrets();
+        let relay = relay_state(true);
+        let parts = serve_relay(relay.clone()).await;
+        std::fs::create_dir_all(grant_file(&parts).join("blocked")).unwrap();
+        let err = sign_in(parts.clone(), "poki-mcp").await.unwrap_err();
+        assert!(err.to_string().contains("could not keep its sign-in"), "{err}");
+    }
+
+    #[test]
+    fn a_grant_that_cannot_be_deleted_keeps_the_link_listed() {
+        let _home = file_secrets();
+        let url = format!("https://r.example/v1/{}/{}/mcp", "a".repeat(52), "s".repeat(43));
+        add("Codex", &url).unwrap();
+        let file = grant_file(&parse(&url).unwrap());
+        std::fs::create_dir_all(file.join("blocked")).unwrap();
+        assert!(forget(&url).is_err());
+        assert!(all().unwrap().iter().any(|c| c.url == url), "the link stays listed so forgetting can be tried again");
+        std::fs::remove_dir_all(&file).unwrap();
+        forget(&url).unwrap();
+        assert!(all().unwrap().is_empty());
+        forget(&url).unwrap();
     }
 
     #[test]
