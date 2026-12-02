@@ -1,4 +1,5 @@
 import Foundation
+import WebRTC
 import XCTest
 @testable import Poki
 
@@ -13,6 +14,27 @@ final class VoiceConnectionRaceTests: XCTestCase {
             XCTAssertEqual(TicketService.issued, 1)
             XCTAssertFalse(call.normal.closed)
             XCTAssertNil(call.direct.ticket)
+        }
+    }
+
+    func testDefaultChannelOpensBetweenLastPollAndDirectDeadline() async throws {
+        try await withCall(pollDefaultChannel: true) { call, start in
+            call.direct.started.isInverted = true
+            await call.time.advance(0.240)
+            await call.time.advance(0.009)
+            call.normal.isDataChannelOpen = true
+            await call.time.advance(0.001)
+            await fulfillment(of: [call.direct.started], timeout: 0.5)
+            XCTAssertEqual(TicketService.issued, 1)
+            XCTAssertNil(call.direct.ticket)
+
+            await call.time.advance(0.010)
+            _ = await start.value
+            call.normal.sessionCreated()
+            XCTAssertEqual(call.model.phase, .listening)
+            XCTAssertEqual(call.cues, 1)
+            XCTAssertEqual(call.normal.microphoneRequested, true)
+            XCTAssertNil(call.direct.microphoneRequested)
         }
     }
 
@@ -85,7 +107,8 @@ final class VoiceConnectionRaceTests: XCTestCase {
         }
     }
 
-    private func withCall(_ verify: (RaceCall, Task<Int?, Never>) async throws -> Void) async throws {
+    private func withCall(pollDefaultChannel: Bool = false,
+                          _ verify: (RaceCall, Task<Int?, Never>) async throws -> Void) async throws {
         let storage = try IsolatedTestStorage(prefix: "voice-connection-race")
         VoiceDirect.setEnabled(false, in: storage.storage)
         TicketService.reset()
@@ -95,6 +118,7 @@ final class VoiceConnectionRaceTests: XCTestCase {
             try? storage.tearDown()
         }
         let call = RaceCall(storage: storage.storage)
+        if pollDefaultChannel { call.normal.pollClock = call.time.clock }
         let start = Task { await call.model.start() }
         await fulfillment(of: [call.normal.started], timeout: 2)
         try await verify(call, start)
@@ -139,13 +163,23 @@ private final class GatedPeer: VoiceConnection, @unchecked Sendable {
     @MainActor private(set) var excludesVPN: Bool?
     @MainActor private(set) var closed = false
     @MainActor private(set) var waiting = false
+    @MainActor var isDataChannelOpen = false
+    @MainActor var pollClock: VoiceClock?
+    @MainActor private(set) var microphoneRequested: Bool?
 
     @MainActor func connect(secret: String, base: URL?, microphone: Bool, direct: Bool) async throws {
         ticket = secret
+        microphoneRequested = microphone
         excludesVPN = direct
         waiting = true
         defer { waiting = false }
         started.fulfill()
+        if let pollClock {
+            try await VoiceConnectionWait(time: pollClock).untilDataChannelOpens {
+                (isDataChannelOpen ? .open : .connecting, .connected, "connected")
+            }
+            return
+        }
         for try await _ in gate.stream {}
         try Task.checkCancellation()
     }

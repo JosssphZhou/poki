@@ -65,7 +65,8 @@ final class VoiceConnectionRace {
         let deadline = time.now().addingTimeInterval(0.25)
         let timer = Task {
             await time.sleep(.seconds(max(0, deadline.timeIntervalSince(time.now()))))
-            if !Task.isCancelled { startDirect.yield(()) }
+            guard !Task.isCancelled, self.peers[false]?.isDataChannelOpen != true else { return }
+            startDirect.yield(())
         }
         defer {
             timer.cancel()
@@ -96,6 +97,8 @@ final class VoiceConnectionRace {
         let primary = Task { await attempt(direct: false) }
         let backup = Task {
             for await _ in gate {
+                // The default channel can open after the timer fires but before this task runs.
+                if self.peers[false]?.isDataChannelOpen == true { continue }
                 await attempt(direct: true)
                 break
             }

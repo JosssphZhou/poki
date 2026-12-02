@@ -15,6 +15,7 @@ protocol VoiceConnection: AnyObject, Sendable {
     @discardableResult func send(_ event: [String: Any]) -> Bool
     func setRemoteVolume(_ value: Double)
     @MainActor func diagnose(_ write: @escaping @MainActor (String) -> Void)
+    @MainActor var isDataChannelOpen: Bool { get }
     @MainActor var failure: Error? { get }
     @MainActor func close()
 }
@@ -26,6 +27,7 @@ extension VoiceConnection {
         try onOpen?()
     }
 
+    @MainActor var isDataChannelOpen: Bool { false }
     @MainActor var failure: Error? { nil }
     func connectLive(microphone: Bool, direct: Bool, exchange: (String) async throws -> String) async throws { throw VoiceError.noWebRTC }
     func startOpeningCapture(session: Int) throws -> OpeningVoiceCapture? { nil }
@@ -100,6 +102,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     private let captureSnapshot: @MainActor (RTCPeerConnection) async -> VoiceCaptureSnapshot
     private var peer: RTCPeerConnection?
     private var channel: RTCDataChannel?
+    @MainActor var isDataChannelOpen: Bool { channel?.readyState == .open }
     @MainActor private var holdsAudioSession = false
     @MainActor private(set) var failure: Error?
     @MainActor private var captureWatch: Task<Void, Never>?
