@@ -36,6 +36,22 @@ final class GeminiRetryTests: XCTestCase {
         let result = try await transport.send(URLRequest(url: URL(string: "https://fixture.invalid")!))
         XCTAssertEqual(result.headers["retry-after-ms"], "3812.0")
     }
+    func testOversizedChunkedErrorPreservesEveryByte() async throws {
+        let chunks = [Data(repeating: 65, count: 40_000),
+                      Data(repeating: 66, count: 30_000),
+                      Data(repeating: 67, count: 10_000)]
+        let response = ProviderHTTPResponse(statusCode: 429, body: AsyncThrowingStream { continuation in
+            for chunk in chunks { continuation.yield(chunk) }
+            continuation.finish()
+        })
+        let transport = GeminiRetryTransport(underlying: Fixture(response: response))
+        let result = try await transport.send(URLRequest(url: URL(string: "https://fixture.invalid")!))
+        var received = Data()
+        for try await chunk in result.body { received.append(chunk) }
+        XCTAssertEqual(received, chunks.reduce(into: Data()) { $0.append($1) })
+        XCTAssertNil(result.headers["retry-after-ms"])
+    }
+
     func testProviderRetryDoesNotRepeatCompletedAgentTool() async throws {
         actor Attempts: ProviderHTTPClient {
             var requests = 0
