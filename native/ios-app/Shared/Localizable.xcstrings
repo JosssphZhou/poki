@@ -41374,6 +41374,102 @@
         }
       }
     },
+    "In Configuration Center, tap the info button next to the active configuration." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在配置中心，轻点当前配置旁的信息按钮。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在設定中心，點一下目前設定旁的資訊按鈕。"
+          }
+        }
+      }
+    },
+    "In Inbound, tap Loopback Address. TestFlight 1.0.20 (237) opens the setting directly." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开入站，轻点「回环地址」。TestFlight 1.0.20 (237) 会直接打开该设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟入站，點一下「環回位址」。TestFlight 1.0.20 (237) 會直接開啟該設定。"
+          }
+        }
+      }
+    },
+    "If the row opens VPN & Routing, go to Advanced > Tunnel Address > Loopback Address." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果该项目打开「VPN 与路由」，请进入「高级 › 隧道地址 › 回环地址」。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果該項目開啟「VPN 與路由」，請前往「進階 › 通道位址 › 環回位址」。"
+          }
+        }
+      }
+    },
+    "Select Override, add 10.7.0.1, and tap Save." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择「覆盖」，添加 10.7.0.1，然后轻点「保存」。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇「覆寫」，加入 10.7.0.1，再點一下「儲存」。"
+          }
+        }
+      }
+    },
+    "Reconnect Clash and retry Local Connection in Poki." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新连接 Clash，然后在 Poki 中重试本地连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新連線 Clash，再到 Poki 重試本機連線。"
+          }
+        }
+      }
+    },
+    "You can also edit the source YAML. Copy the snippet below and merge the address into the existing tun section or loopback-address list. Override Range / Coverage controls TUN routes." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "也可以编辑源 YAML。复制下方片段，并将地址合并到现有 tun 段或 loopback-address 列表中。「覆盖范围」控制 TUN 路由。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "也可以編輯來源 YAML。複製下方片段，並將位址合併到現有 tun 區段或 loopback-address 清單中。「覆寫範圍」控制 TUN 路由。"
+          }
+        }
+      }
+    },
     "Tap Copy below." : {
       "localizations" : {
         "zh-Hans" : {

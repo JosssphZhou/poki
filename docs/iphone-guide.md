@@ -97,6 +97,32 @@ You can also call Poki without opening it: press and hold the Action Button to t
 
 More limits, with test results, are in [Verification and known limits](verification.md).
 
+### Use Local Connection with Clash for iOS
+
+In Clash for iOS, use the settings for your active configuration.
+
+1. Open **Configuration Center** and tap the info button next to the active configuration.
+2. Open **Inbound** and tap **Loopback Address**. Clash TestFlight **1.0.20 (237)** was verified to open **Tunnel Address > Loopback Address** directly.
+3. If the row opens **VPN & Routing**, go to **Advanced > Tunnel Address > Loopback Address**. If your version has neither entry, use the YAML method below.
+4. Select **Override**, add `10.7.0.1`, and tap **Save**.
+5. Reconnect Clash and retry **Local Connection** in Poki.
+
+**Override Range / Coverage** controls the TUN routing range (`route-address`). Enter the Poki address in **Loopback Address**.
+
+Alternatively, edit the active profile's source YAML:
+
+```yaml
+tun:
+  loopback-address:
+    - 10.7.0.1
+```
+
+If the profile already defines `tun` or `loopback-address`, merge the address into the existing section or list. Save the profile, disconnect Clash, and reconnect it. Then open Poki's **Settings > Setup > Local Connection** and retry.
+
+If the connection still fails, check **More > Connection Behavior > VPN** in Clash. If local TCP fails repeatedly while **Include All Networks** is enabled, you can test with it off and reconnect. Check whether a Clash module overrides that setting.
+
+Clash automatically adds a host route for the IPv4 loopback address. The address sends connections back to the iPhone itself. For routing details and the effects on IPv6, see [Clash's loopback documentation](https://clash.md/zh/guide/config/inbound). The report in [#873](https://github.com/JosssphZhou/poki/issues/873) verified local HTTP loopback with Clash 1.0.20 (235) on a physical iPhone.
+
 ### Start automation after a restart with Clash Mi
 
 If Poki shows **Turn On Loopback** after an iPhone restart even though Clash Mi is connected, use LocalDevVPN for the first startup of automation.
