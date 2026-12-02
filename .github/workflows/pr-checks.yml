@@ -74,3 +74,5 @@ jobs:
           node-version: '24'
       - name: Release publication contracts
         run: node --test test/publish-r2.test.mjs test/publish-compat.test.mjs test/hotfix-release.test.mjs test/codex-voice-build.test.mjs test/promotion-gate.test.mjs
+      - name: Poki Setup signing team policy
+        run: node --test test/setup-app-team.test.mjs

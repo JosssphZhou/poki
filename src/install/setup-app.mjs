@@ -181,21 +181,27 @@ export async function downloadSetup(release, downloads, onNote = () => {}) {
   return dmg;
 }
 
-// The team in `codesign -dv` output when it is one of Poki's, else null. The whole line has to match:
-// a team whose identifier merely starts with ours is another team.
-export function pokiTeamOf(codesignText) {
-  const team = /^TeamIdentifier=(.*)$/m.exec(codesignText)?.[1].trim();
-  return TEAM_IDS.includes(team) ? team : null;
+export async function pokiTeamOf(satisfiesRequirement) {
+  for (const team of TEAM_IDS) {
+    if (await satisfiesRequirement(`anchor apple generic and certificate leaf[subject.OU] = "${team}"`)) return team;
+  }
+  return null;
 }
 
 // Developer ID team and notarization; throws setup_signature_invalid otherwise. Returns the team.
 export async function verifyApp(app) {
   try {
-    await exec('codesign', ['--verify', '--deep', '--strict', app]);
-    const { stderr } = await exec('codesign', ['-dv', '--verbose=2', app]);
-    const team = pokiTeamOf(stderr);
+    const team = await pokiTeamOf(async requirement => {
+      try {
+        await exec('codesign', ['--verify', '--deep', '--strict', '-R', `=${requirement}`, app]);
+        return true;
+      } catch (error) {
+        if (error.code === 3) return false; // Valid signature, unsatisfied requirement.
+        throw error;
+      }
+    });
     if (!team) throw new Error(`not signed by team ${TEAM_IDS.join(' or ')}`);
-    const assessed = await exec('spctl', ['-a', '-t', 'exec', '-vv', app]).catch(error => error);
+    const assessed = await exec('spctl', ['-a', '-t', 'exec', '-vv', app]);
     const text = `${assessed.stdout ?? ''}${assessed.stderr ?? ''}`;
     if (!/accepted/.test(text) || !/Notarized Developer ID/.test(text)) throw new Error(`Gatekeeper: ${text.trim()}`);
     return team;

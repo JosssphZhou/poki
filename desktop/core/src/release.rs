@@ -443,7 +443,7 @@ fn install_in_place(dmg: &std::path::Path) -> Result<()> {
         let new_app = std::fs::read_dir(&mount)?.filter_map(|e| e.ok()).map(|e| e.path())
             .find(|p| p.extension().map(|e| e == "app").unwrap_or(false))
             .ok_or_else(|| Error::msg("The update's disk image has no app in it."))?;
-        verify_mac_app(&new_app)?;
+        verify_mac_app(&bundle, &new_app)?;
         let staged = bundle.with_extension("app.new");
         let old = bundle.with_extension("app.old");
         let _ = std::fs::remove_dir_all(&staged);
@@ -474,28 +474,28 @@ fn install_in_place(dmg: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// The new app must carry a valid signature from the same team as this one (Developer ID,
-/// notarized builds only), so a swapped download can never replace Poki Setup with something else.
+/// Both bundles must satisfy the same Poki team requirement before replacing the running app.
 #[cfg(target_os = "macos")]
-fn verify_mac_app(app: &std::path::Path) -> Result<()> {
+fn verify_mac_app(current: &std::path::Path, update: &std::path::Path) -> Result<()> {
     use std::process::Command;
-    let ok = Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(app).status()?.success();
-    if !ok {
-        return Err(Error::msg("The update's signature did not check out."));
+    for team in ["ANVS3UQK9W", "Q64ZL36CJN"] {
+        let requirement = format!(r#"=anchor apple generic and certificate leaf[subject.OU] = "{team}""#);
+        let current_status = Command::new("/usr/bin/codesign")
+            .args(["--verify", "-R", &requirement]).arg(current).output()?.status;
+        if current_status.code() == Some(3) {
+            continue;
+        }
+        if !current_status.success() {
+            break;
+        }
+        let update_status = Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict", "-R", &requirement]).arg(update).output()?.status;
+        if update_status.success() {
+            return Ok(());
+        }
+        return Err(Error::msg(format!("The update does not have a valid signature from team {team}.")));
     }
-    let team = |p: &std::path::Path| -> Option<String> {
-        let out = Command::new("/usr/bin/codesign").args(["-dv"]).arg(p).output().ok()?;
-        let text = String::from_utf8_lossy(&out.stderr).to_string();
-        text.lines().find_map(|l| l.strip_prefix("TeamIdentifier=")).map(|t| t.trim().to_string()).filter(|t| t != "not set")
-    };
-    let exe = std::env::current_exe()?;
-    let mine = exe.ancestors().nth(3).and_then(team);
-    let theirs = team(app);
-    match (mine, theirs) {
-        (Some(a), Some(b)) if a == b => Ok(()),
-        (None, _) => Err(Error::msg("This Poki Setup is not signed with a Developer ID, so it does not update itself.")),
-        (Some(a), b) => Err(Error::msg(format!("The update is signed by another team ({}), not {a}.", b.unwrap_or_else(|| "none".into())))),
-    }
+    Err(Error::msg("This Poki Setup does not have a valid Poki team signature, so it does not update itself."))
 }
 
 #[cfg(windows)]
@@ -711,6 +711,88 @@ pub fn sha256_file(path: &std::path::Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    fn make_adhoc_app(root: &std::path::Path, bundle_name: &str, executable_name: &str) -> PathBuf {
+        let app = root.join(bundle_name);
+        let contents = app.join("Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        std::fs::copy("/usr/bin/true", contents.join("MacOS").join(executable_name)).unwrap();
+        std::fs::write(
+            contents.join("Info.plist"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>test.poki.fixture</string>
+            <key>CFBundleExecutable</key><string>{executable_name}</string></dict></plist>"#
+            ),
+        )
+        .unwrap();
+        let sign = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"]).arg(&app).status().unwrap();
+        assert!(sign.success());
+        app
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_update_requires_a_trusted_signer_on_both_apps() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = make_adhoc_app(dir.path(), "Fixture.app", "Fixture");
+        assert!(verify_mac_app(&app, &app).is_err());
+
+        if let Some(signed) = std::env::var_os("POKI_TEST_SETUP_APP_NEW") {
+            let signed = std::path::Path::new(&signed);
+            verify_mac_app(signed, signed).unwrap();
+            assert!(verify_mac_app(signed, &app).is_err());
+            assert!(verify_mac_app(&app, signed).is_err());
+            if let Some(previous) = std::env::var_os("POKI_TEST_SETUP_APP_OLD") {
+                let previous = std::path::Path::new(&previous);
+                verify_mac_app(previous, previous).unwrap();
+                assert!(verify_mac_app(signed, previous).is_err());
+                assert!(verify_mac_app(previous, signed).is_err());
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_update_rejects_newline_spoofed_team_identifier() {
+        let dir = tempfile::tempdir().unwrap();
+        for team in ["ANVS3UQK9W", "Q64ZL36CJN"] {
+            let spoofed = make_adhoc_app(
+                dir.path(),
+                &format!("Spoof-{team}.app"),
+                &format!("Fixture\nTeamIdentifier={team}"),
+            );
+            if team == "ANVS3UQK9W" {
+                if let Some(signed) = std::env::var_os("POKI_TEST_SETUP_APP_NEW") {
+                    let signed = std::path::Path::new(&signed);
+                    assert!(
+                        verify_mac_app(signed, &spoofed).is_err(),
+                        "signed app ({team}) must reject ad-hoc update spoofing TeamIdentifier={team}"
+                    );
+                    assert!(
+                        verify_mac_app(&spoofed, signed).is_err(),
+                        "ad-hoc app spoofing TeamIdentifier={team} must not validate against signed app"
+                    );
+                }
+            } else if let Some(previous) = std::env::var_os("POKI_TEST_SETUP_APP_OLD") {
+                let previous = std::path::Path::new(&previous);
+                assert!(
+                    verify_mac_app(previous, &spoofed).is_err(),
+                    "signed app ({team}) must reject ad-hoc update spoofing TeamIdentifier={team}"
+                );
+                assert!(
+                    verify_mac_app(&spoofed, previous).is_err(),
+                    "ad-hoc app spoofing TeamIdentifier={team} must not validate against signed app"
+                );
+            }
+            assert!(
+                verify_mac_app(&spoofed, &spoofed).is_err(),
+                "ad-hoc app spoofing TeamIdentifier={team} must be rejected"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn signed_update_keeps_its_snapshot_and_preserves_existing_files_on_corruption() {
