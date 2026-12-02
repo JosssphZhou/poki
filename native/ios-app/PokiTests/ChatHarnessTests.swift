@@ -699,6 +699,80 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertEqual(activity.content.state.face.content, "Stopped")
     }
 
+    /// The chat's Stop cancels the task's model loop and browser wait; it must also end the reading the
+    /// task started. The reading outlives the read_aloud call, so nothing else would stop it.
+    func testStoppingAChatTaskStopsTheReadingItStarted() async throws {
+        let reader = SpeechReader.shared
+        reader.stop()
+        let text = String(repeating: "The article continues with another long sentence. ", count: 80)
+        let server = try FakeCompletions(replies: [FakeCompletions.tool("read_aloud", ["text": text])], holdAfter: 1)
+        let chat = newChat(on: server)
+        defer {
+            server.release()
+            if chat.running { chat.stop() }
+            reader.stop()
+            SessionStore.shared.delete(chat.sessionID)
+        }
+
+        chat.send("Read the article aloud")
+        try await until(10) { server.requests.count >= 2 }
+        XCTAssertEqual(server.requests.count, 2)
+        XCTAssertTrue(chat.running)
+        XCTAssertTrue(reader.isReading, "read_aloud must start the reading")
+        chat.stop()
+        XCTAssertFalse(reader.isReading, "Stop must stop the reading this task started")
+    }
+
+    /// A task that finishes normally leaves its reading playing: the owner did not stop it.
+    func testAChatTaskThatFinishesLeavesItsReadingPlaying() async throws {
+        let reader = SpeechReader.shared
+        reader.stop()
+        let text = String(repeating: "The article continues with another long sentence. ", count: 80)
+        let server = try FakeCompletions(replies: [
+            FakeCompletions.tool("read_aloud", ["text": text]),
+            FakeCompletions.text("The article is being read aloud."),
+        ])
+        let chat = newChat(on: server)
+        defer {
+            if chat.running { chat.stop() }
+            reader.stop()
+            SessionStore.shared.delete(chat.sessionID)
+        }
+
+        chat.send("Read the article aloud")
+        try await until(10) { !chat.running }
+        XCTAssertFalse(chat.running, "the task must finish")
+        XCTAssertTrue(chat.savedCalls.contains { $0.name == "read_aloud" && $0.ok })
+        XCTAssertTrue(reader.isReading, "a reading must outlive the task that started it when the task finishes normally")
+    }
+
+    /// A reading an MCP caller starts through the host tool belongs to that caller, not to the chat task
+    /// that happens to run next. Stopping that task must leave it playing.
+    func testStoppingAChatTaskLeavesAnotherCallersReadingPlaying() async throws {
+        let reader = SpeechReader.shared
+        reader.stop()
+        let tool = try XCTUnwrap(NativeTools.hostTools().first { $0.name == "read_aloud" })
+        let text = String(repeating: "The article continues with another long sentence. ", count: 80)
+        let started = await tool.run(Self.json(["text": text]), nil, nil)
+        XCTAssertFalse(started.isError, started.text)
+        XCTAssertTrue(reader.isReading)
+
+        let server = try FakeCompletions(replies: [FakeCompletions.text("Done.")], holdAfter: 0)
+        let chat = newChat(on: server)
+        defer {
+            server.release()
+            if chat.running { chat.stop() }
+            reader.stop()
+            SessionStore.shared.delete(chat.sessionID)
+        }
+
+        chat.send("Something else")
+        try await until(10) { !server.requests.isEmpty }
+        XCTAssertTrue(chat.running)
+        chat.stop()
+        XCTAssertTrue(reader.isReading, "a reading another caller started belongs to that caller")
+    }
+
     func testSplitViewTaskWaitsForOriginalPairAndResumesFromFreshReads() async throws {
         let transport = RotatingWorkspace()
         let server = try FakeCompletions(replies: [
@@ -2400,8 +2474,13 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertTrue(prompt.contains("two visible iPhone Split View apps"))
         XCTAssertFalse(prompt.contains("web_open"))
         let offered = (request["tools"] as? [[String: Any]] ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
-        // personal_context is the chat's way into Screen History since the Senses work (6600edd8).
-        XCTAssertEqual(Set(offered), ["look", "do", "status", "personal_context", "report_plan", "finish_task"])
+        // personal_context is the chat's way into Screen History since the Senses work (6600edd8),
+        // offered only while Screen History is on. The native tools never touch the screen, so a
+        // Split View task may use them too.
+        var expected: Set<String> = ["look", "do", "status", "report_plan", "finish_task",
+                                     "battery_status", "clipboard_read", "read_aloud"]
+        if SensesContext.offered { expected.insert(SensesContext.name) }
+        XCTAssertEqual(Set(offered), expected)
     }
 
     func testInterruptedConversationReachesModelAfterReload() async throws {
