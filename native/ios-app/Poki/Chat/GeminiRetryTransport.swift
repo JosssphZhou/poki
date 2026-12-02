@@ -42,11 +42,19 @@ private func geminiRetryHeaders(_ original: [String: String], bodyDelay: Double?
         case "retry-after-ms": return Double(value)
         case "retry-after":
             if let seconds = Double(value) { return seconds * 1000 }
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = TimeZone(secondsFromGMT: 0)
-            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-            return formatter.date(from: value).map { max(0, $0.timeIntervalSinceNow * 1000) }
+            // Match the pinned provider adapter's accepted HTTP-date wire formats.
+            for format in ["EEE',' dd MMM yyyy HH':'mm':'ss z",
+                           "EEEE',' dd-MMM-yy HH':'mm':'ss z",
+                           "EEE MMM d HH':'mm':'ss yyyy"] {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = format
+                if let date = formatter.date(from: value) {
+                    return max(0, date.timeIntervalSinceNow * 1000)
+                }
+            }
+            return nil
         default: return nil
         }
     }.filter { $0.isFinite && $0 >= 0 }

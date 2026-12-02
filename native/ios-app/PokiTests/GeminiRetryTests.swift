@@ -94,6 +94,52 @@ final class GeminiRetryTests: XCTestCase {
         }
     }
 
+    func testHTTPDateRetryFormatsReachSecondAttempt() async throws {
+        actor Attempts: ProviderHTTPClient {
+            var count = 0
+            let date: String
+            let body: Data
+            init(date: String, body: Data) { self.date = date; self.body = body }
+            func attempts() -> Int { count }
+            func send(_ request: URLRequest) async throws -> ProviderHTTPResponse {
+                count += 1
+                if count == 1 {
+                    return ProviderHTTPResponse(statusCode: 429, headers: ["Retry-After": date],
+                        body: AsyncThrowingStream { continuation in
+                            for start in stride(from: 0, to: body.count, by: 30_000) {
+                                continuation.yield(body.subdata(in: start..<min(start + 30_000, body.count)))
+                            }
+                            continuation.finish()
+                        })
+                }
+                let payload = #"{"candidates":[{"content":{"parts":[{"text":"Done"}]},"finishReason":"STOP"}]}"#
+                return ProviderHTTPResponse(statusCode: 200, body: Data("data: \(payload)\n\n".utf8))
+            }
+        }
+        // Past dates exercise all wire formats without introducing a timed wait.
+        for date in ["Sun, 06 Nov 1994 08:49:37 GMT", "Sunday, 06-Nov-94 08:49:37 GMT",
+                     "Sun Nov  6 08:49:37 1994"] {
+            for body in [Data(#"{"error":{"message":"retry"}}"#.utf8), Data(repeating: 65, count: 80_000)] {
+                let source = Attempts(date: date, body: body)
+                let model = Model(id: "fixture", name: "Fixture", api: .googleGenerativeAI,
+                                  provider: "google", baseUrl: "https://fixture.invalid",
+                                  reasoning: false, input: [.text],
+                                  cost: ModelCost(input: 0, output: 0, cacheRead: 0, cacheWrite: 0),
+                                  contextWindow: 8192, maxTokens: 1024)
+                var options = SimpleStreamOptions()
+                options.apiKey = "fixture"
+                options.maxRetries = 2
+                options.httpClient = GeminiRetryTransport(underlying: source)
+                let stream = try streamGeminiWithRetry(model: model, context: Context(messages: []), options: options)
+                for await _ in stream {}
+                let result = await stream.result()
+                let count = await source.attempts()
+                XCTAssertEqual(count, 2, "\(date), \(body.count) bytes")
+                XCTAssertEqual(result.stopReason, .stop, "\(date), \(body.count) bytes")
+            }
+        }
+    }
+
     func testProviderRetryDoesNotRepeatCompletedAgentTool() async throws {
         actor Attempts: ProviderHTTPClient {
             var requests = 0
