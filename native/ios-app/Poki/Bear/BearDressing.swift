@@ -79,6 +79,7 @@ final class BearDressing {
         let skins: [Skin]
         var start: TimeInterval
         var motion: Motion
+        var exitOpacity: Float = 1
 
         init(template: Entity, slot: BearOutfitSlot, joints: [String], start: TimeInterval, motion: Motion, light: Entity?) {
             self.start = start
@@ -165,6 +166,7 @@ final class BearDressing {
             outgoing.removeValue(forKey: slot)?.root.removeFromParent()
             if var old = current.removeValue(forKey: slot) {
                 if motion != .immediate {
+                    old.exitOpacity = old.root.components[OpacityComponent.self]?.opacity ?? 1
                     old.start = start
                     old.motion = motion
                     outgoing[slot] = old
@@ -222,7 +224,7 @@ final class BearDressing {
                 outgoing.removeValue(forKey: slot)
             } else {
                 piece.follow(joints)
-                piece.place(slot: slot, amount: progress * progress, incoming: false, opacity: 1 - progress)
+                piece.place(slot: slot, amount: progress * progress, incoming: false, opacity: piece.exitOpacity * (1 - progress))
             }
         }
         return changed
