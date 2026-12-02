@@ -554,26 +554,31 @@ jobs:
           xcrun simctl delete "$UDID" >/dev/null 2>&1 || true
           native/ios-app/scripts/inprocess-sim/retry-flaky.sh \
             native/ios-app/scripts/agent-chat-simulator.sh "$RUNTIME" "$TYPE" \
-            build/sim/Build/Products/Debug-iphonesimulator/Poki.app poki-app-tests
+            build/sim/Build/Products/Debug-iphonesimulator/Poki.app poki-app-tests &
+          boot_pid=$!
+          # Install the host-side permission tool while the fresh simulator boots.
+          tool_status=0
+          command -v applesimutils >/dev/null || brew install wix/brew/applesimutils || tool_status=$?
+          wait "$boot_pid"
+          exit "$tool_status"
 
-      # The app's own logic against a fake launcher: tunnel loss named to the agent, pairing
-      # refusal and acceptance, the agent's view of the runner.
-      - name: App unit tests (simulator)
-        # Native startup and the complete serial suite share this step's budget.
-        timeout-minutes: 45
-        env:
-          APP_TESTS: ${{ inputs.app_tests || 'All' }}
+      - name: Configure App test simulator
         run: |
           set -euo pipefail
-          trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
           xcrun simctl ui "$UDID" appearance light >/dev/null 2>&1 || true
           # Setup's last item needs location; PokiTests check a simulator with every item done (app-tests.sh).
           xcrun simctl privacy "$UDID" grant location-always nz.zheha.poki
           xcrun simctl privacy "$UDID" revoke microphone nz.zheha.poki
           # Session and dictation tests must not leave system permission alerts over later UI tests.
           # simctl privacy cannot set notification or speech-recognition permission.
-          command -v applesimutils >/dev/null || brew install wix/brew/applesimutils
           applesimutils --byId "$UDID" --bundle nz.zheha.poki --setPermissions "notifications=YES,speech=NO"
+
+      - name: App unit tests (simulator)
+        timeout-minutes: 45
+        env:
+          APP_TESTS: ${{ inputs.app_tests || 'All' }}
+        run: |
+          set -euo pipefail
           test_args=(-testLanguage en -testRegion US)
           if [ "$APP_TESTS" != All ]; then
             IFS=, read -r -a selections <<< "$APP_TESTS"
