@@ -301,10 +301,19 @@ struct AppleIntelligenceDetail: View {
     }
 }
 
-/// What a provider's rows say about a use: the model it runs on now when this provider has it, else
-/// how many models are ticked.
+/// What a provider's rows say about a use. Chat lists the models switched on, or the one answering
+/// when this account is in use. The other uses name the model running now, else how many are ticked.
 enum ProviderUseValue {
     @MainActor static func text(_ use: ModelUse, for provider: ProviderRef) -> String {
+        if use == .chat {
+            switch provider {
+            case .account(let account): return ModelAccounts.textChatSummary(account)
+            case .custom(let id):
+                guard let custom = CustomProviders.provider(id) else { return AppLocalization.text(LocalizedStringResource("Off")) }
+                return ModelAccounts.textChatSummary(custom)
+            case .local: break
+            }
+        }
         let pick = ModelPicks.current(use)
         if let item = ModelPicks.groups(use).first(where: { $0.id == provider.id })?.items.first(where: { $0.pick == pick }) {
             return item.name
