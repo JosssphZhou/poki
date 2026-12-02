@@ -444,18 +444,19 @@ jobs:
         run: |
           set -euo pipefail
           APP=build/sim/Build/Products/Debug-iphonesimulator/Poki.app
-          if [ "$SIM_CACHE_HIT" != "true" ] || [ ! -d "$APP/PlugIns/PokiTests.xctest" ]; then
-            xcodebuild build-for-testing \
-              -project native/ios-app/Poki.xcodeproj -scheme Poki -configuration Debug \
+          # The shared cache can come from agent-chat, which builds only the hosted tests.
+          if [[ "$APP_TESTS" == All || "$SIM_CACHE_HIT" != true || ! -d "$APP/PlugIns/PokiTests.xctest" ]]; then
+            build_args=(-project native/ios-app/Poki.xcodeproj -scheme Poki -configuration Debug)
+            if [[ "$APP_TESTS" != All ]]; then build_args+=(-only-testing:PokiTests); fi
+            if ! xcodebuild build-for-testing "${build_args[@]}" \
               -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim \
-              -only-testing:PokiTests \
               CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
               ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
-              2>&1 | tee build/sim.log | grep --line-buffered -E "error:|BUILD (SUCCEEDED|FAILED)" || true
-            if ! grep -q "BUILD SUCCEEDED" build/sim.log || [ ! -d "$APP/PlugIns/PokiTests.xctest" ]; then
-              grep -B2 -A6 "error:" build/sim.log | head -80
+              2>&1 | tee build/sim.log | grep --line-buffered -E "error:|BUILD (SUCCEEDED|FAILED)"; then
+              tail -80 build/sim.log
               exit 1
             fi
+            test -d "$APP/PlugIns/PokiTests.xctest"
           fi
           read -r RUNTIME TYPE PADTYPE < <(xcrun simctl list runtimes -j | python3 -c '
           import json, sys
@@ -574,38 +575,32 @@ jobs:
           applesimutils --byId "$UDID" --bundle nz.zheha.poki --setPermissions "notifications=YES,speech=NO"
 
       - name: App unit tests (simulator)
+        id: hosted
         timeout-minutes: 45
         env:
           APP_TESTS: ${{ inputs.app_tests || 'All' }}
         run: |
-          set -euo pipefail
-          test_args=(-testLanguage en -testRegion US)
-          if [ "$APP_TESTS" != All ]; then
+          if [[ "$APP_TESTS" == All ]]; then
+            native/ios-app/scripts/ci-app-tests.sh HostedTests -only-testing:PokiTests
+          else
             IFS=, read -r -a selections <<< "$APP_TESTS"
-            for selection in "${selections[@]}"; do
-              test_args+=("-only-testing:PokiTests/$selection")
-            done
+            args=()
+            for selection in "${selections[@]}"; do args+=("-only-testing:PokiTests/$selection"); done
+            native/ios-app/scripts/ci-app-tests.sh AppTests "${args[@]}"
           fi
-          launch_status=0
-          TEST_RUNNER_POKI_SIMULATOR_DEVELOPER_DIR="$(xcode-select -p)/Platforms/iPhoneSimulator.platform/Developer" \
-          xcodebuild test-without-building \
-            -project native/ios-app/Poki.xcodeproj -scheme Poki -configuration Debug \
-            -destination "id=$UDID" -destination-timeout 60 -derivedDataPath build/sim \
-            -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
-            -resultBundlePath build/AppTests.xcresult \
-            "${test_args[@]}" \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
-            2>&1 | tee build/tests.log | grep --line-buffered -E "Test Case|Test Suite|error:|Executed|\*\* TEST" \
-            || launch_status=$?
-          if [ "$launch_status" -ne 0 ] \
-            || ! grep -Eq "^Test Suite '(All|Selected) tests' passed at " build/tests.log \
-            || ! grep -Eq 'Executed [1-9][0-9]* tests?,' build/tests.log; then
-            echo "PokiTests did not report success (wrapper exited $launch_status). Failures:"
-            grep -E "error:|failed \(" build/tests.log | tail -80 || true
-            echo "--- Console tail"
-            tail -n 80 build/tests.log || true
-            exit 1
-          fi
+
+      - name: Remaining app tests (simulator)
+        id: remaining
+        if: >-
+          ${{ !cancelled() && (inputs.app_tests == '' || inputs.app_tests == 'All') &&
+          (steps.hosted.outcome == 'success' || steps.hosted.outcome == 'failure') }}
+        timeout-minutes: 45
+        run: native/ios-app/scripts/ci-app-tests.sh RemainingTests -skip-testing:PokiTests
+
+      - name: Merge app test results
+        id: merge_results
+        if: ${{ !cancelled() && (steps.remaining.outcome == 'success' || steps.remaining.outcome == 'failure') }}
+        run: xcrun xcresulttool merge build/HostedTests.xcresult build/RemainingTests.xcresult --output-path build/AppTests.xcresult
 
       - name: Clean up App test simulator
         if: always() && env.UDID != ''
@@ -662,11 +657,20 @@ jobs:
           name: app-build-log
           path: |
             build/app-*.log
-            build/tests.log
+            build/tests*.log
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: app-test-results
           path: build/AppTests.xcresult
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.remaining.outcome != 'skipped' && steps.merge_results.outcome != 'success' }}
+        with:
+          name: app-test-results-unmerged
+          path: |
+            build/HostedTests.xcresult
+            build/RemainingTests.xcresult
           if-no-files-found: ignore
