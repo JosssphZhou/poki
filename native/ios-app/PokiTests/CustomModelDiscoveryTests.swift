@@ -250,6 +250,57 @@ final class CustomModelDiscoveryTests: XCTestCase {
         XCTAssertEqual(CustomProviders.provider(provider.id)?.primary?.sent, .chatCompletions)
     }
 
+    func testConnectionPreservesDiscoveryAuthenticationError() async {
+        ModelServerStub.answer = (401, "private upstream response")
+        let endpoint = CustomEndpoint(url: address, api: .automatic)
+        let draft = CustomProvider(endpoints: [endpoint], model: "")
+        let probe = await CustomProviders.testConnection(to: endpoint, key: "", draft: draft)
+        guard case .badKey = probe.result else { return XCTFail("Expected authentication failure") }
+        XCTAssertNil(CustomProviders.provider(draft.id))
+    }
+
+    func testConnectionReportsEmptyChatModelList() async {
+        ModelServerStub.answer = (200, #"{"data":[{"id":"embedding-model"}]}"#)
+        let endpoint = CustomEndpoint(url: address, api: .automatic)
+        let draft = CustomProvider(endpoints: [endpoint], model: "")
+        let probe = await CustomProviders.testConnection(to: endpoint, key: "", draft: draft)
+        XCTAssertEqual(probe.result.words, AppLocalization.text("No chat models were returned. You can enter a model ID manually."))
+        XCTAssertNil(CustomProviders.provider(draft.id))
+    }
+
+    func testConnectionPreservesDiscoveryNetworkError() async {
+        ModelServerStub.answer = nil
+        let endpoint = CustomEndpoint(url: address, api: .automatic)
+        let draft = CustomProvider(endpoints: [endpoint], model: "")
+        let probe = await CustomProviders.testConnection(to: endpoint, key: "", draft: draft)
+        guard case .unreachable = probe.result else { return XCTFail("Expected network failure") }
+        XCTAssertNil(CustomProviders.provider(draft.id))
+    }
+
+    func testNewCustomEndpointDiscoversAModelBeforeTestingConnection() async throws {
+        let endpoint = CustomEndpoint(url: address, api: .automatic)
+        let draft = CustomProvider(endpoints: [endpoint], model: "")
+        ModelServerStub.responder = { request, body in
+            if request.url?.path == "/v1/models" {
+                return (200, "application/json", #"{"data":[{"id":"discovered-model"}]}"#)
+            }
+            let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+            if request.url?.path == "/v1/responses", json?["model"] as? String == "discovered-model" {
+                return (200, "text/event-stream", #"data: {"type":"response.completed","response":{"status":"completed"}}"# + "\n\n")
+            }
+            return (404, "application/json", #"{"error":{"message":"Unexpected request"}}"#)
+        }
+
+        let probe = await CustomProviders.testConnection(to: endpoint, key: "", draft: draft)
+        XCTAssertTrue(probe.result.passed)
+        XCTAssertNil(CustomProviders.provider(draft.id))
+
+        try ModelKeys.saveCustom(draft, typedKey: "", keepKey: false)
+        let savedProbe = await CustomProviders.testConnection(to: endpoint, key: "", draft: draft)
+        XCTAssertTrue(savedProbe.result.passed)
+        XCTAssertEqual(CustomProviders.provider(draft.id)?.primary?.sent, .responses)
+    }
+
     func testDiscardingAProbedDraftModelLeavesTheSavedModelAbleToChat() async throws {
         let endpoint = CustomEndpoint(url: address, found: .chatCompletions)
         let saved = CustomProvider(endpoints: [endpoint], model: "original-model")
