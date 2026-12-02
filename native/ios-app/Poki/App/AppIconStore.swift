@@ -193,7 +193,8 @@ final class AppIconStore {
                 // A Latin name stops at any letter; a number only at a Latin letter or a digit, as Chinese
                 // characters are letters too and sit right against it.
                 let numeric = chars.allSatisfy(\.isNumber)
-                let joins: (Character) -> Bool = numeric ? { $0.isASCII && ($0.isLetter || $0.isNumber) } : { $0.isLetter }
+                let joins: (Character) -> Bool = numeric || name == "apple music"
+                    ? { $0.isASCII && ($0.isLetter || $0.isNumber) } : { $0.isLetter }
                 return (i == 0 || !joins(text[i - 1])) && (i + chars.count == text.count || !joins(text[i + chars.count]))
             }
             guard let hit, let id = KnownApps.byName[hit] else { i += 1; continue }
