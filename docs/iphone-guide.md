@@ -110,6 +110,14 @@ If Poki shows **Enter Your Passcode Next** when you turn on automation or run th
 
 Poki needs to reach the iPhone's developer services to mount the developer disk image after a restart. Once the image is mounted, Poki can use it for local automation. If the prompt returns after the next restart, repeat these steps. If the switch still fails, open **Settings > Advanced > Diagnostics** and compare the **Reflected RemotePairing** results with each VPN.
 
+### Recover from a developer image mounted by Xcode
+
+If an automation task on iOS 18 fails with `developer_framework_unavailable` and names `lib_TestingInterop.dylib`, check whether Xcode or another developer tool recently connected to the iPhone. Poki Setup can copy its developer image into Poki while another image remains mounted. Reinstalling Poki does not clear the mounted image.
+
+If Poki Setup has already copied its image, disconnect the USB cable, restart and unlock the iPhone, and reconnect the VPN used for Local Connection. Open Poki and start a task to trigger the runner's image preparation. The Developer Disk Image page can show that the image is downloaded before the runner has made its tools available.
+
+This recovery worked for the iOS 18.7.3 and Xcode 26.3 combination reported in [#852](https://github.com/JosssphZhou/poki/issues/852).
+
 ## Roadmap
 
 This lists directions, not dates. Released features are documented in [CHANGELOG.md](../CHANGELOG.md).
