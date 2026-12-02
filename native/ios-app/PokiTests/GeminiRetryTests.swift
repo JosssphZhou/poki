@@ -52,6 +52,48 @@ final class GeminiRetryTests: XCTestCase {
         XCTAssertNil(result.headers["retry-after-ms"])
     }
 
+    func testUnguidedErrorsAreNotRetriedAndPreserveFirstBody() async throws {
+        actor Counting: ProviderHTTPClient {
+            var count = 0
+            let data: Data
+            let headers: [String: String]
+            init(data: Data, headers: [String: String]) { self.data = data; self.headers = headers }
+            func attempts() -> Int { count }
+            func send(_ request: URLRequest) async throws -> ProviderHTTPResponse {
+                count += 1
+                return ProviderHTTPResponse(statusCode: 429, headers: headers, body: AsyncThrowingStream { continuation in
+                    for start in stride(from: 0, to: data.count, by: 40_000) {
+                        continuation.yield(data.subdata(in: start..<min(start + 40_000, data.count)))
+                    }
+                    continuation.finish()
+                })
+            }
+        }
+        let chunks = [Data(repeating: 65, count: 40_000), Data(repeating: 66, count: 30_000), Data(repeating: 67, count: 10_000)]
+        for (body, headers) in [
+            (chunks.reduce(into: Data()) { $0.append($1) }, [String: String]()),
+            (Data(#"{"error":{"message":"quota exhausted"}}"#.utf8), ["Retry-After": "unknown"])
+        ] {
+            let source = Counting(data: body, headers: headers)
+            let model = Model(id: "fixture", name: "Fixture", api: .googleGenerativeAI,
+                              provider: "google", baseUrl: "https://fixture.invalid",
+                              reasoning: false, input: [.text],
+                              cost: ModelCost(input: 0, output: 0, cacheRead: 0, cacheWrite: 0),
+                              contextWindow: 8192, maxTokens: 1024)
+            var options = SimpleStreamOptions()
+            options.apiKey = "fixture"
+            options.maxRetries = 2
+            options.httpClient = GeminiRetryTransport(underlying: source)
+            let stream = try streamGeminiWithRetry(model: model, context: Context(messages: []), options: options)
+            for await _ in stream {}
+            let result = await stream.result()
+            XCTAssertEqual(result.stopReason, .error)
+            XCTAssertTrue(result.errorMessage?.contains(String(decoding: body, as: UTF8.self)) == true)
+            let count = await source.attempts()
+            XCTAssertEqual(count, 1)
+        }
+    }
+
     func testProviderRetryDoesNotRepeatCompletedAgentTool() async throws {
         actor Attempts: ProviderHTTPClient {
             var requests = 0

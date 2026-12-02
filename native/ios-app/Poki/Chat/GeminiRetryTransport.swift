@@ -26,37 +26,35 @@ struct GeminiRetryTransport: ProviderHTTPClient {
         var iterator = response.body.makeAsyncIterator()
         while let chunk = try await iterator.next() {
             guard data.count <= 65_536, chunk.count <= 65_536 - data.count else {
-                return ProviderHTTPResponse(statusCode: response.statusCode, headers: response.headers,
+                return ProviderHTTPResponse(statusCode: response.statusCode, headers: geminiRetryHeaders(response.headers),
                     body: forwardGeminiError(prefix: data, overflow: chunk, iterator: iterator))
             }
             data.append(chunk)
         }
-        var headers = response.headers
-        let bodyDelay = geminiRetryDelay(data)
-        if let delay = bodyDelay {
-            let headerDelays = response.headers.compactMap { key, value -> Double? in
-                switch key.lowercased() {
-                case "retry-after-ms": return Double(value)
-                case "retry-after":
-                    if let seconds = Double(value) { return seconds * 1000 }
-                    let formatter = DateFormatter()
-                    formatter.locale = Locale(identifier: "en_US_POSIX")
-                    formatter.timeZone = TimeZone(secondsFromGMT: 0)
-                    formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-                    return formatter.date(from: value).map { max(0, $0.timeIntervalSinceNow * 1000) }
-                default: return nil
-                }
-            }.filter { $0.isFinite && $0 >= 0 }
-            headers = headers.filter { !["retry-after-ms", "retry-after"].contains($0.key.lowercased()) }
-            headers["retry-after-ms"] = String(max(ceil(delay * 1000), headerDelays.max() ?? 0))
-        }
-        if bodyDelay == nil && !headers.keys.contains(where: {
-            ["retry-after-ms", "retry-after"].contains($0.lowercased())
-        }) {
-            headers["x-should-retry"] = "false"
-        }
+        let headers = geminiRetryHeaders(response.headers, bodyDelay: geminiRetryDelay(data))
         return ProviderHTTPResponse(statusCode: response.statusCode, headers: headers, body: data)
     }
+}
+
+private func geminiRetryHeaders(_ original: [String: String], bodyDelay: Double? = nil) -> [String: String] {
+    let headerDelays = original.compactMap { key, value -> Double? in
+        switch key.lowercased() {
+        case "retry-after-ms": return Double(value)
+        case "retry-after":
+            if let seconds = Double(value) { return seconds * 1000 }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            return formatter.date(from: value).map { max(0, $0.timeIntervalSinceNow * 1000) }
+        default: return nil
+        }
+    }.filter { $0.isFinite && $0 >= 0 }
+    var headers = original.filter { !["retry-after-ms", "retry-after", "x-should-retry"].contains($0.key.lowercased()) }
+    let delays = headerDelays + (bodyDelay.map { [ceil($0 * 1000)] } ?? [])
+    if let delay = delays.max() { headers["retry-after-ms"] = String(delay) }
+    else { headers["x-should-retry"] = "false" }
+    return headers
 }
 
 private func geminiRetryDelay(_ data: Data) -> Double? {
