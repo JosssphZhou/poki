@@ -477,19 +477,28 @@ fn install_in_place(dmg: &std::path::Path) -> Result<()> {
 /// Both bundles must satisfy the same Poki team requirement before replacing the running app.
 #[cfg(target_os = "macos")]
 fn verify_mac_app(current: &std::path::Path, update: &std::path::Path) -> Result<()> {
+    verify_mac_app_using(current, update, std::process::Command::output)
+}
+
+#[cfg(target_os = "macos")]
+fn verify_mac_app_using(
+    current: &std::path::Path,
+    update: &std::path::Path,
+    run: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+) -> Result<()> {
     use std::process::Command;
     for team in ["ANVS3UQK9W", "Q64ZL36CJN"] {
         let requirement = format!(r#"=anchor apple generic and certificate leaf[subject.OU] = "{team}""#);
-        let current_status = Command::new("/usr/bin/codesign")
-            .args(["--verify", "-R", &requirement]).arg(current).output()?.status;
+        let current_status = run(Command::new("/usr/bin/codesign")
+            .args(["--verify", "-R", &requirement]).arg(current))?.status;
         if current_status.code() == Some(3) {
             continue;
         }
         if !current_status.success() {
             break;
         }
-        let update_status = Command::new("/usr/bin/codesign")
-            .args(["--verify", "--deep", "--strict", "-R", &requirement]).arg(update).output()?.status;
+        let update_status = run(Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict", "-R", &requirement]).arg(update))?.status;
         if update_status.success() {
             return Ok(());
         }
@@ -711,6 +720,36 @@ pub fn sha256_file(path: &std::path::Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_update_follows_requirement_exit_status_despite_contrary_diagnostics() {
+        use std::{os::unix::process::ExitStatusExt, path::Path, process::{ExitStatus, Output}};
+        let current = Path::new("current.fixture");
+        let update = Path::new("update.fixture");
+        for diagnostic in ["signature requirement satisfied", "signature requirement failed"] {
+            for (current_code, update_code, allow) in [(0, 3, false), (3, 0, false), (0, 0, true)] {
+                let result = verify_mac_app_using(current, update, |command| {
+                    assert_eq!(command.get_program(), "/usr/bin/codesign");
+                    assert!(command.get_args().any(|arg| arg == "--verify"));
+                    assert!(command.get_args().any(|arg| arg == "-R"));
+                    let target = Path::new(command.get_args().last().unwrap());
+                    let code = if target == current {
+                        current_code
+                    } else {
+                        assert_eq!(target, update);
+                        update_code
+                    };
+                    Ok(Output {
+                        status: ExitStatus::from_raw(code << 8),
+                        stdout: Vec::new(),
+                        stderr: diagnostic.as_bytes().to_vec(),
+                    })
+                });
+                assert_eq!(result.is_ok(), allow, "current={current_code}, update={update_code}, diagnostic={diagnostic}");
+            }
+        }
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

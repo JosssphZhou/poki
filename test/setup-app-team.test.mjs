@@ -9,8 +9,9 @@
 //   POKI_TEST_OTHER_TEAM_APP=<a notarized .app from any other Developer ID team>   (optional)
 //   POKI_TEST_SETUP_APP_NEW=<an installed Poki Setup.app signed by ANVS3UQK9W>
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import childProcess, { execFile } from 'node:child_process';
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -29,6 +30,41 @@ test('recognizes the current and previous teams by their Apple certificate requi
 
 test('returns no team when every signing requirement fails', async () => {
   assert.equal(await installer.pokiTeamOf(async () => false), null);
+});
+
+test('verifyApp follows the requirement exit status despite contrary diagnostics', async () => {
+  let exitCode;
+  let diagnostic;
+  async function run(command, args) {
+    assert.equal(args.at(-1), 'candidate.fixture');
+    if (command === 'spctl') return { stderr: 'accepted\nsource=Notarized Developer ID' };
+    assert.equal(command, 'codesign');
+    assert.ok(args.includes('--verify') && args.includes('-R'));
+    if (exitCode) throw Object.assign(new Error('fixture exit 3'), { code: exitCode, stderr: diagnostic });
+    return { stderr: diagnostic };
+  }
+
+  // Capture the process double in an isolated import, then restore the platform binding.
+  const original = childProcess.execFile;
+  let fixture;
+  try {
+    childProcess.execFile = Object.assign(() => assert.fail('expected promisified execFile'), {
+      [promisify.custom]: run,
+    });
+    syncBuiltinESMExports();
+    fixture = await import('../src/install/setup-app.mjs?controlled-signing-status');
+  } finally {
+    childProcess.execFile = original;
+    syncBuiltinESMExports();
+  }
+
+  for (diagnostic of ['signature requirement satisfied', 'signature requirement failed']) {
+    exitCode = 3;
+    await assert.rejects(fixture.verifyApp('candidate.fixture'),
+      error => error.code === 'setup_signature_invalid' && /not signed by team/.test(error.message));
+    exitCode = 0;
+    assert.equal(await fixture.verifyApp('candidate.fixture'), 'ANVS3UQK9W');
+  }
 });
 
 async function withMounted(dmg, run) {
