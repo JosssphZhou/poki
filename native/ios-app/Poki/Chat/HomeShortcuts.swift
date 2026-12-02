@@ -293,10 +293,7 @@ final class HomeShortcutStore {
     private static let forgottenKey = "home.shortcuts.forgotten"
     private static let editedKey = "home.shortcuts.edited"
 
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        rank(now: Date())
-    }
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults; rank(now: Date()) }
 
     var forgotten: Set<String> { Set(defaults.stringArray(forKey: Self.forgottenKey) ?? []) }
 
