@@ -7,6 +7,7 @@
 //   POKI_TEST_SETUP_DMG_NEW=<PokiSetup-0.2.3-*-macos.dmg>   signed by ANVS3UQK9W
 //   POKI_TEST_SETUP_DMG_OLD=<PokiSetup-0.2.2-661-macos.dmg> signed by Q64ZL36CJN (a release asset)
 //   POKI_TEST_OTHER_TEAM_APP=<a notarized .app from any other Developer ID team>   (optional)
+//   POKI_TEST_SETUP_APP_NEW=<an installed Poki Setup.app signed by ANVS3UQK9W>
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -19,20 +20,15 @@ import * as installer from '../src/install/setup-app.mjs';
 const exec = promisify(execFile);
 const mac = process.platform === 'darwin';
 
-const signing = team => `Identifier=nz.zheha.poki.setup\nAuthority=Developer ID Application: Someone\nTeamIdentifier=${team}\nTimestamp=Nov 15, 2026\n`;
-
-test('both of Poki\'s Developer ID teams are trusted', () => {
-  assert.deepEqual([...(installer.TEAM_IDS ?? [])].sort(), ['ANVS3UQK9W', 'Q64ZL36CJN']);
-  assert.equal(installer.pokiTeamOf(signing('ANVS3UQK9W')), 'ANVS3UQK9W');
-  assert.equal(installer.pokiTeamOf(signing('Q64ZL36CJN')), 'Q64ZL36CJN');
+test('recognizes the current and previous teams by their Apple certificate requirements', async () => {
+  for (const team of ['ANVS3UQK9W', 'Q64ZL36CJN']) {
+    const accepted = `anchor apple generic and certificate leaf[subject.OU] = "${team}"`;
+    assert.equal(await installer.pokiTeamOf(requirement => requirement === accepted), team);
+  }
 });
 
-test('any other team, an unsigned team, or a look-alike is not trusted', () => {
-  for (const team of ['ZZZZZZZZZZ', 'not set', '', 'ANVS3UQK9WX', 'XANVS3UQK9W', 'anvs3uqk9w', 'ANVS3UQK9W Q64ZL36CJN']) {
-    assert.equal(installer.pokiTeamOf(signing(team)), null, team);
-  }
-  assert.equal(installer.pokiTeamOf('Identifier=x\nAuthority=Developer ID Application: Someone (ANVS3UQK9W)\n'), null, 'a team named in an authority line is not the TeamIdentifier');
-  assert.equal(installer.pokiTeamOf(''), null);
+test('returns no team when every signing requirement fails', async () => {
+  assert.equal(await installer.pokiTeamOf(async () => false), null);
 });
 
 async function withMounted(dmg, run) {
@@ -45,6 +41,21 @@ async function withMounted(dmg, run) {
 const newDmg = process.env.POKI_TEST_SETUP_DMG_NEW;
 const oldDmg = process.env.POKI_TEST_SETUP_DMG_OLD;
 const otherApp = process.env.POKI_TEST_OTHER_TEAM_APP;
+const newApp = process.env.POKI_TEST_SETUP_APP_NEW;
+
+test('verifyApp identifies the signed release when codesign emits no diagnostics', {
+  skip: !mac ? 'needs macOS' : !newApp ? 'POKI_TEST_SETUP_APP_NEW is not set' : false,
+}, async t => {
+  const bin = await mkdtemp(join(tmpdir(), 'poki-quiet-codesign-'));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  await writeFile(join(bin, 'codesign'), '#!/bin/sh\nexec /usr/bin/codesign "$@" 2>/dev/null\n', { mode: 0o755 });
+  const moduleUrl = new URL('../src/install/setup-app.mjs', import.meta.url);
+  const { stdout } = await exec(process.execPath, ['--input-type=module', '-e',
+    'const { verifyApp } = await import(process.argv[1]); console.log(await verifyApp(process.argv[2]));',
+    moduleUrl.href, newApp,
+  ], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(stdout.trim(), 'ANVS3UQK9W');
+});
 
 test('verifyApp accepts Poki Setup signed by the new team (ANVS3UQK9W)', { skip: !mac ? 'needs macOS' : !newDmg ? 'POKI_TEST_SETUP_DMG_NEW is not set' : false }, async () => {
   await withMounted(newDmg, installer.verifyApp);
