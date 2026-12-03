@@ -260,7 +260,10 @@ final class SessionStore {
     /// An outside agent's session with no call for this long is over (most clients never send DELETE).
     static let agentIdle: TimeInterval = 10 * 60
 
-    private(set) var sessions: [SavedSession] = []
+    private(set) var contentRevision = 0
+    private(set) var sessions: [SavedSession] = [] {
+        didSet { contentRevision &+= 1 }
+    }
     private(set) var isInitialReady = false
     private(set) var isLoaded = false
     /// A conversation that just left the list, archived or deleted. The screen that still shows it

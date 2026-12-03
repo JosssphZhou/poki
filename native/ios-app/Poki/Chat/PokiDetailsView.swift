@@ -501,20 +501,10 @@ private struct ConversationsSettingsView: View {
         let locale: String
     }
 
-    /// Observing just a cheap fingerprint also notices archive/rename/new-message changes.
+    /// Observe the store revision so in-place message edits also invalidate the index.
     /// Do not read all message bodies every time SwiftUI evaluates the list.
     private var historyRevision: Int {
-        var hasher = Hasher()
-        for session in store.sessions {
-            hasher.combine(session.id)
-            hasher.combine(session.updated)
-            hasher.combine(session.entries.count)
-            hasher.combine(session.entries.last?.id)
-            hasher.combine(session.name)
-            hasher.combine(session.archived)
-            hasher.combine(session.unarchived)
-        }
-        return hasher.finalize()
+        store.contentRevision
     }
 
     @MainActor private func refreshMatches() async {

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Poki
 
@@ -46,6 +47,51 @@ final class ConversationSearchTests: XCTestCase {
         XCTAssertTrue(ChatView.transcriptEntries([user], revealed: greeting.id).contains(user))
         XCTAssertEqual(ChatView.transcriptEntries(entries, revealed: user.id).map(\.id), [user.id])
         XCTAssertEqual(ChatView.transcriptEntries([greeting, otherGreeting], revealed: greeting.id).map(\.id), [greeting.id])
+    }
+
+    func testSearchRevisionChangesWhenStoppingMessageIsReplaced() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "SearchRevision-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let entry = ChatEntry(.poki("Stopping…"))
+        let session = sample(entries: [entry])
+        try JSONEncoder().encode(session).write(to: folder.appendingPathComponent(session.id + ".json"))
+        let store = SessionStore(folder: folder, defaults: defaults)
+        let before = store.contentRevision
+        defer { store.flush() }
+        store.finishStopping(entry.id, in: session.id, text: "Stopped.")
+        XCTAssertNotEqual(before, store.contentRevision)
+        XCTAssertEqual(store.session(session.id)?.updated, session.updated)
+        XCTAssertEqual(find(in: store.sessions, query: "Stopped").first?.entryID, entry.id)
+    }
+
+    func testStoreRevisionPublishesStoppingMessageChanges() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "SearchObservation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let entry = ChatEntry(.poki("Stopping…"))
+        let session = sample(entries: [entry])
+        try JSONEncoder().encode(session).write(to: folder.appendingPathComponent(session.id + ".json"))
+        let store = SessionStore(folder: folder, defaults: defaults)
+        defer { store.flush() }
+        var invalidated = false
+        withObservationTracking {
+            _ = store.contentRevision
+        } onChange: {
+            invalidated = true
+        }
+        store.finishStopping(entry.id, in: session.id, text: "Stopped.")
+        XCTAssertTrue(invalidated)
     }
 
     func testFindsOlderMessageEvenWhenLastLineDoesNotMatch() {
