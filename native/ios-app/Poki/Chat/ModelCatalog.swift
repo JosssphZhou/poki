@@ -332,7 +332,14 @@ enum ModelCatalog {
         for address in addresses {
             do { raw = try await fetchCustomIDs(address: address, key: key); break }
             catch is CancellationError { throw CancellationError() }
-            catch let error as DiscoveryError where error == .network || error == .server { failure = error }
+            catch let error as DiscoveryError {
+                failure = error
+                switch error {
+                case .network, .server, .transport: continue
+                default: break
+                }
+                break
+            }
             catch { failure = error; break }
         }
         guard let raw else { throw failure }
@@ -425,6 +432,7 @@ enum ModelCatalog {
 
     enum DiscoveryError: Error, Equatable {
         case invalidAddress, authentication, permission, unsupported, rateLimited, server, malformed, network
+        case transport(CustomEndpointClient.TransportIssue)
         /// The ChatGPT sign-in has expired or was refused: no key to check, a sign-in to do again.
         case signIn
 
@@ -438,6 +446,7 @@ enum ModelCatalog {
             case .server: AppLocalization.text("The service could not return its model list. Try again later.")
             case .malformed: AppLocalization.text("The service returned an invalid model list.")
             case .network: AppLocalization.text("Could not reach the service. Check the connection and try again.")
+            case .transport(let issue): issue.words
             case .signIn: AppLocalization.text("Sign in to ChatGPT again to read its model list.")
             }
         }
@@ -480,6 +489,10 @@ enum ModelCatalog {
         do { (data, response) = try await session.data(for: request) }
         catch is CancellationError { throw CancellationError() }
         catch let error as URLError where error.code == .cancelled { throw CancellationError() }
+        catch let error as URLError {
+            if let issue = CustomEndpointClient.TransportIssue(error.code) { throw DiscoveryError.transport(issue) }
+            throw DiscoveryError.network
+        }
         catch { throw DiscoveryError.network }
         try Task.checkCancellation()
         switch (response as? HTTPURLResponse)?.statusCode ?? 0 {

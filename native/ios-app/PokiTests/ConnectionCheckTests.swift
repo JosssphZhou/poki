@@ -14,6 +14,7 @@ final class ModelServerStub: URLProtocol {
 
     private static let lock = NSLock()
     nonisolated(unsafe) static var answer: (status: Int, body: String)?
+    nonisolated(unsafe) static var failure: URLError.Code = .timedOut
     nonisolated(unsafe) static var responder: (@Sendable (URLRequest, Data) -> (status: Int, type: String, body: String))?
     nonisolated(unsafe) static var additionalHosts: Set<String> = []
     nonisolated(unsafe) private static var recorded: [Sent] = []
@@ -23,6 +24,7 @@ final class ModelServerStub: URLProtocol {
     static func clear() {
         lock.withLock {
             answer = nil
+            failure = .timedOut
             responder = nil
             additionalHosts = []
             recorded.removeAll()
@@ -56,7 +58,7 @@ final class ModelServerStub: URLProtocol {
         } else if let answer = Self.lock.withLock({ Self.answer }) {
             reply = (answer.status, answer.status == 200 ? "text/event-stream" : "application/json", answer.body)
         } else {
-            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            client?.urlProtocol(self, didFailWithError: URLError(Self.lock.withLock { Self.failure }))
             return
         }
         let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: ["content-type": reply.type])!
@@ -142,6 +144,46 @@ final class ConnectionCheckTests: XCTestCase {
     private func check(_ answer: (status: Int, body: String)?) async -> ConnectionCheck.Result {
         ModelServerStub.answer = answer
         return await ConnectionCheck.run(.custom, key: key, customURL: "https://model-server.test/v1", modelID: "house-model")
+    }
+
+    func testTailnetHTTPPolicyIsScopedInTheAppBundle() throws {
+        let ats = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "NSAppTransportSecurity") as? [String: Any])
+        let exceptions = try XCTUnwrap(ats["NSExceptionDomains"] as? [String: [String: Bool]])
+        XCTAssertEqual(ats["NSAllowsLocalNetworking"] as? Bool, true)
+        XCTAssertNil(ats["NSAllowsArbitraryLoads"])
+        XCTAssertEqual(exceptions, [
+            "100.64.0.0/10": ["NSExceptionAllowsInsecureHTTPLoads": true],
+            "ts.net": ["NSExceptionAllowsInsecureHTTPLoads": true, "NSIncludesSubdomains": true],
+        ])
+    }
+
+    func testCustomChatProbeSendsHTTPToTheConfiguredTailnetAddress() async {
+        ModelServerStub.additionalHosts = ["100.100.20.30", "model.example.ts.net"]
+        let chunk = #"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"house-model","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"#
+        ModelServerStub.answer = (200, "data: \(chunk)\n\ndata: [DONE]\n\n")
+        for host in ["100.100.20.30", "model.example.ts.net"] {
+            let base = "http://\(host):11434/v1"
+            let run = await ConnectionCheck.runCustom(url: base, key: "", modelID: "house-model", api: .chatCompletions, reasoning: nil)
+            XCTAssertEqual(run.result, .works(model: "house-model"))
+            XCTAssertEqual(ModelServerStub.requests.last?.url?.absoluteString, base + "/chat/completions")
+        }
+        XCTAssertEqual(ModelServerStub.requests.count, 2)
+    }
+
+    func testCustomTransportFailuresGiveActionableFeedbackWithoutTryingAnotherAPI() async {
+        let cases: [(URLError.Code, String)] = [
+            (.appTransportSecurityRequiresSecureConnection, "Use the server’s HTTPS address."),
+            (.serverCertificateUntrusted, "check that iOS trusts it."),
+            (.dnsLookupFailed, "make sure it’s connected on this iPhone."),
+        ]
+        for (failure, guidance) in cases {
+            ModelServerStub.recordedReset()
+            ModelServerStub.failure = failure
+            let run = await ConnectionCheck.runCustom(url: "https://model-server.test/v1", key: "", modelID: "house-model", api: .automatic, reasoning: nil)
+            XCTAssertFalse(run.result.passed)
+            XCTAssertTrue(run.result.words.contains(guidance), run.result.words)
+            XCTAssertEqual(ModelServerStub.requests.map { $0.url?.path }, ["/v1/responses"])
+        }
     }
 
     /// Automatic tries the Responses API first; an address without it (404 at /responses) is tested

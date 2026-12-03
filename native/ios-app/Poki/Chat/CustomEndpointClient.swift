@@ -18,11 +18,43 @@ import PiSwiftAI
 /// start of the server's words, with the key replaced. A stream's contents (the model's words) are
 /// never kept, only how many events it had and whether it ended.
 final class CustomEndpointClient: ProviderHTTPClient, @unchecked Sendable {
+    enum TransportIssue: Equatable, Sendable {
+        case insecureHTTP, tls, reachability
+
+        init?(_ code: URLError.Code) {
+            switch code {
+            case .appTransportSecurityRequiresSecureConnection:
+                self = .insecureHTTP
+            case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected,
+                 .clientCertificateRequired:
+                self = .tls
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet,
+                 .networkConnectionLost, .cannotLoadFromNetwork:
+                self = .reachability
+            default:
+                return nil
+            }
+        }
+
+        var words: String {
+            switch self {
+            case .insecureHTTP:
+                AppLocalization.text("iOS blocked plain HTTP to this address. Use the server’s HTTPS address.")
+            case .tls:
+                AppLocalization.text("Poki couldn’t establish a secure connection. Use the hostname on the server’s certificate and check that iOS trusts it.")
+            case .reachability:
+                AppLocalization.text("Check the server address and port. If you use Tailscale, make sure it’s connected on this iPhone. Starting Poki’s local VPN can disconnect it.")
+            }
+        }
+    }
+
     struct Seen: Equatable, Sendable {
         var url: String
         var status: Int?
         var contentType: String?
         var failure: String?
+        var transportIssue: TransportIssue?
         var errorBody = ""
         var events = 0
         var repaired = 0
@@ -191,8 +223,12 @@ final class CustomEndpointClient: ProviderHTTPClient, @unchecked Sendable {
                 response = answer
                 break
             } catch {
-                let failure = (error as? URLError).map { "URLError \($0.code.rawValue)" } ?? String(describing: type(of: error))
-                lock.withLock { last?.failure = failure }
+                let code = (error as? URLError)?.code
+                let failure = code.map { "URLError \($0.rawValue)" } ?? String(describing: type(of: error))
+                lock.withLock {
+                    last?.failure = failure
+                    last?.transportIssue = code.flatMap(TransportIssue.init)
+                }
                 if isLast || !Self.movable(error) || Task.isCancelled { throw error }
                 tried.append(Self.shown(attempt.url) + " (\(failure))")
             }
