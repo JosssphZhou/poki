@@ -161,11 +161,11 @@ private struct FareWidthKey: PreferenceKey {
     }
 }
 
-private enum TrainSlot: Hashable {
+enum TrainSlot: Hashable {
     case depart, middle, arrive, price, seats, note
 }
 
-private struct TrainSlotKey: LayoutValueKey {
+struct TrainSlotKey: LayoutValueKey {
     static let defaultValue: TrainSlot? = nil
 }
 
@@ -271,8 +271,9 @@ private struct TrainRow: View {
 
 /// Lays out a train row as four fixed blocks (depart, middle, arrive, fare) with a fixed gap before
 /// the trailing-aligned fare column. When the four blocks do not fit without cramping or truncating
-/// times, the fare moves to the trailing edge of the seats row.
-private struct TrainRowLayout: Layout {
+/// times, the fare moves to the trailing edge of the seats row. If the journey itself cannot fit,
+/// each information block gets its own full-width row so larger text does not overlap.
+struct TrainRowLayout: Layout {
     var minFareWidth: CGFloat
 
     private struct Placement {
@@ -327,6 +328,21 @@ private struct TrainRowLayout: Layout {
         let middleIdeal = middleView?.sizeThatFits(.unspecified) ?? .zero
         let arriveIdeal = arriveView?.sizeThatFits(.unspecified) ?? .zero
         let priceIdeal = priceView?.sizeThatFits(.unspecified) ?? .zero
+        let journeyNeeded = departIdeal.width + middleIdeal.width + arriveIdeal.width
+            + 2 * TrainRowMetrics.minColumnGap
+        if journeyNeeded > width {
+            var y: CGFloat = 0
+            for slot in [TrainSlot.depart, .middle, .arrive, .price, .seats, .note] {
+                guard let view = map[slot] else { continue }
+                let proposal = ProposedViewSize(width: width, height: nil)
+                let size = view.sizeThatFits(proposal)
+                if !frames.isEmpty { y += TrainRowMetrics.rowSpacing }
+                frames[slot] = (CGPoint(x: 0, y: y), proposal)
+                y += size.height
+            }
+            return Placement(totalSize: CGSize(width: width, height: y), frames: frames)
+        }
+
         let fareColumn = priceView != nil ? max(priceIdeal.width, minFareWidth) : minFareWidth
 
         let inlineFareReserve = fareColumn > 0 ? TrainRowMetrics.fareGap + fareColumn : 0

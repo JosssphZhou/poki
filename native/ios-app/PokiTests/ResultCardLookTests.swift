@@ -230,6 +230,84 @@ final class ResultCardLookTests: XCTestCase {
     }
 
     @MainActor
+    func testTrainBlocksRemainSeparateWhenJourneyCannotFit() throws {
+        let colors = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0),
+                      (1.0, 1.0, 0.0), (0.0, 1.0, 1.0), (1.0, 0.0, 1.0)]
+            .map { Color(.sRGB, red: $0.0, green: $0.1, blue: $0.2, opacity: 1) }
+        let view = TrainRowLayout(minFareWidth: 0) {
+            ForEach(Array([TrainSlot.depart, .middle, .arrive, .price, .seats, .note].enumerated()), id: \.offset) { index, slot in
+                colors[index].frame(width: 260, height: 30)
+                    .layoutValue(key: TrainSlotKey.self, value: slot)
+            }
+        }.frame(width: 295).background(Color.white)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        let image = try XCTUnwrap(renderer.cgImage)
+        // Two 260pt blocks cannot share a 295pt row. All six must retain their height.
+        XCTAssertGreaterThanOrEqual(image.height, 180)
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        let context = try XCTUnwrap(CGContext(data: &pixels, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: image.width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        // Match fully saturated interiors, ignoring antialiasing at the edges.
+        let expected = [(true, false, false), (false, true, false), (false, false, true),
+                        (true, true, false), (false, true, true), (true, false, true)]
+        var boxes: [CGRect] = []
+        for (red, green, blue) in expected {
+            var minX = image.width, minY = image.height, maxX = -1, maxY = -1, count = 0
+            for y in 0..<image.height {
+                for x in 0..<image.width {
+                    let i = (y * image.width + x) * 4
+                    if (red ? pixels[i] > 200 : pixels[i] < 100),
+                       (green ? pixels[i + 1] > 200 : pixels[i + 1] < 100),
+                       (blue ? pixels[i + 2] > 200 : pixels[i + 2] < 100) {
+                        minX = min(minX, x); maxX = max(maxX, x)
+                        minY = min(minY, y); maxY = max(maxY, y)
+                        count += 1
+                    }
+                }
+            }
+            XCTAssertGreaterThanOrEqual(count, 250 * 29, "Each block must remain visible, uncropped and unobscured")
+            guard maxX >= minX, maxY >= minY else { continue }
+            let box = CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+            for previous in boxes { XCTAssertFalse(box.intersects(previous), "Information blocks must not overlap") }
+            boxes.append(box)
+        }
+        XCTAssertEqual(boxes.count, 6)
+    }
+
+    @MainActor
+    func testTrainAccessibilityRendersAcrossWidthsAndAppearances() throws {
+        let card = try make(RailwayTrains.kind, "cn.12306.rails12306", [[
+            "id": "G2688", "title": "G2688", "date": "11月23日",
+            "from": "北京南", "to": "上海虹桥", "depart": "08:40", "arrive": "16:55",
+            "duration": "8小时15分", "price": "1568元起",
+            "seats": [["name": "优选一等", "left": "候补"], ["name": "二等", "left": "有票"]],
+        ]])
+        for width: CGFloat in [295, 343, 370] {
+            for size in [DynamicTypeSize.large, .accessibility1, .accessibility5] {
+                for appearance in [ColorScheme.light, .dark] {
+                    let view = RailwayTrainsList(card: card, selected: card.items[0], choose: nil)
+                        .frame(width: width)
+                        .background(appearance == .light ? Color.white : Color.black)
+                        .environment(\.dynamicTypeSize, size)
+                        .environment(\.colorScheme, appearance)
+                    let renderer = ImageRenderer(content: view)
+                    renderer.scale = 2
+                    let image = try XCTUnwrap(renderer.uiImage)
+                    XCTAssertEqual(image.size.width, width)
+                    XCTAssertGreaterThan(image.size.height, 0)
+                    let attachment = XCTAttachment(image: image)
+                    attachment.name = "train-\(Int(width))-\(size)-\(appearance)"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testTrainCardLayoutSeparatesFareWrapsSeatsAndAlignsSelection() throws {
         let singleSeat = try make(RailwayTrains.kind, "cn.12306.rails12306", [[
             "id": "G531", "title": "G531", "date": "11月23日",
@@ -304,9 +382,9 @@ final class ResultCardLookTests: XCTestCase {
 
     @MainActor
     private func cardHeight(_ card: ResultCard, width: CGFloat) throws -> CGFloat {
-        let host = UIHostingController(rootView: ResultCardView(entry: UUID(), card: card, chosen: nil, actions: nil))
-        let size = host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
-        return size.height
+        // An unmounted hosting controller can underestimate width-dependent custom layouts.
+        // Compare the actual rendered card, as the spacing assertions below do.
+        CGFloat(try renderCard(card, width: width).height)
     }
 
     @MainActor
