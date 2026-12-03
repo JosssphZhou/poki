@@ -45,6 +45,7 @@ struct PillMetrics {
 /// on a faint white one with a white name.
 struct PillView: View {
     let data: PillTextAttachmentData
+    var iconStore: AppIconStore = .shared
     @Environment(\.colorScheme) private var scheme
 
     private var metrics: PillMetrics { PillMetrics(pointSize: data.fontData.pointSize) }
@@ -64,7 +65,7 @@ struct PillView: View {
                         .foregroundStyle(.white)
                         .frame(width: metrics.icon, height: metrics.icon)
                         .background(Tint.blue)
-                } else if let icon = AppIconStore.shared.icon(data.app.id, dark: false) {
+                } else if let icon = iconStore.icon(data.app.id, dark: false) {
                     Image(uiImage: icon).resizable().interpolation(.high)
                 } else {
                     DefaultAppIcon(size: metrics.icon)
@@ -90,29 +91,37 @@ struct PillView: View {
     /// The capsule drawn as a picture, for the field's attachment and the bubble's inline image; each
     /// one drawn once, so a bubble drawn again (a task's progress) does not draw its capsules again.
     @MainActor
-    static func image(_ data: PillTextAttachmentData, scale: CGFloat, dark: Bool) -> UIImage? {
+    static func image(_ data: PillTextAttachmentData, scale: CGFloat, dark: Bool, iconStore: AppIconStore = .shared) -> UIImage? {
+        let source = ObjectIdentifier(iconStore)
+        if drawnSource != source || drawnRevision != iconStore.arrivals {
+            drawn.removeAll()
+            drawnSource = source
+            drawnRevision = iconStore.arrivals
+        }
         let key = "\(data.app.id)|\(data.label)|\(data.fontData.pointSize)|\(scale)|\(dark)|\(data.onAccent)"
         // A capsule drawn with the placeholder is never kept: the icon is asked for (the App Store's,
         // for an app this iPhone has no icon of), and the capsule is drawn again when it arrives
         // (AppIconStore.changed).
-        guard data.app.symbol != nil || AppIconStore.shared.icon(data.app.id, dark: false) != nil else {
+        guard data.app.symbol != nil || iconStore.icon(data.app.id, dark: false) != nil else {
             drawn[key] = nil
             let id = data.app.id
-            Task { await AppIconStore.shared.load(id) }
-            return draw(data, scale: scale, dark: dark)
+            Task { await iconStore.load(id) }
+            return draw(data, scale: scale, dark: dark, iconStore: iconStore)
         }
         if let drawn = drawn[key] { return drawn }
-        let image = draw(data, scale: scale, dark: dark)
+        let image = draw(data, scale: scale, dark: dark, iconStore: iconStore)
         if drawn.count > 200 { drawn.removeAll() }
         drawn[key] = image
         return image
     }
 
     @MainActor private static var drawn: [String: UIImage] = [:]
+    @MainActor private static var drawnSource: ObjectIdentifier?
+    @MainActor private static var drawnRevision = -1
 
     @MainActor
-    private static func draw(_ data: PillTextAttachmentData, scale: CGFloat, dark: Bool) -> UIImage? {
-        let renderer = ImageRenderer(content: PillView(data: data).environment(\.colorScheme, dark ? .dark : .light))
+    private static func draw(_ data: PillTextAttachmentData, scale: CGFloat, dark: Bool, iconStore: AppIconStore) -> UIImage? {
+        let renderer = ImageRenderer(content: PillView(data: data, iconStore: iconStore).environment(\.colorScheme, dark ? .dark : .light))
         renderer.scale = scale > 0 ? scale : 3
         renderer.proposedSize = ProposedViewSize(PillMetrics(pointSize: data.fontData.pointSize).size(for: data.label))
         return renderer.uiImage
