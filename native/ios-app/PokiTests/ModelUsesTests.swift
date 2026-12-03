@@ -128,4 +128,30 @@ final class ModelUsesTests: XCTestCase {
         }
     }
 
+    func testProviderCapabilitiesMatchSupportedDecisions() {
+        XCTAssertEqual(AddAccount.capabilities(.custom), AppLocalization.text(LocalizedStringResource("Chat and voice")))
+        XCTAssertEqual(AddAccount.capabilities(.openai), AppLocalization.text(LocalizedStringResource("Chat, voice and decisions")))
+        XCTAssertEqual(AddAccount.capabilities(.anthropic), AppLocalization.text(LocalizedStringResource("Chat and decisions")))
+    }
+
+    func testAddProviderScreenshots() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; previous?.makeKey() }
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            window.overrideUserInterfaceStyle = style
+            window.rootViewController = UIHostingController(rootView: AddAccount())
+            window.makeKeyAndVisible()
+            try await Task.sleep(for: .milliseconds(300))
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "provider-capabilities-" + (style == .dark ? "dark" : "light")
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
 }
