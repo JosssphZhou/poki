@@ -416,13 +416,14 @@ final class PiLoop {
             }
         }
         if let message = failure.value {
-            if let seen = endpoint?.seen {
+            let seen = endpoint?.seen
+            if let seen {
                 let key = provider == .custom ? CustomProviders.provider(piProvider: model.provider).flatMap { CustomProviders.key($0.id) } : ModelKeys.key(provider)
                 AppLog.shared.add("model", seen.summary(key: key) + ", failed: " + CustomEndpointClient.redacted(message, key: key))
             }
             // The owner's message goes again with the next one, as with the direct clients.
             _ = agent.dropTrailingErroredAssistant()
-            return .failed(Self.words(message, provider: provider))
+            return .failed(seen?.transportIssue?.words ?? Self.words(message, provider: provider))
         }
         return .done
     }

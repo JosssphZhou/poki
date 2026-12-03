@@ -11926,6 +11926,54 @@
         }
       }
     },
+    "iOS blocked plain HTTP to this address. Use the server’s HTTPS address." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS 已阻止对此地址的明文 HTTP 连接。请使用服务器的 HTTPS 地址。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS 已封鎖對此位址的明文 HTTP 連線。請使用伺服器的 HTTPS 位址。"
+          }
+        }
+      }
+    },
+    "Poki couldn’t establish a secure connection. Use the hostname on the server’s certificate and check that iOS trusts it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki 无法建立安全连接。请使用服务器证书上的主机名，并确认 iOS 信任该证书。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki 無法建立安全連線。請使用伺服器憑證上的主機名稱，並確認 iOS 信任該憑證。"
+          }
+        }
+      }
+    },
+    "Check the server address and port. If you use Tailscale, make sure it’s connected on this iPhone. Starting Poki’s local VPN can disconnect it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请检查服务器地址和端口。如果使用 Tailscale，请确认这台 iPhone 已连接 Tailscale。启动 Poki 的本地 VPN 可能会断开 Tailscale。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請檢查伺服器位址和連接埠。如果使用 Tailscale，請確認這部 iPhone 已連線至 Tailscale。啟動 Poki 的本機 VPN 可能會中斷 Tailscale 連線。"
+          }
+        }
+      }
+    },
     "Poki can’t reach this address. Check the address and the network." : {
       "localizations" : {
         "en" : {
