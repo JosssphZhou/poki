@@ -223,12 +223,7 @@ final class CustomEndpointClient: ProviderHTTPClient, @unchecked Sendable {
                 response = answer
                 break
             } catch {
-                let code = (error as? URLError)?.code
-                let failure = code.map { "URLError \($0.rawValue)" } ?? String(describing: type(of: error))
-                lock.withLock {
-                    last?.failure = failure
-                    last?.transportIssue = code.flatMap(TransportIssue.init)
-                }
+                let failure = noteFailure(error)
                 if isLast || !Self.movable(error) || Task.isCancelled { throw error }
                 tried.append(Self.shown(attempt.url) + " (\(failure))")
             }
@@ -262,12 +257,23 @@ final class CustomEndpointClient: ProviderHTTPClient, @unchecked Sendable {
                     }
                     continuation.finish()
                 } catch {
+                    _ = self.noteFailure(error)
                     continuation.finish(throwing: error)
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
         return ProviderHTTPResponse(statusCode: response.statusCode, headers: response.headers, body: repairedBody)
+    }
+
+    private func noteFailure(_ error: Error) -> String {
+        let code = (error as? URLError)?.code
+        let failure = code.map { "URLError \($0.rawValue)" } ?? String(describing: type(of: error))
+        lock.withLock {
+            last?.failure = failure
+            last?.transportIssue = code.flatMap(TransportIssue.init)
+        }
+        return failure
     }
 
     private func note(_ repair: SSERepair) {

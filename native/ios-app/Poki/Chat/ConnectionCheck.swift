@@ -249,7 +249,7 @@ enum ConnectionCheck {
             do {
                 response = try await inner.send(request, timeoutPolicy: timeoutPolicy)
             } catch {
-                lock.withLock { failure = (error as? URLError)?.code }
+                noteFailure(error)
                 throw error
             }
             lock.withLock { status = response.statusCode }
@@ -263,12 +263,17 @@ enum ConnectionCheck {
                         }
                         continuation.finish()
                     } catch {
+                        self.noteFailure(error)
                         continuation.finish(throwing: error)
                     }
                 }
                 continuation.onTermination = { _ in task.cancel() }
             }
             return ProviderHTTPResponse(statusCode: response.statusCode, headers: response.headers, body: tee)
+        }
+
+        private func noteFailure(_ error: Error) {
+            lock.withLock { failure = (error as? URLError)?.code }
         }
 
         private func keep(_ chunk: Data) {
