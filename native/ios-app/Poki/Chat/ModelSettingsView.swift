@@ -410,7 +410,7 @@ struct AddAccount: View {
                                 ProviderTile(provider: provider)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(verbatim: provider.name).foregroundStyle(Color(.label))
-                                    Text(capabilities(provider)).font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel))
+                                    Text(Self.capabilities(provider)).font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel))
                                 }
                                 Spacer()
                                 // Custom endpoints can be added again and again.
@@ -420,7 +420,7 @@ struct AddAccount: View {
                     }
                 } footer: {
                     Group {
-                        Text("Chat and decisions work with every provider. Voice needs ChatGPT, an OpenAI API key or a custom endpoint with the Realtime API. Add as many custom endpoints as you like. Local is always there.")
+                        Text("Chat works with every provider. Decisions work with the built-in providers. Voice needs ChatGPT, an OpenAI API key or a custom endpoint with the Realtime API. Add as many custom endpoints as you like. Local is always there.")
                     }
                     .settingsFooter()
                 }
@@ -435,9 +435,9 @@ struct AddAccount: View {
         }
     }
 
-    /// What a provider can be used for: chat and decisions on every wired one, voice where it has a
-    /// Realtime API.
-    private func capabilities(_ provider: ModelProvider) -> String {
+    /// Match the picker and executor: custom endpoints cannot run decisions.
+    static func capabilities(_ provider: ModelProvider) -> String {
+        if provider == .custom { return AppLocalization.text(LocalizedStringResource("Chat and voice")) }
         if ModelAccounts.canTalkLive(provider) { return AppLocalization.text(LocalizedStringResource("Chat, voice and decisions")) }
         if ModelAccounts.canChat(provider) { return AppLocalization.text(LocalizedStringResource("Chat and decisions")) }
         return AppLocalization.text(LocalizedStringResource("Coming in an update"))

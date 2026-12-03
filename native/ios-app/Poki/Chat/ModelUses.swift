@@ -328,7 +328,7 @@ enum ModelPicks {
                     let listed = !(UserDefaults.standard.stringArray(forKey: "models.listed.voice.custom.\(id.uuidString)") ?? []).isEmpty
                     items = listed || VoiceDirect.isOn(.custom(id))
                         ? ModelCatalog.voiceOffered(for: .custom(id)).map { .init(name: $0.name, pick: .voice(.custom(id), $0.id)) } : []
-                case .decision: items = split(DecisionOffers.available(.custom), custom) { .account(.custom, $0) }
+                case .decision: items = []
                 case .senses: items = []
                 }
                 if !items.isEmpty { groups.append(ModelGroup(id: ref.id, name: ref.name, items: items)) }
@@ -350,7 +350,9 @@ enum ModelPicks {
             case .none: return .off
             case .apple: return .local(.apple)
             case .downloaded: return .local(.downloaded(BacktapeModel.shared.choice.id))
-            case .account: return QuickFixes.accountPick.map { .account($0.provider, $0.model) } ?? .off
+            case .account:
+                guard let pick = QuickFixes.accountPick, AccountDecisions.canDecide(pick.provider) else { return .off }
+                return .account(pick.provider, pick.model)
             }
         case .senses:
             return SensesLocalModel.current.map(ModelPick.local) ?? .off

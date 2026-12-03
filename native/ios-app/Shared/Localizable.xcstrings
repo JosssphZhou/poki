@@ -44169,6 +44169,23 @@
         }
       }
     },
+    "Chat and voice" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "聊天和语音"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "聊天和語音"
+          }
+        }
+      }
+    },
     "Chat, voice and decisions" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -48108,19 +48125,19 @@
         }
       }
     },
-    "Chat and decisions work with every provider. Voice needs ChatGPT, an OpenAI API key or a custom endpoint with the Realtime API. Add as many custom endpoints as you like. Local is always there." : {
+    "Chat works with every provider. Decisions work with the built-in providers. Voice needs ChatGPT, an OpenAI API key or a custom endpoint with the Realtime API. Add as many custom endpoints as you like. Local is always there." : {
       "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每个提供商都可用于聊天和决定。语音需要 ChatGPT、OpenAI API 密钥，或支持 Realtime API 的自定端点。自定端点可以添加任意多个。本地始终都在。"
+            "value" : "每个提供商都可用于聊天。内置提供商可用于决定。语音需要 ChatGPT、OpenAI API 密钥，或支持 Realtime API 的自定端点。自定端点可以添加任意多个。本地始终都在。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每個供應商都可用於聊天和決定。語音需要 ChatGPT、OpenAI API 金鑰，或支援 Realtime API 的自訂端點。自訂端點可以新增任意多個。本機始終都在。"
+            "value" : "每個供應商都可用於聊天。內建供應商可用於決定。語音需要 ChatGPT、OpenAI API 金鑰，或支援 Realtime API 的自訂端點。自訂端點可以新增任意多個。本機始終都在。"
           }
         }
       }
