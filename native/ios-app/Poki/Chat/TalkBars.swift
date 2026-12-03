@@ -37,10 +37,29 @@ struct TalkBars: View {
     /// How high the bars go while somebody speaks, 0 to 1.
     var loudness = 1.0
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TalkBarsContent(mode: mode, barColor: barColor, barCount: barCount,
+                        barSpacingFactor: barSpacingFactor, barMinOpacity: barMinOpacity,
+                        loudness: loudness, reduceMotion: reduceMotion)
+    }
+}
+
+/// Drawing content with the system's motion preference as a changing input.
+struct TalkBarsContent: View {
+    typealias Mode = TalkBars.Mode
+    var mode: Mode
+    var barColor: Color
+    var barCount: Int
+    var barSpacingFactor: CGFloat
+    var barMinOpacity: Double
+    var loudness: Double
+    var reduceMotion: Bool
+
     @State private var bands: [Double] = []
     @State private var animationPhase = 0
     @State private var animationTask: Task<Void, Never>?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var animationProperties: PhaseAnimationProperties { PhaseAnimationProperties(barCount: barCount) }
 
@@ -54,9 +73,10 @@ struct TalkBars: View {
                 .onDisappear { stopAnimation() }
                 .onChange(of: mode) { _, newMode in startAnimation(newMode) }
                 .onChange(of: loudness) { startAnimation(mode) }
-                .animation(.easeInOut, value: animationPhase)
-                .animation(.easeInOut(duration: 0.3), value: mode)
-                .animation(.easeInOut(duration: Self.levelStep), value: bands)
+                .onChange(of: reduceMotion) { startAnimation(mode) }
+                .animation(reduceMotion ? nil : .easeInOut, value: animationPhase)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: mode)
+                .animation(reduceMotion ? nil : .easeInOut(duration: Self.levelStep), value: bands)
         }
     }
 
@@ -93,9 +113,12 @@ struct TalkBars: View {
             while !Task.isCancelled {
                 if mode == .speaking {
                     bands = Self.levels(barCount, loudness: loudness, at: .random(in: 0.25...1))
-                    try? await Task.sleep(for: .seconds(Self.levelStep))
+                    do { try await Task.sleep(for: .seconds(Self.levelStep)) }
+                    catch { return }
                 } else {
-                    try? await Task.sleep(for: .seconds(duration))
+                    do { try await Task.sleep(for: .seconds(duration)) }
+                    catch { return }
+                    guard !Task.isCancelled else { return }
                     animationPhase += 1
                 }
             }
@@ -104,6 +127,7 @@ struct TalkBars: View {
 
     private func stopAnimation() {
         animationTask?.cancel()
+        animationTask = nil
     }
 
     /// How often the made-up levels change while somebody speaks.
@@ -120,7 +144,7 @@ struct TalkBars: View {
     }
 }
 
-extension TalkBars {
+extension TalkBarsContent {
     private struct PhaseAnimationProperties {
         typealias HighlightedBars = Set<Int>
 
