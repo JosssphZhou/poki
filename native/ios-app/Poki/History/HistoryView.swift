@@ -188,7 +188,7 @@ struct HistoryPage: View {
 struct ScreenHistorySettingsView: View {
     @ObservedObject private var capture = HistoryCapture.shared
     @ObservedObject private var lock = HistoryLock.shared
-    @State private var size: (entries: Int, bytes: Int64) = (0, 0)
+    @State private var size: (entries: Int, bytes: Int64, hasContent: Bool) = (0, 0, false)
     @State private var clearing = false
     @State private var cleared = 0
     @State private var needsShortcut = false
@@ -307,7 +307,7 @@ struct ScreenHistorySettingsView: View {
                 } label: {
                     Text("Clear History").frame(maxWidth: .infinity)
                 }
-                .disabled(size.entries == 0 || lock.asking)
+                .disabled(!size.hasContent || lock.asking)
                 .accessibilityIdentifier("screenHistory.clear")
             }
         }
