@@ -26,6 +26,7 @@ public struct SensitivityRules: Sendable, Equatable {
     public func asked(_ mode: ApprovalMode) -> SensitivityRules {
         guard mode == .off else { return self }
         var rules = self
+        rules.enabled = false
         rules.secureFields = false
         rules.sending = []
         rules.messagingApps = []
