@@ -66,9 +66,9 @@ struct SwBSettingsView: View {
                     ForEach(session.messages) { message in
                         if let text = message.text {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(verbatim: message.sender?.agent ?? message.sender?.label ?? message.owner)
+                                Text(verbatim: message.sender ?? message.owner)
                                     .font(.headline)
-                                if let trust = message.trust ?? message.sender?.trust {
+                                if let trust = message.trust {
                                     Text(verbatim: trust).font(.footnote).foregroundStyle(.secondary)
                                 }
                                 Text(verbatim: text).textSelection(.enabled)
@@ -80,7 +80,7 @@ struct SwBSettingsView: View {
                     }
                 }
                 Section {
-                    Text("Poki receives SwB messages only while it is open. This inbox shows messages received during this app session.")
+                    Text("Poki receives SwB messages only while it is open. Recent messages are saved on this iPhone.")
                         .foregroundStyle(.secondary)
                 }
             }

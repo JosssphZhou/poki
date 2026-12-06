@@ -50390,18 +50390,18 @@
         }
       }
     },
-    "Poki receives SwB messages only while it is open. This inbox shows messages received during this app session." : {
+    "Poki receives SwB messages only while it is open. Recent messages are saved on this iPhone." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poki 只在打开时接收 SwB 消息。收件箱显示本次打开应用后收到的消息。"
+            "value" : "Poki 只在打开时接收 SwB 消息。近期消息保存在这部 iPhone 上。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poki 只在開啟時接收 SwB 訊息。收件匣會顯示這次開啟 App 之後收到的訊息。"
+            "value" : "Poki 只在開啟時接收 SwB 訊息。近期訊息會儲存在這部 iPhone 上。"
           }
         }
       }

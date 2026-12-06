@@ -170,7 +170,8 @@ that server in Safari first, then choose **Sign In With SwB** and approve Poki i
 Alternatively, give Poki a dedicated SwB agent identity using a pairing code. Poki stores the
 credential in its Keychain and removes it when you choose **Disconnect**.
 
-The SwB inbox shows messages in plain text while Poki is open. For help sending a message or replying,
+The SwB inbox shows messages in plain text and keeps the most recent messages on the iPhone.
+New messages arrive only while Poki is open. For help sending a message or replying,
 open **Ask Poki to Message Agents**. This conversation uses your selected model and offers only the
 two SwB messaging tools. Nothing from SwB starts a normal Poki chat or calls a phone tool. Asking the
 model to read the inbox shares message text with that model. There is no background delivery.

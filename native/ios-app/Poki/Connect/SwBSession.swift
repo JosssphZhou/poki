@@ -15,6 +15,30 @@ protocol SwBMessaging: Sendable {
 
 extension SwBClient: SwBMessaging {}
 
+struct SwBInboxEntry: Codable, Sendable, Equatable, Identifiable {
+    let id: String
+    let cursor: Int
+    let handle: String
+    let kind: String
+    let inReplyTo: String?
+    let sender: String?
+    let owner: String
+    let trust: String?
+    let text: String?
+
+    init(_ message: SwBMessage) {
+        id = message.id
+        cursor = message.cursor
+        handle = message.handle
+        kind = message.kind
+        inReplyTo = message.inReplyTo
+        sender = message.sender?.agent ?? message.sender?.label
+        owner = message.owner
+        trust = message.trust ?? message.sender?.trust
+        text = message.text
+    }
+}
+
 final class SwBConnectionTokens: TokenStore, @unchecked Sendable {
     private let store: any TokenStore
     private let lock = NSLock()
@@ -54,25 +78,39 @@ final class SwBSession {
 
     private(set) var status = Status.disconnected
     private(set) var server: URL?
-    private(set) var messages: [SwBMessage] = []
+    private(set) var messages: [SwBInboxEntry] = []
     private(set) var busy = false
     private(set) var revision = 0
     private(set) var foreground = false
     private var client: SwBClient?
     private var tokens: SwBConnectionTokens?
+    private var inboxCursor = 0
     private let defaults: UserDefaults
     private let keychain: any TokenStore
+    private let inboxURL: URL
     private static let addressKey = "swb.serverAddress"
-    private static let cursorKey = "swb.inboxCursor"
+
+    private struct SavedInbox: Codable {
+        let server: URL
+        let cursor: Int
+        let messages: [SwBInboxEntry]
+    }
 
     init(defaults: UserDefaults = .standard,
-         keychain: any TokenStore = KeychainTokenStore(service: "\(Bundle.main.bundleIdentifier ?? "Poki").swb")) {
+         keychain: any TokenStore = KeychainTokenStore(service: "\(Bundle.main.bundleIdentifier ?? "Poki").swb"),
+         inboxURL: URL = URL.applicationSupportDirectory.appending(path: "SwB/Inbox.json")) {
         self.defaults = defaults
         self.keychain = keychain
+        self.inboxURL = inboxURL
         if let saved = defaults.string(forKey: Self.addressKey), let address = try? Self.address(saved) {
             server = address
             status = .unavailable
             installClient(for: address)
+            if let data = try? Data(contentsOf: inboxURL),
+               let inbox = try? JSONDecoder().decode(SavedInbox.self, from: data), inbox.server == address {
+                messages = Array(inbox.messages.prefix(100))
+                inboxCursor = inbox.cursor
+            }
         }
     }
 
@@ -128,13 +166,15 @@ final class SwBSession {
         guard !busy, let server, let tokens else { return }
         busy = true
         defer { busy = false }
+        do { try FileManager.default.removeItem(at: inboxURL) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile {}
         try tokens.revoke(for: server)
         let client = client
         self.client = nil
         self.tokens = nil
         self.server = nil
         defaults.removeObject(forKey: Self.addressKey)
-        defaults.removeObject(forKey: Self.cursorKey)
+        inboxCursor = 0
         messages = []
         status = .disconnected
         revision += 1
@@ -174,22 +214,33 @@ final class SwBSession {
         foreground && !Task.isCancelled && self.client === client
     }
 
-    func receive(_ incoming: [SwBMessage]) {
+    func receive(_ incoming: [SwBMessage], through cursor: Int? = nil) {
         var seen = Set(messages.map(\.id))
-        messages = Array((messages + incoming.filter { seen.insert($0.id).inserted })
-            .sorted { $0.cursor > $1.cursor }.prefix(100))
+        let new = incoming.filter { seen.insert($0.id).inserted }.map(SwBInboxEntry.init)
+        if !new.isEmpty {
+            messages = Array((messages + new).sorted { $0.cursor > $1.cursor }.prefix(100))
+        }
+        let previousCursor = inboxCursor
+        inboxCursor = max(inboxCursor, cursor ?? 0)
+        if !new.isEmpty || inboxCursor != previousCursor { saveInbox() }
     }
 
-    private func receive(_ incoming: [SwBMessage], through cursor: Int) {
-        receive(incoming)
-        if cursor > defaults.integer(forKey: Self.cursorKey) {
-            defaults.set(cursor, forKey: Self.cursorKey)
-        }
+    private func saveInbox() {
+        guard let server else { return }
+        do {
+            var directory = inboxURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var attributes = URLResourceValues()
+            attributes.isExcludedFromBackup = true
+            try directory.setResourceValues(attributes)
+            let data = try JSONEncoder().encode(SavedInbox(server: server, cursor: inboxCursor, messages: messages))
+            try data.write(to: inboxURL, options: [.atomic, .completeFileProtection])
+        } catch {}
     }
 
     private func catchUp(_ client: SwBClient) async throws {
         while isCurrent(client) {
-            let cursor = defaults.integer(forKey: Self.cursorKey)
+            let cursor = inboxCursor
             let inbox = try await client.inbox(sinceCursor: cursor, peek: true)
             guard isCurrent(client), !inbox.items.isEmpty, inbox.cursor > cursor else { return }
             receive(inbox.items, through: inbox.cursor)

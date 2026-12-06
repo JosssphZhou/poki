@@ -6,13 +6,13 @@ import SwBKit
 final class SwBAgentTools {
     private let client: any SwBMessaging
     private let available: () -> Bool
-    private let readCache: () -> [SwBMessage]
+    private let readCache: () -> [SwBInboxEntry]
     private let display: ([SwBMessage]) -> Void
     private let replyBudget: Duration
     private var dispatched = false
 
     init(client: any SwBMessaging, available: @escaping () -> Bool,
-         readCache: @escaping () -> [SwBMessage], display: @escaping ([SwBMessage]) -> Void,
+         readCache: @escaping () -> [SwBInboxEntry], display: @escaping ([SwBMessage]) -> Void,
          replyBudget: Duration = .seconds(30)) {
         self.client = client
         self.available = available
@@ -97,8 +97,8 @@ final class SwBAgentTools {
         }
     }
 
-    private func waitForReply(_ conversation: String) async throws -> SwBMessage {
-        try await withThrowingTaskGroup(of: SwBMessage.self) { group in
+    private func waitForReply(_ conversation: String) async throws -> SwBInboxEntry {
+        try await withThrowingTaskGroup(of: SwBInboxEntry.self) { group in
             group.addTask { @MainActor in
                 while self.available(), !Task.isCancelled {
                     if let reply = self.cachedReply(conversation) { return reply }
@@ -123,7 +123,7 @@ final class SwBAgentTools {
         }
     }
 
-    private func cachedReply(_ conversation: String) -> SwBMessage? {
+    private func cachedReply(_ conversation: String) -> SwBInboxEntry? {
         readCache().first {
             ($0.inReplyTo == conversation || ($0.kind == "reply" && $0.handle == conversation))
                 && Self.nonempty($0.text) != nil
@@ -140,12 +140,12 @@ final class SwBAgentTools {
         return text
     }
 
-    private static func json(_ messages: [SwBMessage]) -> String {
+    private static func json(_ messages: [SwBInboxEntry]) -> String {
         let items = messages.compactMap { message -> [String: String]? in
             guard let text = message.text else { return nil }
             return ["conversation": message.handle, "text": text,
-                    "sender": message.sender?.agent ?? message.sender?.label ?? "",
-                    "trust": message.trust ?? message.sender?.trust ?? "unknown"]
+                    "sender": message.sender ?? "",
+                    "trust": message.trust ?? "unknown"]
         }
         let data = try? JSONSerialization.data(withJSONObject: items, options: [.sortedKeys])
         return data.map { String(decoding: $0, as: UTF8.self) } ?? "[]"
