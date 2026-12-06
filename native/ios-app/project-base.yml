@@ -10,7 +10,7 @@ packages:
     path: ../ios/PokiCore
   SwBKit:
     url: https://github.com/ZhehanZhang/SwB
-    branch: dev/swift-sdk
+    revision: 45204041acf1627f065b76e464cd4e9222d6f169
   # Google's WebRTC, prebuilt (BSD-3-Clause), for the voice conversation with the Realtime API.
   WebRTC:
     url: https://github.com/stasel/WebRTC.git

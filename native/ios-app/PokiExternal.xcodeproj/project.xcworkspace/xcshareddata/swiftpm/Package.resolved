@@ -58,8 +58,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ZhehanZhang/SwB",
       "state" : {
-        "branch" : "dev/swift-sdk",
-        "revision" : "d5d76d8f93792cc69ce6995092c7fdbe4776654e"
+        "revision" : "45204041acf1627f065b76e464cd4e9222d6f169"
       }
     },
     {
