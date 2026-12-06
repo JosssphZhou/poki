@@ -1,5 +1,5 @@
 {
-  "originHash" : "1645e4ca918ecfa6b471bf5605b65e0541880bbb6c9899b9e7f2ce34c5fb4213",
+  "originHash" : "68cd828d1fb34e972cb879c2ad2865e4d33635f6161101d1358a1ba082b88ca9",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -51,6 +51,15 @@
       "location" : "https://github.com/xibbon/PiSwift.git",
       "state" : {
         "revision" : "13f157d78ec2eb1ed95d5623518ec92f8aaf7ef0"
+      }
+    },
+    {
+      "identity" : "swb",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ZhehanZhang/SwB",
+      "state" : {
+        "branch" : "dev/swift-sdk",
+        "revision" : "d5d76d8f93792cc69ce6995092c7fdbe4776654e"
       }
     },
     {
@@ -249,6 +258,15 @@
       "state" : {
         "revision" : "b9ebb3f06f1dac717156a04f0919ad444cbcf8f5",
         "version" : "1.13.4"
+      }
+    },
+    {
+      "identity" : "swift-sdk",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/modelcontextprotocol/swift-sdk.git",
+      "state" : {
+        "revision" : "a0ae212ebf6eab5f754c3129608bc5557637e605",
+        "version" : "0.12.1"
       }
     },
     {

@@ -93,6 +93,11 @@ struct PokiApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { updateDuoSplitView() }
                 }
+                .task(id: SwBDeliveryID(active: scenePhase == .active, revision: SwBSession.shared.revision)) {
+                    let session = SwBSession.shared
+                    session.setForeground(scenePhase == .active)
+                    if scenePhase == .active { await session.listen() }
+                }
         }
     }
 
@@ -100,6 +105,11 @@ struct PokiApp: App {
         let placement = PKInProcess.shared().duoPlacement()
         inDuoSplitView = placement != nil && placement != "fullscreen"
     }
+}
+
+private struct SwBDeliveryID: Equatable {
+    let active: Bool
+    let revision: Int
 }
 
 extension EnvironmentValues {
@@ -677,6 +687,8 @@ struct RootView: View {
             openDetails([DetailsRoute.model])
         case "memory":
             openDetails([SettingsRoute.memory])
+        case "swb":
+            openDetails([SettingsRoute.swb])
         case "memoryRecent":
             openDetails([SettingsRoute.memory, SettingsRoute.memoryPage(.recent())])
         case "composer":

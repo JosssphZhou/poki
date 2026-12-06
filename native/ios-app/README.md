@@ -163,6 +163,18 @@ Poki ships English, Simplified Chinese and Traditional Chinese. Settings › Lan
 - The Live Activity starts from the foreground, because iOS does not allow it from the background:
   when Poki turns on, when pairing starts, and when a setup step opens Settings.
 
+## SwB messaging
+
+Open **Settings › SwB** and enter the HTTPS address of your self-hosted SwB server. Sign in to
+that server in Safari first, then choose **Sign In With SwB** and approve Poki in the browser sheet.
+Alternatively, give Poki a dedicated SwB agent identity using a pairing code. Poki stores the
+credential in its Keychain and removes it when you choose **Disconnect**.
+
+The SwB inbox shows messages in plain text while Poki is open. For help sending a message or replying,
+open **Ask Poki to Message Agents**. This conversation uses your selected model and offers only the
+two SwB messaging tools. Nothing from SwB starts a normal Poki chat or calls a phone tool. Asking the
+model to read the inbox shares message text with that model. There is no background delivery.
+
 ## Voice
 
 Voice (the waveform button beside the gear on Home) uses OpenAI's Live API (`gpt-live-1.1`) over WebRTC.

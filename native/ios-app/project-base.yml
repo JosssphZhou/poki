@@ -8,6 +8,9 @@ options:
 packages:
   PokiCore:
     path: ../ios/PokiCore
+  SwBKit:
+    url: https://github.com/ZhehanZhang/SwB
+    branch: dev/swift-sdk
   # Google's WebRTC, prebuilt (BSD-3-Clause), for the voice conversation with the Realtime API.
   WebRTC:
     url: https://github.com/stasel/WebRTC.git
@@ -96,7 +99,9 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: nz.zheha.poki
             CFBundleURLSchemes: [poki]
-        NSLocalNetworkUsageDescription: Poki connects to this iPhone's own developer services to pair with it and to run the automation, and to the voice bridge on your Mac.
+          - CFBundleURLName: nz.zheha.poki.swb
+            CFBundleURLSchemes: [$(POKI_BUNDLE_ID).swb]
+        NSLocalNetworkUsageDescription: Poki uses the local network for pairing, automation, your Mac voice bridge, and your SwB server.
         NSFaceIDUsageDescription: Poki uses Face ID to unlock Screen History, so only you can open it.
         NSPhotoLibraryUsageDescription: Poki shows your recent photos when you add to a message, so you can send one with a tap.
         NSCameraUsageDescription: Poki uses the camera to take photos you send in a message, and to scan the pairing code Poki Setup shows on your computer.
@@ -128,6 +133,8 @@ targets:
     dependencies:
       - target: PokiWidgets
       - package: PokiCore
+      - package: SwBKit
+        product: SwBKit
       - package: WebRTC
       - package: PiSwift
         product: PiSwiftAgent
