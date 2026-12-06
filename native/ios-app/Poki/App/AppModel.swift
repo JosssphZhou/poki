@@ -30,7 +30,7 @@ final class AppModel {
         guard sessionOn else { return }
         if on, let relayAddress { core.start(relay: relayAddress) } else { core.stop() }
     }
-    let loopback = LoopbackMonitor()
+    let loopback: LoopbackMonitor
     @ObservationIgnored lazy var loopbackRecovery = LoopbackRecovery(
         active: { UIApplication.shared.applicationState == .active },
         canRun: { [weak self] in self?.canAutoRecoverLoopback == true },
@@ -433,9 +433,11 @@ final class AppModel {
          automation: InProcessAutomation = PKInProcess.shared(), transport: HTTPTransport? = nil,
          systemVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
          requiresDiskImageCheck: Bool? = nil, imageMounted: @escaping () -> Bool = { AppModel.localDDIMounted },
-         localVPNAvailable: Bool? = nil, codex: (any SubscriptionVoice)? = nil, storage: PokiStorage? = nil) {
+         localVPNAvailable: Bool? = nil, codex: (any SubscriptionVoice)? = nil, storage: PokiStorage? = nil,
+         loopback monitor: LoopbackMonitor? = nil, prepareDiskImageOnLaunch: Bool = true) {
         let resolvedStorage = storage ?? .live
         self.storage = resolvedStorage
+        self.loopback = monitor ?? LoopbackMonitor()
         self.setup = SetupState.load(storage: resolvedStorage)
         self.identity = RelayIdentity(storage: resolvedStorage)
         self.relayAddress = RelayAddress.saved(in: resolvedStorage)
@@ -583,10 +585,12 @@ final class AppModel {
                 self.tunnelAttention = nil
             }
         }
-        Task { [weak self] in
-            guard let self else { return }
-            await self.diskImage.ensureChecked()
-            if !self.diskImage.hasFiles { await self.diskImage.download() }
+        if prepareDiskImageOnLaunch {
+            Task { [weak self] in
+                guard let self else { return }
+                await self.diskImage.ensureChecked()
+                if !self.diskImage.hasFiles { await self.diskImage.download() }
+            }
         }
         // Just installed by Poki Setup on a computer (its signing key still waits in the container, and
         // the owner never turned Poki on or off): Poki turns on by itself, so it does not stand at Off.
@@ -617,6 +621,7 @@ final class AppModel {
     }
 
     isolated deinit {
+        eventsTask?.cancel()
         idleTimer?.invalidate()
         handoffTimer?.invalidate()
         if let terminationObserver { NotificationCenter.default.removeObserver(terminationObserver) }

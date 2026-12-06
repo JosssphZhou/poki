@@ -422,8 +422,8 @@ public final class PokiCore: @unchecked Sendable {
         approvals = Approvals(emit: emit)
         computer = Computer(runner: runner, host: host, config: config, approvals: approvals, emit: emit)
         // Two silent runner requests in a row: the runner is gone or stuck, so the launcher starts it again.
-        runner.onUnhealthy = { [weak host, runner] in
-            runner.forgetRunner()
+        runner.onUnhealthy = { [weak host, weak runner] in
+            runner?.forgetRunner()
             host?.restartRunner()
         }
     }
