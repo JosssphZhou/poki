@@ -1757,3 +1757,76 @@ extension HostTool {
         return ["name": .string(name), "description": .string(description), "inputSchema": schema]
     }
 }
+
+
+struct AntiLoopGuard {
+        enum Verdict {
+                    case ok
+                    case warn(String)
+                    case abort(String)
+        }
+
+        private var recentHashes: [UInt64] = []
+        private var sameScreenStreak: Int = 0
+        private var sameActionStreak: Int = 0
+        private var lastActionSignature: String = ""
+
+        let warnThreshold: Int = 3
+        let abortThreshold: Int = 5
+
+        mutating func reset() {
+                    recentHashes.removeAll()
+                    sameScreenStreak = 0
+                    sameActionStreak = 0
+                    lastActionSignature = ""
+        }
+
+        mutating func evaluate(screenText: String, actionSignature: String) -> Verdict {
+                    let hash = fnv1a64(screenText)
+                    let isSameScreen = (recentHashes.last == hash)
+                    let isSameAction = (!actionSignature.isEmpty && actionSignature == lastActionSignature)
+
+                    sameScreenStreak = isSameScreen ? (sameScreenStreak + 1) : 0
+                    sameActionStreak = (isSameScreen && isSameAction) ? (sameActionStreak + 1) : 0
+
+                    recentHashes.append(hash)
+                    if recentHashes.count > 6 {
+                                    recentHashes.removeFirst()
+                    }
+                    lastActionSignature = actionSignature
+
+                    if sameScreenStreak >= abortThreshold {
+                                    return .abort("Ajan aynı ekranda \(sameScreenStreak) kez takıldığı için işlem otomatik durduruldu.")
+                    }
+
+                    if sameScreenStreak >= warnThreshold || sameActionStreak >= 2 {
+                                    return .warn(
+                                                        "[ANTI-LOOP UYARISI] Son \(max(sameScreenStreak, sameActionStreak)) hamlede ekran değişmedi. " +
+                                                        "Aynı öğeye tekrar dokunma; ekranı kaydır, geri git veya farklı bir yol dene."
+                                    )
+                    }
+
+                    if recentHashes.count >= 4 {
+                                    let n = recentHashes.count
+                                    if recentHashes[n - 1] == recentHashes[n - 3] &&
+                                       recentHashes[n - 2] == recentHashes[n - 4] &&
+                                       recentHashes[n - 1] != recentHashes[n - 2] {
+                                                           return .warn(
+                                                                                   "[ANTI-LOOP UYARISI] İki ekran arasında gidip geliyorsun (A-B-A-B döngüsü). " +
+                                                                                   "Mevcut yaklaşımı bırakıp alternatif bir adım dene."
+                                                           )
+                                       }
+                    }
+
+                    return .ok
+        }
+
+        private func fnv1a64(_ text: String) -> UInt64 {
+                    var hash: UInt64 = 0xcbf29ce484222325
+                    for byte in text.utf8 {
+                                    hash ^= UInt64(byte)
+                                    hash &*= 0x100000001b3
+                    }
+                    return hash
+        }
+}
