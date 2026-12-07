@@ -638,7 +638,7 @@ final class SessionStore {
 
     // MARK: Chats
 
-    func save(chat: ChatModel) {
+    func save(chat: ChatModel, preservingArchive: Bool = false) {
         let saved = self.session(chat.sessionID)
         var session = saved ?? SavedSession(id: chat.sessionID, kind: chat.kind, client: chat.requester, title: chat.title,
                                             started: Date(), updated: Date(), live: false, outcome: nil, entries: [], calls: [])
@@ -649,8 +649,11 @@ final class SessionStore {
         if let name = pendingNames.removeValue(forKey: chat.sessionID) { session.autoName = name }
         // Opening a conversation hands the same lines back: only a new line gives the row a new time
         // and moves it up the list. (It used to jump to the top, marked "now", each time it was opened.)
-        // A new line in an archived conversation brings it back to the list.
-        if changed { session.updated = Date(); session.archived = nil }
+        // A new line brings an archive back to the list, except a routing clarification.
+        if changed {
+            session.updated = Date()
+            if !preservingArchive { session.archived = nil }
+        }
         session.live = chat.running
         guard session != saved else { return }
         put(session)
