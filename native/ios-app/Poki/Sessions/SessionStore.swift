@@ -222,6 +222,11 @@ enum ChatContinuation {
             "continue", "resume", "carry on", "go on", "keep going", "continue the task", "resume the task",
         ]
         if generic.contains(request) {
+            // An explicitly opened archive must not fall through to another task.
+            // Keep archive eligibility unchanged and ask the owner to clarify instead.
+            if sessions.contains(where: { $0.id == current && $0.kind == .poki && $0.archived != nil }) {
+                return .clarify([])
+            }
             if let selected = stopped.first(where: { $0.id == current }) { return .resume(selected) }
             if recent.contains(where: { $0.id == current }) { return .newTask }
             if stopped.count == 1 { return .resume(stopped[0]) }
