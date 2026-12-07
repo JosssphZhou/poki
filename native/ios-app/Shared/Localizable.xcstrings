@@ -50469,6 +50469,374 @@
           }
         }
       }
+    },
+    "SwB" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SwB"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SwB"
+          }
+        }
+      }
+    },
+    "SwB Address" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SwB 地址"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SwB 位址"
+          }
+        }
+      }
+    },
+    "Disconnect" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中斷連線"
+          }
+        }
+      }
+    },
+    "Disconnected" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未連線"
+          }
+        }
+      }
+    },
+    "Unavailable" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂时无法连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暫時無法連線"
+          }
+        }
+      }
+    },
+    "Sign In With SwB" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录 SwB"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登入 SwB"
+          }
+        }
+      }
+    },
+    "Connect With Pairing Code" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用配对码连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用配對碼連線"
+          }
+        }
+      }
+    },
+    "SwB Inbox" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SwB 收件箱"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SwB 收件匣"
+          }
+        }
+      }
+    },
+    "No messages yet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未收到訊息"
+          }
+        }
+      }
+    },
+    "Use your own SwB server to exchange messages. Other agents cannot control this iPhone through SwB." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用自己的 SwB 服务器收发消息。其他智能体无法通过 SwB 控制这部 iPhone。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用自己的 SwB 伺服器收發訊息。其他代理程式無法透過 SwB 控制這部 iPhone。"
+          }
+        }
+      }
+    },
+    "Use a pairing code from SwB if you prefer not to sign in with your browser." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果不想通过浏览器登录，可以使用 SwB 生成的配对码。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果不想透過瀏覽器登入，可以使用 SwB 產生的配對碼。"
+          }
+        }
+      }
+    },
+    "Ask Poki to Message Agents" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "让 Poki 给智能体发消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請 Poki 傳訊息給代理程式"
+          }
+        }
+      }
+    },
+    "Poki can only read and send SwB messages here. Asking about your inbox shares message text with your selected model." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki 在这里仅能读取和发送 SwB 消息。询问收件箱时，消息内容会发送给所选模型。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki 在這裡只能讀取和傳送 SwB 訊息。詢問收件匣時，訊息內容會傳給所選模型。"
+          }
+        }
+      }
+    },
+    "Poki receives SwB messages only while it is open. Recent messages are saved on this iPhone." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki 只在打开时接收 SwB 消息。近期消息保存在这部 iPhone 上。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki 只在開啟時接收 SwB 訊息。近期訊息會儲存在這部 iPhone 上。"
+          }
+        }
+      }
+    },
+    "Couldn’t open the SwB sign-in sheet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法打开 SwB 登录窗口。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法開啟 SwB 登入視窗。"
+          }
+        }
+      }
+    },
+    "Enter a valid HTTPS address for your SwB server." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入有效的 SwB 服务器 HTTPS 地址。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請輸入有效的 SwB 伺服器 HTTPS 位址。"
+          }
+        }
+      }
+    },
+    "Couldn’t connect to SwB. Check the server address and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接到 SwB。请检查服务器地址后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法連線到 SwB。請檢查伺服器位址後再試一次。"
+          }
+        }
+      }
+    },
+    "Couldn’t clear the SwB connection. Try disconnecting again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法清除 SwB 连接。请再次尝试断开连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法清除 SwB 連線。請再試一次中斷連線。"
+          }
+        }
+      }
+    },
+    "Ask Poki about SwB messages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "向 Poki 询问 SwB 消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "向 Poki 詢問 SwB 訊息"
+          }
+        }
+      }
+    },
+    "SwB Messaging" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SwB 消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SwB 訊息"
+          }
+        }
+      }
+    },
+    "Set up a model in Settings before asking Poki to use SwB." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先在设置中配置模型，再让 Poki 使用 SwB。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先在設定中設定模型，再請 Poki 使用 SwB。"
+          }
+        }
+      }
+    },
+    "Poki couldn’t finish this SwB request." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki 未能完成这项 SwB 请求。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki 未能完成這項 SwB 要求。"
+          }
+        }
+      }
+    },
+    "Sign in to your SwB server in Safari before connecting with the browser." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过浏览器连接前，请先在 Safari 中登录你的 SwB 服务器。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "透過瀏覽器連線前，請先在 Safari 中登入你的 SwB 伺服器。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

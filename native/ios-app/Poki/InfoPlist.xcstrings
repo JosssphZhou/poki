@@ -104,19 +104,19 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poki connects to developer services on this iPhone for pairing and automation, and to the voice bridge on your Mac."
+            "value" : "Poki uses the local network for pairing, automation, your Mac voice bridge, and your SwB server."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poki 会连接此 iPhone 的开发者服务以完成配对和自动化，并连接 Mac 上的语音桥接。"
+            "value" : "Poki 使用本地网络进行配对和自动化，并连接 Mac 上的语音桥接和你的 SwB 服务器。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poki 會連線此 iPhone 的開發者服務以完成配對與自動化，並連線 Mac 上的語音橋接。"
+            "value" : "Poki 使用區域網路進行配對和自動化，並連線至 Mac 上的語音橋接和你的 SwB 伺服器。"
           }
         }
       }
