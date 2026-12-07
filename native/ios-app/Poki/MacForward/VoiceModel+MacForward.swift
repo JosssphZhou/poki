@@ -165,7 +165,7 @@ final class MacForwardSimulatorSession {
     private(set) var snapshot: MacForwardSessionSnapshot = .unpaired
     private(set) var lastToolOutput: String?
     private(set) var spokenReply: String?
-    private var completionContinuation: CheckedContinuation<Void, Never>?
+    private var completionWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private(set) var completed = false
 
     init(spec: Spec) {
@@ -182,28 +182,35 @@ final class MacForwardSimulatorSession {
         self.lastToolOutput = toolOutput
         self.spokenReply = spokenReply
         self.completed = true
-        completionContinuation?.resume()
-        completionContinuation = nil
+        let pending = completionWaiters.values
+        completionWaiters.removeAll()
+        for waiter in pending { waiter.resume() }
     }
 
     func waitUntilCompleted(timeoutSeconds: Double = 30) async {
-        if completed { return }
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor in
-                await withCheckedContinuation { continuation in
-                    if self.completed {
-                        continuation.resume()
-                    } else {
-                        self.completionContinuation = continuation
-                    }
-                }
-            }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(timeoutSeconds))
-            }
-            _ = await group.next()
-            group.cancelAll()
+        guard !completed, !Task.isCancelled else { return }
+        let id = UUID()
+        let timeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(timeoutSeconds)) }
+            catch { return }
+            self?.finishWaiting(id)
         }
+        defer { timeout.cancel() }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !completed, !Task.isCancelled else {
+                    continuation.resume()
+                    return
+                }
+                completionWaiters[id] = continuation
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.finishWaiting(id) }
+        }
+    }
+
+    private func finishWaiting(_ id: UUID) {
+        completionWaiters.removeValue(forKey: id)?.resume()
     }
 
     static func makeConnection(
