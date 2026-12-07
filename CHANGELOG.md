@@ -10,10 +10,49 @@ Build numbers correspond to the GitHub Actions run number or commit count of the
 
 ## [Unreleased]
 
-Poki Setup 0.2.11.
+## [0.5.3] - 2026-12-07
+
+Build 2994. Poki Setup 0.2.11.
+
+### Added
+- Dress Poki in ten new outfits (13 to 22), mixing hats, clothes, and custom colors in the wardrobe.
+- Pair your Mac from Settings on your iPhone using a QR code or manual entry to find files in authorized folders on the same local network, save received images to Photos, and share documents via the iOS share sheet (#866, #867).
+
+### Changed
+- Voice starts recording immediately on tap, matches your spoken language in realtime transcription with automatic replies, supports mid-speech revisions and safe preparation while listening, and confirms screenshot delivery before reporting completion (#862).
+- Long conversations scroll smoothly and stay centered on the newest message. Background notification updates now run off the main thread so menus and follow-up replies stay responsive (#843, #845).
+- Ask Poki to read long lists page by page with scroll overlap, or stop a counted scroll with "就停". Thanks to @ScottH1122 (#869).
+- Shortened model names in chat and settings, refreshed icons for remapped apps, honored Gemini `Retry-After` limits, hid Live Activities during screen capture, smoothed interrupted hat fades, and improved contrast on the What's New Continue button. Thanks to @ScottH1122 (#416, #887, #890, #892, #893).
 
 ### Fixed
-- Fixed a crash on Windows when Poki Setup starts or begins an install (#853, #871).
+- Outfits 13 to 22 keep Poki's paws visible while resting, stretching, or waving, with sleeves following both arms without shoulder gaps.
+- During a voice call, the Dynamic Island returns to the active voice state after a task without flashing a finished card, and waits while speech is still being transcribed.
+- Screen reading now parses combined labels with spaces or Chinese separators (such as `最大容量 96%`) while keeping punctuation in field values, and safely ignores out-of-range JSON integers.
+- Fixed a Windows stack-overflow crash when opening Poki Setup or starting an installation. Thanks to @ZhehanZhang (#861, fixes #853, #871).
+- Memory edits preserve concurrent changes, failed conversation saves retry only the affected thread, colons in messages no longer trigger history scrolling, dictation button preferences survive restore, and duplicate recent app IDs no longer break `@` app mentions. Thanks to @Dreaminmaster (#768) and @ScottH1122 (#770, #814, #818).
+- Startup stops local checks once answered, stalled connectors flush queued messages on deadline, and Background Hold, diagnostics views, exported debug archives, and deferred Live Activities release state cleanly. Cellular hold checks now require three consecutive clean rounds, stale app inventories mark unknown apps as unverified, local phone sessions refresh cached RSD addresses with shared dial deadlines, and string catalogs guard against duplicate keys. Thanks to @ScottH1122 (#847, #849, #850, #854, #855, #856, #857), @logicrw (#792), @GGVidal (#753), and #864.
+
+## [0.5.3-beta.1] - 2026-12-07
+
+Build 2994. Poki Setup 0.2.11.
+
+### Added
+- Dress Poki in ten new outfits (13 to 22), mixing hats, clothes, and custom colors in the wardrobe.
+- Pair your Mac from Settings on your iPhone using a QR code or manual entry to find files in authorized folders on the same local network, save received images to Photos, and share documents via the iOS share sheet (#866, #867).
+
+### Changed
+- Voice starts recording immediately on tap, matches your spoken language in realtime transcription with automatic replies, supports mid-speech revisions and safe preparation while listening, and confirms screenshot delivery before reporting completion (#862).
+- Long conversations scroll smoothly and stay centered on the newest message. Background notification updates now run off the main thread so menus and follow-up replies stay responsive (#843, #845).
+- Ask Poki to read long lists page by page with scroll overlap, or stop a counted scroll with "就停". Thanks to @ScottH1122 (#869).
+- Shortened model names in chat and settings, refreshed icons for remapped apps, honored Gemini `Retry-After` limits, hid Live Activities during screen capture, smoothed interrupted hat fades, and improved contrast on the What's New Continue button. Thanks to @ScottH1122 (#416, #887, #890, #892, #893).
+
+### Fixed
+- Outfits 13 to 22 keep Poki's paws visible while resting, stretching, or waving, with sleeves following both arms without shoulder gaps.
+- During a voice call, the Dynamic Island returns to the active voice state after a task without flashing a finished card, and waits while speech is still being transcribed.
+- Screen reading now parses combined labels with spaces or Chinese separators (such as `最大容量 96%`) while keeping punctuation in field values, and safely ignores out-of-range JSON integers.
+- Fixed a Windows stack-overflow crash when opening Poki Setup or starting an installation. Thanks to @ZhehanZhang (#861, fixes #853, #871).
+- Memory edits preserve concurrent changes, failed conversation saves retry only the affected thread, colons in messages no longer trigger history scrolling, dictation button preferences survive restore, and duplicate recent app IDs no longer break `@` app mentions. Thanks to @Dreaminmaster (#768) and @ScottH1122 (#770, #814, #818).
+- Startup stops local checks once answered, stalled connectors flush queued messages on deadline, and Background Hold, diagnostics views, exported debug archives, and deferred Live Activities release state cleanly. Cellular hold checks now require three consecutive clean rounds, stale app inventories mark unknown apps as unverified, local phone sessions refresh cached RSD addresses with shared dial deadlines, and string catalogs guard against duplicate keys. Thanks to @ScottH1122 (#847, #849, #850, #854, #855, #856, #857), @logicrw (#792), @GGVidal (#753), and #864.
 
 ## [0.5.2] - 2026-11-29
 
