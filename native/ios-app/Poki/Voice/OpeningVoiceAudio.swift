@@ -535,6 +535,16 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
         return await awaitLiveInputWait(wait, timeout: timeout)
     }
 
+    @MainActor func ensureLiveInput() async -> LiveInputWaitResult {
+        let first = await waitForLiveInput()
+        guard first == .timedOut else { return first }
+        guard !Task.isCancelled else { return .cancelled }
+        guard !isInputMuted() else { return .skippedMuted }
+        Self.logVoice("opening microphone input unavailable; trying one capture restart")
+        guard restartAudioUnit(trigger: .ensureRunning) else { return .timedOut }
+        return await waitForLiveInput()
+    }
+
     private func finishLiveInputWaiter(id: UUID, result: LiveInputWaitResult) {
         let waiter = lock.withLock { liveInputWaiters.removeValue(forKey: id) }
         waiter?.yield(result)
