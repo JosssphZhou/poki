@@ -57,11 +57,15 @@ test('legacy voice token requests hint Chinese transcription for each interface 
 
 test('a Realtime client opts in to requesting its own replies after audio is committed', async t => {
   const { base, request } = await sessionBridge(t);
-  for (const [query, autoRespond] of [['', true], ['?turns=committed', false]]) {
-    assert.equal((await fetch(`${base}/token${query}`)).status, 200);
-    const { body: { session } } = await request();
-    assert.equal(session.audio.input.turn_detection.create_response, autoRespond);
-    assert.equal(session.audio.input.turn_detection.interrupt_response, true);
+  for (const vad of ['server_vad', 'semantic_vad']) {
+    for (const [turns, autoRespond] of [['', true], ['committed', false]]) {
+      assert.equal((await fetch(`${base}/token?vad=${vad}&turns=${turns}`)).status, 200);
+      const { body: { session } } = await request();
+      const detection = session.audio.input.turn_detection;
+      assert.equal(detection.type, vad);
+      assert.equal(detection.create_response, autoRespond);
+      assert.equal(detection.interrupt_response, false, 'speech detection must leave the current reply playing');
+    }
   }
 });
 
