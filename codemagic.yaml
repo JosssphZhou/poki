@@ -2,26 +2,53 @@ workflows:
   ios-ipa-unsigned:
     name: Poki iOS IPA (Unsigned)
     instance_type: mac_mini_m2
-    max_build_duration: 30
+    max_build_duration: 90
     environment:
       xcode: latest
     scripts:
-      - name: Install XcodeGen
+      - name: Install tools
         script: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-      - name: Generate Xcode project
+          set -euo pipefail
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios
+      - name: PokiLauncher (Rust static library for the phone)
         script: |
+          set -euo pipefail
+          native/launcher/fetch-idevice.sh
+          cargo build --release --locked --target aarch64-apple-ios --manifest-path native/launcher/Cargo.toml
+          ls -la native/launcher/target/aarch64-apple-ios/release/libpoki_launcher.a
+      - name: Assets and project
+        script: |
+          set -euo pipefail
+          native/ios-app/scripts/make-assets.sh
           cd native/ios-app
-          xcodegen generate
-      - name: Build unsigned IPA
+          xcodegen generate --spec project.yml
+          xcodegen generate --spec project-external.yml
+      - name: Build and package (unsigned)
         script: |
-          cd native/ios-app
-          xcodebuild -project Poki.xcodeproj -scheme Poki -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CONFIGURATION_BUILD_DIR="$CM_BUILD_DIR/build_out" build
-          mkdir -p "$CM_BUILD_DIR/ipa_out/Payload"
-          cp -R "$CM_BUILD_DIR/build_out/Poki.app" "$CM_BUILD_DIR/ipa_out/Payload/"
-          cd "$CM_BUILD_DIR/ipa_out"
-          zip -r "$CM_BUILD_DIR/Poki.ipa" Payload
+          set -euo pipefail
+          mkdir -p build out
+          VERSION="$(tr -d ' \n' < native/ios-app/VERSION)"
+          BUILD="$(date -u +%Y%m%d%H%M)"
+          xcodebuild build \
+            -project native/ios-app/PokiExternal.xcodeproj -scheme Poki -configuration Release \
+            -destination generic/platform=iOS -derivedDataPath "build/app-external" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO ARCHS=arm64 \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
+            2>&1 | tee "build/app-external.log" | grep --line-buffered -E "error:|BUILD (SUCCEEDED|FAILED)|\*\* |^=== BUILD TARGET|^PhaseScriptExecution |^SwiftDriver |^Ld " || true
+          grep -q "BUILD SUCCEEDED" "build/app-external.log"
+          native/ios-app/scripts/package-app.sh \
+            "build/app-external/Build/Products/Release-iphoneos/Poki.app" \
+            external "out/Poki-external-unsigned.ipa" "$VERSION" "$BUILD"
+          (cd out && shasum -a 256 *.ipa | tee SHA256SUMS)
+          for ipa in out/*.ipa; do
+            unzip -p "$ipa" Payload/Poki.app/Info.plist > build/ipa-Info.plist
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/ipa-Info.plist
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' build/ipa-Info.plist
+            ls -la "$ipa"
+          done
     artifacts:
-      - Poki.ipa
+      - out/*.ipa
+      - out/SHA256SUMS
