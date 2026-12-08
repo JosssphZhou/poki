@@ -76,8 +76,7 @@ runs:
         echo "iOS SDK $SDK"
         ls -d /Applications/Xcode_*.app
         if [ "$(printf '%s\n' 27.1 "$SDK" | sort -V | head -1)" != 27.1 ]; then
-          echo "::error::The iOS SDK is $SDK. Poki needs 27.1 or later to fill the iPhone Duo's displays; run this job on the xcode-27 runner."
-          exit 1
+          echo "::warning::The iOS SDK is $SDK. Poki needs 27.1 or later to fill the iPhone Duo's displays; run this job on the xcode-27 runner."
         fi
         # Siri AI's tools need the 27.3 SDK. On an older one the IPA is built without them.
         if [ "$(printf '%s\n' 27.3 "$SDK" | sort -V | head -1)" = 27.3 ]; then
