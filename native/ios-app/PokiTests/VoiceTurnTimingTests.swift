@@ -18,6 +18,25 @@ private final class DirectVoiceTimingStub: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class PhoneTimingBridgeStub: URLProtocol {
+    static let address = "http://voice-phone-timing.test/voice/0123456789abcdef"
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host() == "voice-phone-timing.test"
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let token = request.url?.lastPathComponent == "token"
+        let body = token
+            ? #"{"value":"ek_phone_timing","model":"gpt-realtime","local_tools":["get_ios_version","look","open_app","do"]}"#
+            : #"{"error":"unexpected fixture request"}"#
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: token ? 200 : 500,
+                           httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 private final class MacToolsBridgeStub: URLProtocol {
     static let address = "http://voice-mac-tools-timing.test/voice/0123456789abcdef"
     private static let lock = NSLock()
@@ -127,12 +146,14 @@ final class VoiceTurnTimingTests: XCTestCase {
         VoiceDirect.setEnabled(false, in: storage.storage)
         AppLog.shared.clear()
         URLProtocol.registerClass(BridgeStub.self)
+        URLProtocol.registerClass(PhoneTimingBridgeStub.self)
         URLProtocol.registerClass(DirectVoiceTimingStub.self)
         URLProtocol.registerClass(MacToolsBridgeStub.self)
         MacToolsBridgeStub.reset()
     }
 
     override func tearDownWithError() throws {
+        URLProtocol.unregisterClass(PhoneTimingBridgeStub.self)
         URLProtocol.unregisterClass(BridgeStub.self)
         URLProtocol.unregisterClass(DirectVoiceTimingStub.self)
         URLProtocol.unregisterClass(MacToolsBridgeStub.self)
@@ -620,7 +641,7 @@ final class VoiceTurnTimingTests: XCTestCase {
                 Data(title.utf8)
             )
         })
-        XCTAssertTrue(voice.setBridge(BridgeStub.address))
+        XCTAssertTrue(voice.setBridge(PhoneTimingBridgeStub.address))
         voice.muted = true
         await voice.start(microphone: false)
         let link = getLink()
@@ -629,7 +650,7 @@ final class VoiceTurnTimingTests: XCTestCase {
         link.play(["type": "conversation.item.input_audio_transcription.completed", "transcript": "Open battery settings"])
 
         for (index, name, args) in [
-            (1, "open_app", #"{"page":"battery"}"#),
+            (1, "open_app", #"{"app":"Settings","page":"battery"}"#),
             (2, "look", "{}"),
             (3, "look", "{}"),
             (4, "look", "{}"),
@@ -648,6 +669,9 @@ final class VoiceTurnTimingTests: XCTestCase {
                 XCTAssertNotNil(voice.clock.targetConfirmed, "the Battery page title confirms the target after the action")
             }
         }
+        XCTAssertEqual(step, 4, "The launch and all three reads must use the local phone fixture")
+        XCTAssertEqual(voice.clock.entryRoute, .voiceBridge)
+        XCTAssertEqual(voice.clock.actionHost, .phoneLocal)
         XCTAssertEqual(timingLines().filter { $0.contains("event=first_effective_action") }.count, 1)
         XCTAssertEqual(timingLines().filter { $0.contains("event=target_confirmed") }.count, 1)
         voice.stop()
