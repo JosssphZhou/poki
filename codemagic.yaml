@@ -26,6 +26,17 @@ workflows:
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           native/launcher/fetch-idevice.sh
+          export CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false
+          if ! curl -fsSI --max-time 5 https://index.crates.io/config.json >/dev/null 2>&1; then
+            while IFS= read -r svc; do
+              [ -n "$svc" ] && sudo -n networksetup -setdnsservers "$svc" 1.1.1.1 8.8.8.8 2>/dev/null || true
+            done < <(networksetup -listallnetworkservices 2>/dev/null | awk 'NR>1 && !/^\*/')
+            sudo -n dscacheutil -flushcache 2>/dev/null || true
+            sudo -n killall -HUP mDNSResponder 2>/dev/null || true
+          fi
+          if ! curl -fsSI --max-time 5 https://index.crates.io/config.json >/dev/null 2>&1; then
+            export CARGO_REGISTRIES_CRATES_IO_PROTOCOL=git CARGO_NET_GIT_FETCH_WITH_CLI=true
+          fi
           cargo build --release --locked --target aarch64-apple-ios --manifest-path native/launcher/Cargo.toml
           ls -la native/launcher/target/aarch64-apple-ios/release/libpoki_launcher.a
       - name: Assets and project
