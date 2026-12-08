@@ -799,6 +799,48 @@ final class VoiceTurnTimingTests: XCTestCase {
         voice.stop()
     }
 
+    func testPreviousTurnToolCompletionDoesNotChangeCurrentTurnClock() async throws {
+        let time = FakeTime()
+        let entered = expectation(description: "Old tool entered")
+        var release: CheckedContinuation<PhoneAnswer, Never>?
+        let (voice, getLink) = makeModel(time: time, phoneTool: { _, _ in
+            await withCheckedContinuation { continuation in
+                release = continuation
+                entered.fulfill()
+            }
+        })
+        XCTAssertTrue(voice.setBridge(BridgeStub.address))
+        voice.muted = true
+        await voice.start(microphone: false)
+        defer { release?.resume(returning: ("Old read", false, nil)); voice.stop() }
+        let link = getLink()
+        link.play(["type": "session.created"])
+        voice.say(pcm24k: Data(repeating: 0, count: 1_200))
+        link.play(
+            ["type": "response.created", "response": ["id": "old-response"]],
+            ["type": "response.output_item.done", "item": ["type": "function_call", "call_id": "old-read", "name": "look", "arguments": "{}"]],
+            ["type": "response.done", "response": ["id": "old-response"]]
+        )
+        await fulfillment(of: [entered], timeout: 3)
+        let oldTurn = voice.clock.turn
+        await time.advance(0.1)
+        voice.say(pcm24k: Data(repeating: 0, count: 1_200))
+        XCTAssertNotEqual(voice.clock.turn, oldTurn)
+        let currentTurn = voice.clock.turn
+        XCTAssertNil(voice.clock.toolDone)
+        release?.resume(returning: ("Old read", false, nil))
+        release = nil
+        let finished = expectation(for: NSPredicate { _, _ in
+            voice.calls.contains { $0.id == "old-read" && $0.state != .running }
+        }, evaluatedWith: nil)
+        await fulfillment(of: [finished], timeout: 3)
+        XCTAssertEqual(voice.calls.first { $0.id == "old-read" }?.output, "Old read")
+        XCTAssertEqual(voice.clock.turn, currentTurn)
+        XCTAssertNil(voice.clock.toolDone, "An old result must not finish the current turn's tool timing")
+        XCTAssertEqual(voice.clock.phoneLocalMS, 0, "Old duration must stay out of the new turn")
+        XCTAssertNil(voice.clock.delivered, "Old result delivery must not become the new turn's delivery")
+    }
+
     func testLateTranscriptDuringPhoneToolStillConfirmsTarget() async throws {
         let time = FakeTime()
         let (voice, getLink) = makeModel(time: time, phoneTool: { _, _ in
