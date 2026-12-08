@@ -32,13 +32,20 @@ enum ConnectorTools {
     }
 
     /// The accounts a message mentions: "@Notion" for every Notion account, "@NotionWork" for one.
-    static func mentioned(in text: String) -> Set<UUID> {
-        let store = MCPConnectors.shared
+    static func mentioned(in text: String, store: MCPConnectors = .shared) -> Set<UUID> {
+        // Use the field's complete, longest matching capsules, so @NotionWork is not @Notion.
+        let mentions = CapsuleText.segments(text).compactMap { segment -> (String, String)? in
+            guard case .app(let capsule, let words) = segment, capsule.isConnector else { return nil }
+            return (capsule.id, words)
+        }
         var out = Set<UUID>()
         for connector in store.connected {
+            let words = mentions.filter { $0.0 == ConnectorCapsules.prefix + connector.id }.map { $0.1 }
             for account in store.accounts(of: connector) {
                 let handles = ["@" + connector.handle, "@" + store.title(account).replacingOccurrences(of: " ", with: "")]
-                if handles.contains(where: { text.range(of: $0, options: .caseInsensitive) != nil }) { out.insert(account.id) }
+                if handles.contains(where: { handle in
+                    words.contains { $0.compare(handle, options: .caseInsensitive) == .orderedSame }
+                }) { out.insert(account.id) }
             }
         }
         return out
