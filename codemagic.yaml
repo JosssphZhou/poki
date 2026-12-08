@@ -19,6 +19,8 @@ workflows:
           echo "$HOME/.cargo/bin" >> "$CM_ENV"
           rustup default stable
           rustup target add aarch64-apple-ios
+          if ! xcrun metal --version >/dev/null 2>&1; then xcodebuild -downloadComponent MetalToolchain; fi
+          xcrun metal --version
           rustc --version
           cargo --version
       - name: PokiLauncher (Rust static library for the phone)
