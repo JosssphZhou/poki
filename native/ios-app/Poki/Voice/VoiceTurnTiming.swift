@@ -231,7 +231,7 @@ enum VoiceTurnTarget: Equatable, Sendable {
             var launchedApp: String?
             var resolved: VoiceTurnTarget?
             for action in actions {
-                if let bundle = (action["launch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !bundle.isEmpty {
+                if let bundle = VoiceTurnTiming.launchBundle(action["launch"]) {
                     launchedApp = bundle
                     resolved = .appForeground(name: VoiceTurnTiming.canonicalApp(for: bundle)?.canonicalName, bundleID: bundle)
                 }
@@ -505,8 +505,7 @@ enum VoiceTurnTiming {
         }
         if name == "do", let actions = args["actions"] as? [[String: Any]] {
             for action in actions {
-                if let bundle = (action["launch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !bundle.isEmpty,
-                   screen.appMatches([bundle]) {
+                if let bundle = launchBundle(action["launch"]), screen.appMatches([bundle]) {
                     return true
                 }
                 if let button = action["button"] as? String, button.lowercased() == "home",
@@ -678,6 +677,13 @@ enum VoiceTurnTiming {
         fields.append(("mac_tools_roundtrip_ms", "\(clock.macToolsRoundtripMS)"))
         fields.append(("calls", clock.callNames.isEmpty ? "none" : clock.callNames.joined(separator: ",")))
         return fields
+    }
+
+    /// PokiCore accepts either a bundle string or an object with bundle and optional fresh.
+    static func launchBundle(_ value: Any?) -> String? {
+        let bundle = (value as? String) ?? ((value as? [String: Any])?["bundle"] as? String)
+        guard let bundle = bundle?.trimmingCharacters(in: .whitespacesAndNewlines), !bundle.isEmpty else { return nil }
+        return bundle
     }
 
     static func parseJSONObject(_ text: String) -> [String: Any]? {

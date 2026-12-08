@@ -175,6 +175,76 @@ final class VoiceTurnTimingTests: XCTestCase {
         AppLog.shared.lines.filter { $0.contains("[\(VoiceTurnTiming.logArea)]") }
     }
 
+    func testLaunchTargetAcceptsBothCoreActionForms() {
+        for launch in [#""com.apple.Preferences""#, #"{"bundle":"com.apple.Preferences","fresh":true}"#] {
+            let arguments = #"{"actions":[{"launch":\#(launch)}]}"#
+            XCTAssertEqual(VoiceTurnTarget.fromToolCall(name: "do", arguments: arguments),
+                           .appForeground(name: "Settings", bundleID: "com.apple.Preferences"))
+            let typing = #"{"actions":[{"launch":\#(launch)},{"type":"hello"}]}"#
+            XCTAssertEqual(VoiceTurnTarget.fromToolCall(name: "do", arguments: typing),
+                           .screenText(expected: "hello", app: "com.apple.Preferences"))
+        }
+        for launch in [#"{"bundle":""}"#, #"{"bundle":17}"#, #"{"fresh":true}"#] {
+            XCTAssertNil(VoiceTurnTarget.fromToolCall(name: "do", arguments: #"{"actions":[{"launch":\#(launch)}]}"#))
+        }
+    }
+
+    func testObjectLaunchReadbackKeepsTheStringFormEffectChecks() {
+        let readback = """
+        app: Settings (com.apple.Preferences)   read: 2026-11-27T01:00:00Z (60 ms)
+        elements (1):
+         1 Heading "Settings" [0,0,100,40]
+        """
+        for launch in [#""com.apple.Preferences""#, #"{"bundle":"com.apple.Preferences","fresh":true}"#] {
+            let arguments = #"{"actions":[{"launch":\#(launch)}]}"#
+            for (output, expected) in [
+                (readback, true),
+                (readback.replacingOccurrences(of: "Settings (com.apple.Preferences)", with: "Calculator (com.apple.calculator)"), false),
+                ("not_sent: launch was refused.\n" + readback, false),
+                ("screen_changed: false\n" + readback, false),
+            ] {
+                XCTAssertEqual(VoiceTurnTiming.didTakeEffect(name: "do", arguments: arguments,
+                               actionHost: .phoneLocal, state: .done, output: output), expected, launch)
+            }
+        }
+    }
+
+    func testObjectLaunchWithoutTranscriptRecordsConfirmedTarget() async throws {
+        let time = FakeTime()
+        let arguments = #"{"actions":[{"launch":{"bundle":"com.apple.Preferences","fresh":true}}]}"#
+        let (voice, getLink) = makeModel(time: time, phoneTool: { name, sent in
+            XCTAssertEqual(name, "do")
+            XCTAssertEqual(sent, arguments)
+            await time.clock.sleep(.milliseconds(160))
+            return (
+                """
+                app: Settings (com.apple.Preferences)   read: 2026-11-27T01:00:00Z (60 ms)
+                screen_changed: true (the elements changed)
+                elements (1):
+                 1 Heading "Settings" [0,0,100,40]
+                """, false, Data("settings".utf8)
+            )
+        })
+        defer { voice.stop() }
+        XCTAssertTrue(voice.setBridge(BridgeStub.address))
+        voice.muted = true
+        await voice.start(microphone: false)
+        let link = getLink()
+        link.play(["type": "session.created"])
+        voice.say(pcm24k: Data(repeating: 0, count: 4_800))
+        link.play(["type": "conversation.item.added", "item": ["role": "user"]])
+        await time.advance(0.10)
+        link.play(
+            ["type": "response.created", "response": ["id": "object-launch"]],
+            ["type": "response.output_item.done", "item": ["type": "function_call", "call_id": "object-launch", "name": "do", "arguments": arguments]],
+            ["type": "response.done", "response": ["id": "object-launch"]]
+        )
+        await time.advance(0.16)
+        XCTAssertEqual(voice.clock.target, .appForeground(name: "Settings", bundleID: "com.apple.Preferences"))
+        XCTAssertEqual(voice.clock.ms(.firstEffectiveAction), 100)
+        XCTAssertEqual(voice.clock.ms(.targetConfirmed), 260)
+    }
+
     func testPhoneDirectSilentTurnLogsCompleteTimelineAndAnnotations() async throws {
         var provider = CustomProvider(name: "Direct Test", endpoints: [CustomEndpoint(url: DirectVoiceTimingStub.baseURL)], model: "gpt-realtime-2.1")
         provider.liveVoice = true
