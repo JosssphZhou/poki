@@ -19,8 +19,36 @@ workflows:
           echo "$HOME/.cargo/bin" >> "$CM_ENV"
           rustup default stable
           rustup target add aarch64-apple-ios
-          if ! xcrun metal --version >/dev/null 2>&1; then xcodebuild -downloadComponent MetalToolchain; fi
-          xcrun metal --version
+          sudo -n xcodebuild -runFirstLaunch || true
+          if ! xcrun --no-cache metal --version >/dev/null 2>&1; then
+            sudo -n xcodebuild -downloadComponent MetalToolchain || xcodebuild -downloadComponent MetalToolchain
+            xcrun --kill-cache || true
+          fi
+          if ! xcrun --no-cache metal --version >/dev/null 2>&1; then
+            xcodebuild -showComponent MetalToolchain || true
+            DMG=$(find /System/Library/AssetsV2/com_apple_MobileAsset_MetalToolchain -name "*.dmg" 2>/dev/null | head -n 1 || true)
+            if [ -n "$DMG" ]; then
+              sudo -n xcodebuild -importComponent "$DMG" || xcodebuild -importComponent "$DMG" || true
+              xcrun --kill-cache || true
+            fi
+          fi
+          if ! xcrun --no-cache metal --version >/dev/null 2>&1; then
+            DMG=$(find /System/Library/AssetsV2/com_apple_MobileAsset_MetalToolchain -name "*.dmg" 2>/dev/null | head -n 1 || true)
+            if [ -n "$DMG" ]; then
+              MNT=$(mktemp -d)
+              if hdiutil attach -nobrowse -noautoopen -readonly -mountpoint "$MNT" "$DMG"; then
+                find "$MNT" -maxdepth 3 || true
+                TC=$(find "$MNT" -maxdepth 3 -name "*.xctoolchain" -type d | head -n 1 || true)
+                if [ -n "$TC" ]; then
+                  sudo -n mkdir -p /Library/Developer/Toolchains
+                  sudo -n cp -R "$TC" /Library/Developer/Toolchains/
+                  xcrun --kill-cache || true
+                fi
+                hdiutil detach "$MNT" || true
+              fi
+            fi
+          fi
+          xcrun --no-cache metal --version
           rustc --version
           cargo --version
       - name: PokiLauncher (Rust static library for the phone)
