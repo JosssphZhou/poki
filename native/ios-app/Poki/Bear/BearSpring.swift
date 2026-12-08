@@ -118,7 +118,10 @@ struct BearPoseFilter {
           && headYaw.settled && headPitch.settled && headRoll.settled
           && gazeX.settled && gazeY.settled
           && shoulders.settled && arms.settled && raise.settled
-          && bend.settled && reach.settled && faces.allSatisfy(\.settled))
+          && bend.settled && reach.settled && scratch.settled && rub.settled
+          && work.settled && tap.settled && lowerL.settled && lowerR.settled
+          && smile.settled && shut.settled && mouth.settled && sparkles.settled
+          && faces.allSatisfy(\.settled))
     }
 
     mutating func reset(to pose: BearIdle.Pose, at now: TimeInterval) {

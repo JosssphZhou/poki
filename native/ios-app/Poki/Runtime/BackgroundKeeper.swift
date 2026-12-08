@@ -1,7 +1,6 @@
 import AVFoundation
 import CoreLocation
 import Foundation
-import UIKit
 
 /// Keeps Poki running in the background while it is on, so the relay connection and the launcher stay
 /// up. Silent audio does it; location is the backup only when it is needed: while a pairing waits in
@@ -50,52 +49,11 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
     /// Set by Setup's first request, so the Always Allow prompt follows While Using at once and the
     /// owner answers both in one place, one time.
     private var upgradeAfterFirstAnswer = false
-    /// The Always Allow prompt is up, or was answered and the answer is not read yet.
-    private var awaitingAlways = false
-    /// Counts each time a request ended short of Always (While Using, Don't Allow, or the upgrade
-    /// turned down), and each time Settings took Always away: Setup shows its Choose Always popup then.
-    private(set) var endedShortOfAlways = 0
-    private var activeWatch: NSObjectProtocol?
-
     /// Setup's button, and nothing else, asks for location: no prompt comes up by itself later.
     func requestPermission() {
-        if authorization == .notDetermined {
-            upgradeAfterFirstAnswer = true
-            manager.requestWhenInUseAuthorization()
-        } else if !askAlways() {
-            endedShortOfAlways += 1
-        }
-    }
-
-    /// Asks for the upgrade when iOS still offers its prompt. False when it does not.
-    @discardableResult private func askAlways() -> Bool {
-        guard authorization == .authorizedWhenInUse, !askedAlways else { return false }
-        askedAlways = true
-        UserDefaults.standard.set(true, forKey: "background.askedAlways")
-        awaitingAlways = true
-        watchAnswer()
-        manager.requestAlwaysAuthorization()
-        // iOS may not show the prompt at all; then nothing makes Poki inactive and active again.
-        Task { try? await Task.sleep(for: .seconds(1.5)); readAlwaysAnswer() }
-        return true
-    }
-
-    /// The Always Allow prompt makes Poki inactive while it is up. Kept for the life of the keeper.
-    private func watchAnswer() {
-        guard activeWatch == nil else { return }
-        activeWatch = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(0.8))
-                self?.readAlwaysAnswer()
-            }
-        }
-    }
-
-    /// The upgrade prompt is gone: Keep Only While Using leaves the status as it was, with no callback.
-    private func readAlwaysAnswer() {
-        guard awaitingAlways, UIApplication.shared.applicationState == .active else { return }
-        awaitingAlways = false
-        if !always { endedShortOfAlways += 1 }
+        guard authorization == .notDetermined else { return }
+        upgradeAfterFirstAnswer = true
+        manager.requestWhenInUseAuthorization()
     }
 
     /// Who wants Poki kept running: the session (Poki is on) and Screen History, each on its own.
@@ -169,6 +127,7 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
     /// Silent audio could not hold Poki up (it would be suspended): location stands in until it can.
     private(set) var audioLost = false
     private var interruption: NSObjectProtocol?
+    private var audioRecovery: Task<Void, Never>?
 
     private func startAudio() {
         do { try audio.start(); setAudioLost(false) } catch { setAudioLost(true) }
@@ -200,22 +159,46 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
             Task { @MainActor in
                 guard let self, self.isOn, !self.audioPaused else { return }
                 switch type {
-                case .began: self.setAudioLost(true)
+                case .began:
+                    self.audioRecovery?.cancel()
+                    self.setAudioLost(true)
                 case .ended:
                     // KeepAlive restarts its engine on its own; check a moment later.
-                    try? await Task.sleep(for: .seconds(1))
-                    if self.audio.isOn { self.setAudioLost(false) } else { self.audio.stop(); self.startAudio() }
+                    self.scheduleAudioRecovery { [weak self] in
+                        guard let self else { return }
+                        if self.audio.isOn { self.setAudioLost(false) } else { self.audio.stop(); self.startAudio() }
+                    }
                 @unknown default: break
                 }
             }
         }
     }
 
+    @discardableResult
+    func scheduleAudioRecovery(
+        wait: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .seconds(1)) },
+        recover: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never> {
+        audioRecovery?.cancel()
+        let task = Task { @MainActor in
+            await wait()
+            guard !Task.isCancelled else { return }
+            recover()
+        }
+        audioRecovery = task
+        return task
+    }
+
     /// A voice conversation needs the audio session for the microphone; the voice-chat session keeps
     /// Poki running meanwhile. The silent audio comes back when it ends, if Poki is still on.
     /// While a voice conversation holds the audio session (it keeps Poki running itself).
     private var audioPaused = false
-    func pauseAudio() { audioPaused = true; audio.stop() }
+    func pauseAudio() {
+        audioRecovery?.cancel()
+        audioRecovery = nil
+        audioPaused = true
+        audio.stop()
+    }
     func resumeAudio() {
         audioPaused = false
         guard isOn else { return }
@@ -223,6 +206,8 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
     }
 
     private func finish() {
+        audioRecovery?.cancel()
+        audioRecovery = nil
         guard isOn else { return }
         isOn = false
         watchMoves(false)
@@ -278,17 +263,15 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
         Task { @MainActor in
-            let before = self.authorization
             self.authorization = status
             // Setup's first answer was While Using: iOS's Always Allow prompt follows at once.
             if self.upgradeAfterFirstAnswer, status != .notDetermined {
                 self.upgradeAfterFirstAnswer = false
-                if !self.askAlways(), status != .authorizedAlways { self.endedShortOfAlways += 1 }
-            } else if self.awaitingAlways, status == .authorizedAlways {
-                self.awaitingAlways = false
-            } else if before == .authorizedAlways, status != .authorizedAlways, status != .notDetermined {
-                // Always taken away in Settings.
-                self.endedShortOfAlways += 1
+                if status == .authorizedWhenInUse, !self.askedAlways {
+                    self.askedAlways = true
+                    UserDefaults.standard.set(true, forKey: "background.askedAlways")
+                    manager.requestAlwaysAuthorization()
+                }
             }
             // Always Allow taken away while location was running: it stops, so no indicator shows.
             if !self.always { self.stopLocation() }

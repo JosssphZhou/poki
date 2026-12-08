@@ -27,6 +27,10 @@ enum MemorySourceUITestFixture {
 
     static func installIfRequested() {
         let args = ProcessInfo.processInfo.arguments
+        if args.contains("-pokiUITestArchivedContinuation918") {
+            installArchivedContinuationFixture()
+            return
+        }
         let searchFixture = args.contains("-pokiUITestConversationSearch")
         guard args.contains("-pokiUITestMemorySource") || searchFixture else { return }
         let defaults = UserDefaults.standard
@@ -92,6 +96,44 @@ enum MemorySourceUITestFixture {
             assertionFailure("Memory source UI fixture failed to seed: \(error)")
         }
     }
+    /// Adapted from Dreaminmaster/poki commit 62ef6c2 for issue #918.
+    /// Two synthetic sessions in the dedicated UI-test app container.
+    /// Only enabled explicitly on the fresh test simulator.
+    private static func installArchivedContinuationFixture() {
+        let defaults = UserDefaults.standard
+        defaults.set("details", forKey: "pokiScreen")
+        defaults.removeObject(forKey: "pokiDraft")
+        defaults.set(FirstRun.Record.done.rawValue, forKey: FirstRun.key)
+        defaults.set(true, forKey: SessionStore.archivedEarlierKey)
+        let provider = CustomProviders.upsert(CustomProvider(
+            endpoints: [CustomEndpoint(url: "https://archive-routing-fixture.test/v1", api: .chatCompletions)],
+            model: "archive-routing-fixture"
+        ))
+        ModelKeys.selectedProvider = .custom
+        ModelKeys.selectedModel = CustomProviders.choiceID(provider.id, provider.model)
+        URLProtocol.registerClass(ArchivedContinuation918ModelProtocol.self)
+        let folder = SessionStore.defaultFolder
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let now = Date()
+            let first = SavedSession(id: "poki-uitest-918-a", kind: .poki,
+                title: "Synthetic task A WiFi", started: now.addingTimeInterval(-3600), updated: now.addingTimeInterval(-1800),
+                live: true, outcome: nil,
+                entries: [ChatEntry(.you("Synthetic task A WiFi", delivered: true)), ChatEntry(.plan([])),
+                          ChatEntry(.step("Synthetic receipt A only", ok: true))], calls: [], archived: now)
+            let second = SavedSession(id: "poki-uitest-918-b", kind: .poki,
+                title: "Synthetic task B Notes", started: now.addingTimeInterval(-900), updated: now,
+                live: true, outcome: nil,
+                entries: [ChatEntry(.you("Synthetic task B Notes", delivered: true)), ChatEntry(.plan([])),
+                          ChatEntry(.step("Synthetic receipt B only", ok: true))], calls: [])
+            for session in [first, second] {
+                try JSONEncoder().encode(session).write(to: folder.appendingPathComponent(session.id + ".json"), options: .atomic)
+            }
+        } catch {
+            assertionFailure("Synthetic archive routing fixture failed: \(error)")
+        }
+    }
+
 }
 
 final class MemorySourceLiveModelProtocol: URLProtocol {
@@ -133,6 +175,48 @@ final class MemorySourceLiveModelProtocol: URLProtocol {
         heartbeat?.cancel()
         heartbeat = nil
     }
+}
+
+final class ArchivedContinuation918ModelProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host() == "archive-routing-fixture.test"
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        // Match FakeCompletions.text in the passing hosted ChatHarness test:
+        // a complete Chat Completions event including created/model metadata
+        // and a terminal finish_reason, followed by the SSE terminator.
+        // Run #62 reached this model route but the previous partial fixture
+        // stream ended without a finish_reason recognized by the client.
+        let chunk: [String: Any] = [
+            "id": "chatcmpl-archive-routing-fixture",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "archive-routing-fixture",
+            "choices": [["index": 0,
+                         "delta": ["role": "assistant", "content": "Synthetic routing probe reply."],
+                         "finish_reason": "stop"]]
+        ]
+        guard let url = request.url,
+              request.httpMethod == "POST",
+              url.path.hasSuffix("/chat/completions"),
+              let json = try? JSONSerialization.data(withJSONObject: chunk) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        let payload = Data(("data: " + String(decoding: json, as: UTF8.self) + "\n\ndata: [DONE]\n\n").utf8)
+        guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                  headerFields: ["Content-Type": "text/event-stream", "Cache-Control": "no-cache",
+                                 "Content-Length": String(payload.count)]) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        print("Archive routing synthetic model request: POST /chat/completions; terminal SSE fixture")
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: payload)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
 
 #endif

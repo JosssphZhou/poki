@@ -70,6 +70,12 @@ Check the new note in Notes: the title must be "Poki Demo" and the body must con
 
 **Will Poki change things on my iPhone, and does it ask first?** Poki works in your real apps and does what you ask, including sending messages, and the screen contents go to the model service you set up. Payments, deletions in menus and confirmation dialogs, and actions in Wallet always need your confirmation. When full screen details are unavailable (for example, a voice tap using only a button name), matching deletions also ask for confirmation. For other sensitive steps, such as sending a message or typing a password, you choose in `Settings > Approvals` how Poki asks, or whether it asks. See [Known issues](#known-issues).
 
+### Open Approvals while composing a message
+
+If the keyboard or dictation covers the chat controls, dismiss the keyboard or stop dictation. Open the conversations drawer, tap **Settings**, then open **Approvals** under **Safety and Access**. After first-run setup, you can also open `poki://approvals` on the iPhone, for example from a Shortcuts action that opens a URL. The link opens the page without changing your approval settings.
+
+If you are using an outside agent, open that page yourself on the iPhone. The agent can give you the link, and approval changes stay in Poki's settings.
+
 ## Update Poki
 
 - **On the iPhone.** Open Poki's signing and updates page: `Settings > Signing & Updates` in current builds. Older builds may place it under Connection. When a newer build is out, the page offers to download and install it. If it asks you to sign in first, Poki was installed from a computer and the iPhone does not have your Apple Account yet. Sign in with the account you installed with, or update from the computer instead.
@@ -97,6 +103,32 @@ You can also call Poki without opening it: press and hold the Action Button to t
 
 More limits, with test results, are in [Verification and known limits](verification.md).
 
+### Use Local Connection with Clash for iOS
+
+In Clash for iOS, use the settings for your active configuration.
+
+1. Open **Configuration Center** and tap the info button next to the active configuration.
+2. Open **Inbound** and tap **Loopback Address**. Clash TestFlight **1.0.20 (237)** was verified to open **Tunnel Address > Loopback Address** directly.
+3. If the row opens **VPN & Routing**, go to **Advanced > Tunnel Address > Loopback Address**. If your version has neither entry, use the YAML method below.
+4. Select **Override**, add `10.7.0.1`, and tap **Save**.
+5. Reconnect Clash and retry **Local Connection** in Poki.
+
+**Override Range / Coverage** controls the TUN routing range (`route-address`). Enter the Poki address in **Loopback Address**.
+
+Alternatively, edit the active profile's source YAML:
+
+```yaml
+tun:
+  loopback-address:
+    - 10.7.0.1
+```
+
+If the profile already defines `tun` or `loopback-address`, merge the address into the existing section or list. Save the profile, disconnect Clash, and reconnect it. Then open Poki's **Settings > Setup > Local Connection** and retry.
+
+If the connection still fails, check **More > Connection Behavior > VPN** in Clash. If local TCP fails repeatedly while **Include All Networks** is enabled, you can test with it off and reconnect. Check whether a Clash module overrides that setting.
+
+Clash automatically adds a host route for the IPv4 loopback address. The address sends connections back to the iPhone itself. For routing details and the effects on IPv6, see [Clash's loopback documentation](https://clash.md/zh/guide/config/inbound). The report in [#873](https://github.com/JosssphZhou/poki/issues/873) verified local HTTP loopback with Clash 1.0.20 (235) on a physical iPhone.
+
 ### Start automation after a restart with Clash Mi
 
 If Poki shows **Turn On Loopback** after an iPhone restart even though Clash Mi is connected, use LocalDevVPN for the first startup of automation.
@@ -109,6 +141,14 @@ If Poki shows **Turn On Loopback** after an iPhone restart even though Clash Mi 
 If Poki shows **Enter Your Passcode Next** when you turn on automation or run the first task, tap **Continue**. If Poki is waiting for confirmation and the alert does not appear, open **Settings > Setup** and tap **Continue** there. Enter your iPhone passcode when iOS asks.
 
 Poki needs to reach the iPhone's developer services to mount the developer disk image after a restart. Once the image is mounted, Poki can use it for local automation. If the prompt returns after the next restart, repeat these steps. If the switch still fails, open **Settings > Advanced > Diagnostics** and compare the **Reflected RemotePairing** results with each VPN.
+
+### Recover from a developer image mounted by Xcode
+
+If an automation task on iOS 18 fails with `developer_framework_unavailable` and names `lib_TestingInterop.dylib`, check whether Xcode or another developer tool recently connected to the iPhone. Poki Setup can copy its developer image into Poki while another image remains mounted. Reinstalling Poki does not clear the mounted image.
+
+If Poki Setup has already copied its image, disconnect the USB cable, restart and unlock the iPhone, and reconnect the VPN used for Local Connection. Open Poki and start a task to trigger the runner's image preparation. The Developer Disk Image page can show that the image is downloaded before the runner has made its tools available.
+
+This recovery worked for the iOS 18.7.3 and Xcode 26.3 combination reported in [#852](https://github.com/JosssphZhou/poki/issues/852).
 
 ## Roadmap
 

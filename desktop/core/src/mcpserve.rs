@@ -374,6 +374,9 @@ async fn send_on(phone: &Phone, body: &Value) -> std::result::Result<(Value, Opt
             let status = res.status().as_u16();
             // The relay's own 503 (phone offline) means nothing reached the phone.
             if status == 503 { return Err((false, Error::msg("The relay says the phone is offline."))); }
+            // An expired access token is refused by the relay itself: the way is opened again, which
+            // refreshes the token without asking the owner.
+            if status == 401 { return Err((false, Error::msg("The relay's access token expired."))); }
             (status, session, res.text().await.map_err(|e| (true, e.into()))?)
         }
         Way::Simulator { io, .. } => {
@@ -440,6 +443,25 @@ mod tests {
         drop(closed);
         let refused = send_on(&relay(format!("http://127.0.0.1:{port}/mcp")), &body).await;
         assert!(matches!(refused, Err((false, _))), "a refused connect is never sent");
+    }
+
+    #[tokio::test]
+    async fn an_expired_relay_token_reports_nothing_sent_so_the_way_is_opened_again() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let relay = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await.unwrap();
+            let body = r#"{"error":"invalid_token"}"#;
+            let response = format!("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        let phone = Phone { way: Arc::new(Way::Relay { url, token: "expired".into() }), session: None, tools: vec![], instructions: None };
+        let answer = send_on(&phone, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call"})).await;
+        assert!(matches!(answer, Err((false, _))), "the relay refused the token before the phone saw the call");
+        relay.await.unwrap();
     }
 
     #[test]

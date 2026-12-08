@@ -213,7 +213,7 @@ pub async fn install(app: AppHandle, state: State<'_, Shared>, udid: Option<Stri
     }
     let r = reporter(&app, "install");
     let opts = setup::Options { udid, ipa: ipa.map(Into::into), signing_zip: None, wait: None, hand_off, seed_ddi: true, test_build, close_poki: close_poki.unwrap_or(false) };
-    let result = with_signer(&state, async |s| setup::run(s, opts, &r).await).await;
+    let result = with_signer(&state, async |s| Box::pin(setup::run(s, opts, &r)).await).await;
     *state.busy.lock().await = false;
     let done = result?;
     let handoff = done.handoff.as_ref().map(|s| s.handoff.clone());
@@ -233,7 +233,7 @@ pub fn records() -> R<Vec<keeper::Record>> { Ok(keeper::all()?) }
 #[tauri::command]
 pub async fn renew(app: AppHandle, state: State<'_, Shared>, udid: String) -> R<keeper::Record> {
     let r = reporter(&app, "renew");
-    with_signer(&state, async |s| setup::renew(s, &udid, &r).await).await
+    with_signer(&state, async |s| Box::pin(setup::renew(s, &udid, &r)).await).await
 }
 
 #[tauri::command]

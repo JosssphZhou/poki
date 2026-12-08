@@ -3,6 +3,7 @@ import SwiftUI
 
 enum BearOutfit: Int, CaseIterable, Codable, Identifiable {
     case winterKnit = 1, fieldAgent, artist, scholar, chef, party, king, baseball, apprentice, vacation, pilot, sweetheart
+    case astronaut, detective, pirate, samurai, barista, diver, firefighter, gardener, cyberGeek, gentleman
 
     var id: Int { rawValue }
 
@@ -25,6 +26,16 @@ enum BearOutfit: Int, CaseIterable, Codable, Identifiable {
         case .vacation: "Summer Holiday"
         case .pilot: "Pilot"
         case .sweetheart: "Sweetheart"
+        case .astronaut: "Astronaut"
+        case .detective: "Detective"
+        case .pirate: "Pirate"
+        case .samurai: "Samurai"
+        case .barista: "Barista"
+        case .diver: "Diver"
+        case .firefighter: "Firefighter"
+        case .gardener: "Gardener"
+        case .cyberGeek: "Cyber Geek"
+        case .gentleman: "Gentleman"
         }
     }
 
@@ -42,6 +53,16 @@ enum BearOutfit: Int, CaseIterable, Codable, Identifiable {
         case (.vacation, .headwear): Piece(asset: "sunglasses", name: "Sunglasses")
         case (.pilot, .headwear): Piece(asset: "goggles", name: "Flying Cap")
         case (.sweetheart, .headwear): Piece(asset: "hair_bow", name: "Hair Bow")
+        case (.astronaut, .headwear): Piece(asset: "astronaut_helmet", name: "Space Helmet")
+        case (.detective, .headwear): Piece(asset: "deerstalker", name: "Detective Cap")
+        case (.pirate, .headwear): Piece(asset: "pirate_hat", name: "Captain Hat")
+        case (.samurai, .headwear): Piece(asset: "kabuto", name: "Samurai Helmet")
+        case (.barista, .headwear): Piece(asset: "barista_cap", name: "Barista Cap")
+        case (.diver, .headwear): Piece(asset: "snorkel_mask", name: "Dive Mask")
+        case (.firefighter, .headwear): Piece(asset: "fire_helmet", name: "Fire Helmet")
+        case (.gardener, .headwear): Piece(asset: "straw_hat", name: "Straw Hat")
+        case (.cyberGeek, .headwear): Piece(asset: "vr_visor", name: "Tech Visor")
+        case (.gentleman, .headwear): Piece(asset: "top_hat", name: "Mini Top Hat")
 
         case (.winterKnit, .clothes): Piece(asset: "sweater", name: "Knit Sweater")
         case (.fieldAgent, .clothes): Piece(asset: "tech_hoodie", name: "Field Jacket")
@@ -55,6 +76,16 @@ enum BearOutfit: Int, CaseIterable, Codable, Identifiable {
         case (.vacation, .clothes): Piece(asset: "aloha_shirt", name: "Holiday Shirt")
         case (.pilot, .clothes): Piece(asset: "flight_jacket", name: "Flight Jacket")
         case (.sweetheart, .clothes): Piece(asset: "sweet_cardigan", name: "Heart Cardigan")
+        case (.astronaut, .clothes): Piece(asset: "space_suit", name: "Space Suit")
+        case (.detective, .clothes): Piece(asset: "trench_cape", name: "Trench Cape")
+        case (.pirate, .clothes): Piece(asset: "captain_coat", name: "Captain Coat")
+        case (.samurai, .clothes): Piece(asset: "haori", name: "Samurai Haori")
+        case (.barista, .clothes): Piece(asset: "coffee_apron", name: "Coffee Apron")
+        case (.diver, .clothes): Piece(asset: "wetsuit", name: "Wetsuit")
+        case (.firefighter, .clothes): Piece(asset: "rescue_coat", name: "Rescue Coat")
+        case (.gardener, .clothes): Piece(asset: "overalls", name: "Garden Overalls")
+        case (.cyberGeek, .clothes): Piece(asset: "tech_bomber", name: "Tech Bomber")
+        case (.gentleman, .clothes): Piece(asset: "tuxedo", name: "Mini Tuxedo")
         }
     }
 
@@ -72,6 +103,16 @@ enum BearOutfit: Int, CaseIterable, Codable, Identifiable {
         case .vacation: BearOutfitColors(primary: 0xFA7A6E, accent: 0xFFD16B)
         case .pilot: BearOutfitColors(primary: 0xA8734F, accent: 0xFCF5E8)
         case .sweetheart: BearOutfitColors(primary: 0xF58FB3, accent: 0xE0578A)
+        case .astronaut: BearOutfitColors(primary: 0xF4F6FA, accent: 0xFF8450)
+        case .detective: BearOutfitColors(primary: 0xCFA67A, accent: 0x5C8A6E)
+        case .pirate: BearOutfitColors(primary: 0x334E7B, accent: 0xF5C156)
+        case .samurai: BearOutfitColors(primary: 0x2C6E6B, accent: 0xF7CA63)
+        case .barista: BearOutfitColors(primary: 0x4E8C6F, accent: 0xF6E7CE)
+        case .diver: BearOutfitColors(primary: 0x35A7B8, accent: 0xFFCB57)
+        case .firefighter: BearOutfitColors(primary: 0xE5564C, accent: 0xFFD45E)
+        case .gardener: BearOutfitColors(primary: 0x78B388, accent: 0xF7D168)
+        case .cyberGeek: BearOutfitColors(primary: 0x7D8CA3, accent: 0x56D8F5)
+        case .gentleman: BearOutfitColors(primary: 0x343B4E, accent: 0xF2C96B)
         }
     }
 
@@ -150,16 +191,18 @@ final class BearWardrobe {
         var headwearColors: [BearOutfit: BearOutfitColors]?
     }
 
-    static let shared = BearWardrobe()
+    static let shared = BearWardrobe(defaults: .standard)
     static let defaultsKey = "poki.bear.wardrobe"
+    private let defaults: UserDefaults
     private var saved: Saved {
-        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(saved), forKey: Self.defaultsKey) }
+        didSet { defaults.set(try? JSONEncoder().encode(saved), forKey: Self.defaultsKey) }
     }
     private let models = NSCache<NSString, Entity>()
     private let thumbnails = NSCache<NSString, UIImage>()
 
-    private init() {
-        saved = UserDefaults.standard.data(forKey: Self.defaultsKey)
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        saved = defaults.data(forKey: Self.defaultsKey)
             .flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
         models.countLimit = 6
     }

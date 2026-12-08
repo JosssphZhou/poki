@@ -150,12 +150,20 @@ struct HistoryPage: View {
             return
         }
         #endif
-        await capture.tidy()
-        let kept = capture.enabled ? await HistoryStore.shared.recent() : []
-        let steps = BacktapeActivity.entries()
-        let entries = steps.isEmpty ? kept : (kept + steps).sorted { $0.at > $1.at }
-        layout = BacktapeLayout.build(entries)
+        guard let replacement = await Self.loadLayout(read: {
+            await capture.tidy()
+            let kept = capture.enabled ? await HistoryStore.shared.recent() : []
+            let steps = BacktapeActivity.entries()
+            return steps.isEmpty ? kept : (kept + steps).sorted { $0.at > $1.at }
+        }), !Task.isCancelled else { return }
+        layout = replacement
         loaded = true
+    }
+
+    static func loadLayout(read: () async -> [HistoryEntry]) async -> BacktapeLayout? {
+        let entries = await read()
+        guard !Task.isCancelled else { return nil }
+        return BacktapeLayout.build(entries)
     }
 
     #if DEBUG
@@ -188,11 +196,16 @@ struct HistoryPage: View {
 struct ScreenHistorySettingsView: View {
     @ObservedObject private var capture = HistoryCapture.shared
     @ObservedObject private var lock = HistoryLock.shared
-    @State private var size: (entries: Int, bytes: Int64) = (0, 0)
+    @State private var size: (entries: Int, bytes: Int64, hasContent: Bool) = (0, 0, false)
+    private let store: HistoryStore
     @State private var clearing = false
     @State private var cleared = 0
     @State private var needsShortcut = false
     @State private var warnsRisk = false
+
+    init(store: HistoryStore = .shared) {
+        self.store = store
+    }
 
     /// The switch, with the shortcut's check, and the warning first on an iPhone without Face ID or
     /// Touch ID (the owner, Nov 21 2026: Senses is not available there until it is acknowledged).
@@ -307,14 +320,14 @@ struct ScreenHistorySettingsView: View {
                 } label: {
                     Text("Clear History").frame(maxWidth: .infinity)
                 }
-                .disabled(size.entries == 0 || lock.asking)
+                .disabled(!size.hasContent || lock.asking)
                 .accessibilityIdentifier("screenHistory.clear")
             }
         }
         .navigationTitle(AppLocalization.text("Screen History"))
         .navigationBarTitleDisplayMode(.inline)
         .sensoryFeedback(.success, trigger: cleared)
-        .task(id: capture.changes) { size = await HistoryStore.shared.size() }
+        .task(id: capture.changes) { size = await store.size() }
         .alert(isPresented: $warnsRisk) {
             Alert(title: HistoryRiskText.title, message: HistoryRiskText.body,
                   primaryButton: .destructive(Text("Turn On Anyway")) {

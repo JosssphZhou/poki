@@ -703,9 +703,9 @@ pub async fn run(signer: &mut Signer, opts: Options, reporter: &Reporter) -> Res
     let installed = existing.into_iter().find(|app| app.bundle_id == built.bundle_id);
     let upgrade = installed.is_some();
     install_after_close_check(
-        installed.map(|app| make_sure_poki_is_closed(&phone, app.path, opts.close_poki, reporter)),
-        device::install::install_profiles(&phone, &built.profiles, reporter),
-        device::install::install_ipa(&phone, &built.ipa, upgrade, reporter),
+        installed.map(|app| Box::pin(make_sure_poki_is_closed(&phone, app.path, opts.close_poki, reporter))),
+        Box::pin(device::install::install_profiles(&phone, &built.profiles, reporter)),
+        Box::pin(device::install::install_ipa(&phone, &built.ipa, upgrade, reporter)),
     ).await?;
 
     reporter.step("pairing_file", "Giving Poki its pairing file");
@@ -800,6 +800,17 @@ async fn install_after_close_check(
 mod install_tests {
     use super::*;
     use std::cell::Cell;
+
+    /// The app polls this future through Tauri's invoke handler, whose frame on the main thread
+    /// (1 MiB on Windows) holds a few copies of it. Holding the three install steps inline made it
+    /// three times larger and overflowed that stack at startup (#853).
+    #[test]
+    #[allow(unreachable_code)]
+    fn the_install_future_stays_small() {
+        fn size<F: Future>(_: impl FnOnce() -> F) -> usize { std::mem::size_of::<F>() }
+        let run = size(|| run(unreachable!(), unreachable!(), unreachable!()));
+        assert!(run < 32 * 1024, "setup::run's future is {run} bytes");
+    }
 
     #[tokio::test]
     async fn only_a_permitted_upgrade_replaces_profiles_and_ipa() {

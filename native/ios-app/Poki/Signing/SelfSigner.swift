@@ -89,7 +89,7 @@ final class SelfSigner {
     /// A free Apple Account's team signed the installed Poki: its profile lasts 7 days, so Poki keeps
     /// opening past that only when it renews itself, signed in to the Apple Account here.
     var freeSigning: Bool = SelfSigner.installedFreeSigning
-    nonisolated static let installedFreeSigning: Bool = installedProfileIsFree() ?? screenshotFreeSigning
+    nonisolated static var installedFreeSigning: Bool { installedProfileIsFree() ?? screenshotFreeSigning }
     /// Poki Setup put Poki on this phone just now: its signing key still waited in the container at
     /// this launch (`start()` takes it into the Keychain and deletes the file).
     let handedAtLaunch = FileManager.default.fileExists(atPath: SelfSigner.handedIdentity.path)
@@ -98,6 +98,9 @@ final class SelfSigner {
 
     /// The phone's own services (10.7.0.1 and the pairing file), when the loopback answers.
     var phone: () -> [String: Any]? = { nil }
+    var ensurePhoneConnection: ((Bool) async -> Bool)?
+    var loopbackRecoveryAttempted: () -> Bool = { false }
+    private var checkingPhoneConnection = false
     /// Why `phone()` has nothing (ESP-448).
     var whyUnreachable: () -> Unreachable = { .loopback }
     enum Unreachable { case unpaired, loopback, cellular }
@@ -501,7 +504,7 @@ final class SelfSigner {
         return await task.value
     }
 
-    private var canPrepare: Bool { installFinish == .idle && signedIn && phone() != nil }
+    private var canPrepare: Bool { installFinish == .idle && signedIn && !checkingPhoneConnection }
 
     /// Prepares what is due, by itself: an update when there is a newer Poki, a refresh when
     /// the installed profile is close to expiring. Never installs.
@@ -538,10 +541,10 @@ final class SelfSigner {
     }
 
     func prepare(kind: String, automatic: Bool = false) async {
-        guard var request = phone() else {
-            lastError = unreachable
-            return
-        }
+        guard installFinish == .idle, working == nil, !checkingPhoneConnection else { return }
+        let account = status?.apple_id
+        guard var request = await connectedPhone(automatic: automatic) else { return }
+        guard installFinish == .idle, working == nil, status?.apple_id == account, !needsCode, !rateLimited else { return }
         request["op"] = "prepare"
         request["kind"] = kind
         request["automatic"] = automatic
@@ -573,20 +576,15 @@ final class SelfSigner {
 
     /// Installs the prepared build. iOS ends Poki when it lands; a notification brings it back.
     func install() async {
-        guard installFinish == .idle else { return }
+        guard installFinish == .idle, working == nil, !checkingPhoneConnection else { return }
         guard let p = next else { log.add("signing", "install tapped, but no build is ready"); return }
         log.add("signing", "install tapped: \(p.kind) \(p.version) (\(p.build))")
-        guard isIdle() else {
-            let why = busyReason() ?? ""
-            lastError = AppLocalization.text(LocalizedStringResource("Poki is running a task. Install when it has finished.")) + (why.isEmpty ? "" : " " + why)
-            log.add("signing", "install waits: \(why)")
-            return
-        }
-        guard var request = phone() else {
-            lastError = unreachable
+        guard canInstallNow() else { return }
+        guard var request = await connectedPhone(automatic: false) else {
             log.add("signing", "install: no loopback or pairing file")
             return
         }
+        guard installFinish == .idle, working == nil, next == p, canInstallNow() else { return }
         request["op"] = "install"
         request["manifest"] = Self.home.appendingPathComponent("ready/\(p.kind)/manifest.json").path
         let reopen = "nz.zheha.poki.signing.reopen"
@@ -637,6 +635,32 @@ final class SelfSigner {
     }
 
     // MARK: Helpers
+
+    private func canInstallNow() -> Bool {
+        if isIdle() { return true }
+        let why = busyReason() ?? ""
+        lastError = AppLocalization.text(LocalizedStringResource("Poki is running a task. Install when it has finished.")) + (why.isEmpty ? "" : " " + why)
+        log.add("signing", "install waits: \(why)")
+        return false
+    }
+
+    private func connectedPhone(automatic: Bool) async -> [String: Any]? {
+        guard !Task.isCancelled else { return nil }
+        let retryingOutage = loopbackRecoveryAttempted()
+        checkingPhoneConnection = true
+        defer { checkingPhoneConnection = false }
+        let connected = await ensurePhoneConnection?(automatic) ?? true
+        guard !Task.isCancelled else { return nil }
+        if connected, let request = phone() { return request }
+        if !automatic {
+            if whyUnreachable() == .unpaired || !loopbackRecoveryAttempted() {
+                lastError = unreachable
+            } else if retryingOutage {
+                lastError = LoopbackRecovery.retryHelp
+            }
+        }
+        return nil
+    }
 
     private var unreachable: String {
         switch whyUnreachable() {
@@ -870,10 +894,23 @@ final class SelfSigner {
     }
 
     /// Poki's own embedded.mobileprovision (a CMS envelope around a plist). Nil when it has none (simulator).
-    nonisolated static func installedProfile() -> [String: Any]? {
-        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
-              let data = try? Data(contentsOf: url) else { return nil }
-        return profilePlist(data)
+    nonisolated private static let profileLock = NSLock()
+    nonisolated(unsafe) private static var cachedProfile: (url: URL, modified: Date, values: [String: Any])?
+
+    nonisolated static func installedProfile(at url: URL? = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")) -> [String: Any]? {
+        guard let url else { return nil }
+        return profileLock.withLock {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let modified = attributes?[.modificationDate] as? Date
+            if let modified, let cachedProfile,
+               cachedProfile.url == url, cachedProfile.modified == modified { return cachedProfile.values }
+            guard let data = try? Data(contentsOf: url), let values = profilePlist(data) else {
+                cachedProfile = nil
+                return nil
+            }
+            cachedProfile = modified.map { (url, $0, values) }
+            return values
+        }
     }
 
     nonisolated static func profilePlist(_ data: Data) -> [String: Any]? {

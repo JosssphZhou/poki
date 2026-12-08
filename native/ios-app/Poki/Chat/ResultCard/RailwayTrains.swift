@@ -53,13 +53,12 @@ enum RailwayTrains {
 
     /// Normalizes model-provided fare strings (such as "¥1568起", "￥1,568 起", "1568起", "¥1568") into a
     /// consistent "元起" / "元" format at render time without depending on prompt output formatting.
-    static func normalizedFare(_ raw: String, preferStartingSuffix: Bool = false) -> String {
+    static func normalizedFare(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let match = trimmed.wholeMatch(of: farePattern.ignoresCase()) else { return trimmed }
         let amount = String(match.output.1).replacingOccurrences(of: ",", with: "")
-        let hasYuan = match.output.2 != nil
         let hasStarting = match.output.3 != nil
-        if hasStarting || (preferStartingSuffix && !hasYuan) {
+        if hasStarting {
             return "\(amount)元起"
         }
         return "\(amount)元"
@@ -81,14 +80,9 @@ struct RailwayTrainsList: View {
         trains.contains { $0.train.price != nil }
     }
 
-    private var prefersStartingSuffix: Bool {
-        trains.contains { $0.train.price?.contains("起") == true }
-    }
-
     var body: some View {
         let rows = trains
         let sharedFareWidth = hasAnyPrice ? fareColumnWidth : 0
-        let preferStarting = prefersStartingSuffix
         VStack(alignment: .leading, spacing: 0) {
             header(rows.first?.train)
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
@@ -99,7 +93,7 @@ struct RailwayTrainsList: View {
                         .opacity(touchesSelection ? 0 : 1)
                 }
                 let displayPrice = row.train.price.map {
-                    RailwayTrains.normalizedFare($0, preferStartingSuffix: preferStarting)
+                    RailwayTrains.normalizedFare($0)
                 }
                 TrainRow(
                     train: row.train,
@@ -161,11 +155,11 @@ private struct FareWidthKey: PreferenceKey {
     }
 }
 
-private enum TrainSlot: Hashable {
+enum TrainSlot: Hashable {
     case depart, middle, arrive, price, seats, note
 }
 
-private struct TrainSlotKey: LayoutValueKey {
+struct TrainSlotKey: LayoutValueKey {
     static let defaultValue: TrainSlot? = nil
 }
 
@@ -271,8 +265,9 @@ private struct TrainRow: View {
 
 /// Lays out a train row as four fixed blocks (depart, middle, arrive, fare) with a fixed gap before
 /// the trailing-aligned fare column. When the four blocks do not fit without cramping or truncating
-/// times, the fare moves to the trailing edge of the seats row.
-private struct TrainRowLayout: Layout {
+/// times, the fare moves to the trailing edge of the seats row. If the journey itself cannot fit,
+/// each information block gets its own full-width row so larger text does not overlap.
+struct TrainRowLayout: Layout {
     var minFareWidth: CGFloat
 
     private struct Placement {
@@ -327,6 +322,21 @@ private struct TrainRowLayout: Layout {
         let middleIdeal = middleView?.sizeThatFits(.unspecified) ?? .zero
         let arriveIdeal = arriveView?.sizeThatFits(.unspecified) ?? .zero
         let priceIdeal = priceView?.sizeThatFits(.unspecified) ?? .zero
+        let journeyNeeded = departIdeal.width + middleIdeal.width + arriveIdeal.width
+            + 2 * TrainRowMetrics.minColumnGap
+        if journeyNeeded > width {
+            var y: CGFloat = 0
+            for slot in [TrainSlot.depart, .middle, .arrive, .price, .seats, .note] {
+                guard let view = map[slot] else { continue }
+                let proposal = ProposedViewSize(width: width, height: nil)
+                let size = view.sizeThatFits(proposal)
+                if !frames.isEmpty { y += TrainRowMetrics.rowSpacing }
+                frames[slot] = (CGPoint(x: 0, y: y), proposal)
+                y += size.height
+            }
+            return Placement(totalSize: CGSize(width: width, height: y), frames: frames)
+        }
+
         let fareColumn = priceView != nil ? max(priceIdeal.width, minFareWidth) : minFareWidth
 
         let inlineFareReserve = fareColumn > 0 ? TrainRowMetrics.fareGap + fareColumn : 0

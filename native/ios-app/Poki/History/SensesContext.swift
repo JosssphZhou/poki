@@ -32,6 +32,11 @@ enum SensesContext {
     /// Whether the agent is told about the tool: Screen History is on and the owner lets Poki ask it.
     @MainActor static var offered: Bool { SensesUse.shared.asking }
 
+    /// The same answer read from the stored switches, for request preparation off the main actor.
+    nonisolated static var offeredNow: Bool {
+        HistoryCapture.isEnabled && (UserDefaults.standard.object(forKey: "senses.agentAsks") as? Bool ?? true)
+    }
+
     static let brief = "The owner lets you ask about them from this iPhone's Screen History: personal_context {question, hours}. It knows what they recently did or saw on the iPhone and the habits learned from it (their usual apps, what they do at what time of day, their interests). Use it when the request points at something they did or saw, or when knowing their habit would change what you do (which app to use, what they usually mean), and you cannot go on without it. Do not guess these from memory instead. The answer is private to this task: use it for the task and do not repeat more of it than the reply needs."
 
     enum Draft {
@@ -95,7 +100,9 @@ enum SensesContext {
         let instructions = """
         You answer one question about a person, from their habits on their iPhone and text that was \
         on its screen. Say a habit is a habit, not something they said. Answer in the language of the question, in at most 4 plain sentences, with only what \
-        the question asks for and only what the text shows. Never give message text, passwords, \
+        the question asks for and only what the text shows. Put the direct answer first, then add
+        supporting details if needed. When giving a time, use the iPhone's local time as shown in the
+        evidence. Never give message text, passwords, \
         codes, card or account numbers. When the question is about one post, video, article, page, \
         product or place, end with one more line, exactly as ITEM: APP NAME | its title as the screen \
         showed it. If the text does not answer the question, reply with the single word NONE and \
