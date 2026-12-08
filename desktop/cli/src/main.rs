@@ -214,6 +214,16 @@ enum McpCmd {
     Check { url: String },
     /// Client setups for the link.
     Snippets { url: String },
+    /// Poki MCP for agents on this computer (stdio): the phone over USB, else Wi-Fi, else the
+    /// relay, plus Poki Setup's own steps as a tool. Add it to an agent with `mcp connect`.
+    Serve {
+        /// An iOS Simulator with WebDriverAgent at POKI_WDA_URL instead of a phone, through
+        /// PokiCore on this Mac (poki-core-mac).
+        #[arg(long)]
+        simulator: bool,
+    },
+    /// How to add Poki MCP to Claude Code, Codex, Cursor and other agents on this computer.
+    Connect,
 }
 
 fn qr_text(text: &str) -> String {
@@ -532,7 +542,7 @@ async fn run() -> Result<()> {
             }
             println!("{line}");
             if let Some(server) = done.handoff {
-                println!("\nOpen Poki on the iPhone and scan this to give it the pairing file:\n{}\n{}", server.handoff.link, qr_text(&server.handoff.link));
+                println!("\nScan this code with the iPhone's Camera on the same Wi-Fi, or open this link on the iPhone:\n{}\n{}", server.handoff.link, qr_text(&server.handoff.link));
                 server.wait_fetched(Duration::from_secs(600)).await;
             }
             Ok(())
@@ -618,7 +628,10 @@ async fn run() -> Result<()> {
             RelayCmd::Deploy { account } => {
                 let token = match std::env::var("CLOUDFLARE_API_TOKEN") {
                     Ok(t) if !t.is_empty() => t,
-                    _ => rpassword::prompt_password("Cloudflare API token (Edit Cloudflare Workers template): ")?,
+                    _ => {
+                        eprintln!("Create a token for the Cloudflare account you want to use: {}", relay::token_setup_url());
+                        rpassword::prompt_password("Cloudflare API token: ")?
+                    }
                 };
                 let cf = relay::Cloudflare::new(&token)?;
                 let accounts = cf.accounts().await?;
@@ -692,6 +705,22 @@ async fn run() -> Result<()> {
                     println!("## {title}\n{body}\n");
                 }
                 Ok(())
+            }
+            McpCmd::Serve { simulator } => {
+                let mut server = poki_setup_core::mcpserve::Server::new(agent::cli_path());
+                server.simulator = simulator;
+                let server = std::sync::Arc::new(server);
+                server.serve_stdio().await?;
+                Ok(())
+            }
+            McpCmd::Connect => {
+                let cli_path = agent::cli_path().map(|p| p.display().to_string()).unwrap_or_else(|| "poki-setup".into());
+                let snippets = mcp::local_snippets(&cli_path);
+                out(cli.json, &serde_json::json!({ "command": cli_path, "args": ["mcp", "serve"], "snippets": snippets.iter().map(|(t, b)| serde_json::json!({"client": t, "setup": b})).collect::<Vec<_>>() }), |_| {
+                    for (title, body) in &snippets {
+                        println!("## {title}\n{body}\n");
+                    }
+                })
             }
         },
         Cmd::Release { all: false } => {

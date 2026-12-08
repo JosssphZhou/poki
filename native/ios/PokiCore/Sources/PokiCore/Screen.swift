@@ -34,26 +34,48 @@ public struct Element: Equatable, Sendable {
     public var identifier: String?
     public var frame: Rect
     public var depth: Int
-    public var isDisabled: Bool
     /// The element's place in the tree, in document order, and the last place inside it: an element
     /// whose `node` is in `node+1...end` is inside this one.
     public var node = 0
     public var end = 0
     /// Not in the tree: text read from the screenshot.
     public var fromPicture = false
+    /// Greyed out: a tap does nothing. Only a tree that says so sets it (the in-process XML writes
+    /// enabled="false"); a tree that does not report it leaves every element enabled.
+    public var enabled = true
+    /// The picked tab, segment or row.
+    public var selected = false
 
-    public init(type: String, label: String?, value: String?, identifier: String?, frame: Rect, depth: Int, node: Int = 0, end: Int = 0, fromPicture: Bool = false, isDisabled: Bool = false) {
+    public init(type: String, label: String?, value: String?, identifier: String?, frame: Rect, depth: Int, node: Int = 0, end: Int = 0, fromPicture: Bool = false, enabled: Bool = true, selected: Bool = false, isDisabled: Bool = false) {
         self.type = type
         self.label = label
         self.value = value
         self.identifier = identifier
         self.frame = frame
         self.depth = depth
-        self.isDisabled = isDisabled
         self.node = node
         self.end = end
         self.fromPicture = fromPicture
+        self.enabled = enabled && !isDisabled
+        self.selected = selected
     }
+
+    /// Greyed out (main's name for `!enabled`).
+    public var isDisabled: Bool { !enabled }
+
+    /// Controls `adjust` sets by value.
+    static let adjustableTypes: Set<String> = ["Slider", "PickerWheel", "Adjustable"]
+    /// What a label does not say: disabled, selected, adjustable (issue #609: an agent could not tell a
+    /// greyed-out Undo from a live one, or that a control was a slider).
+    public var states: [String] {
+        var s: [String] = []
+        if !enabled { s.append("disabled") }
+        if selected { s.append("selected") }
+        if Self.adjustableTypes.contains(type) { s.append("adjustable") }
+        return s
+    }
+    /// The states as a listing shows them, " (disabled, selected)", or "".
+    public var stateMark: String { states.isEmpty ? "" : " (\(states.joined(separator: ", ")))" }
 
     func contains(_ other: Element) -> Bool { node < other.node && other.node <= end }
 
@@ -129,9 +151,9 @@ func flatten(_ root: JSON) -> [Element] {
             let type = (node["type"]?.string ?? "Other").replacingOccurrences(of: "XCUIElementType", with: "")
             let name = node["name"]?.text
             index = out.count
-            let enabled = (node["isEnabled"] ?? node["enabled"])?.text
+            let enabledRaw = node["isEnabled"] ?? node["enabled"]
             out.append(Element(type: type, label: node["label"]?.text ?? name, value: node["value"]?.text, identifier: name, frame: frame, depth: depth, node: place, end: place,
-                               isDisabled: reportsDisabled(enabled)))
+                               enabled: (enabledRaw?.bool ?? true) && !reportsDisabled(enabledRaw?.text), selected: (node["isSelected"] ?? node["selected"])?.bool ?? false))
         }
         for child in node["children"]?.array ?? [] { walk(child, depth + 1) }
         if let index { out[index].end = counter }
@@ -164,7 +186,7 @@ func flattenXML(_ data: Data) -> (elements: [Element], root: (label: String?, na
                 let id = attributes["name"]
                 index = out.count
                 out.append(Element(type: type, label: attributes["label"] ?? id, value: attributes["value"], identifier: id, frame: frame, depth: depth, node: place, end: place,
-                                   isDisabled: reportsDisabled(attributes["enabled"])))
+                                   enabled: !reportsDisabled(attributes["enabled"]), selected: attributes["selected"] == "true"))
             }
             open.append(index)
         }
@@ -381,6 +403,7 @@ extension Runner {
                 reading.notes.append("the screenshot came on the second try (the first: \(e))")
             } else if let early = hostEarly, let png = await early.value {
                 reading.png = png
+                reading.firstPictureAt = now()
                 reading.notes.append("screenshot: taken apart from the runner, started beside its own (the runner gave none: \(e))")
             } else if allowHostPicture, let fallback = screenshotFallback {
                 // The answer says what became of the host's path, so a missing picture can be traced.
@@ -393,6 +416,8 @@ extension Runner {
                 switch hostResult {
                 case .success(let png?):
                     reading.png = png
+                    reading.firstPictureStartedAt = began
+                    reading.firstPictureAt = now()
                     reading.notes.append("screenshot: taken apart from the runner (the runner gave none: \(e))")
                 case .success(nil):
                     reading.notes.append("no screenshot: \(e); the host's own path gave none either (\(Int(((now() - began) * 1000).rounded())) ms)")
@@ -410,6 +435,8 @@ extension Runner {
         if treeCame, reading.png != nil, let at = pictureAt.value, treeAt - at > Self.pictureLagLimit, started + timeout - now() > 0.4 {
             if let first = reading.png, let again = try? await captureScreen(timeout: min(1.5, started + timeout - now())) {
                 reading.use(again)
+                reading.firstPictureStartedAt = again.startedAt
+                reading.firstPictureAt = again.finishedAt
                 reading.notes.append("the picture was taken again after the tree, which came \(Int(((treeAt - at) * 1000).rounded())) ms later than the first picture")
                 // The two pictures differ: the screen moved while the tree was read, so its frames
                 // may be off; the model should go by text (scroll_to, numbers) rather than points.

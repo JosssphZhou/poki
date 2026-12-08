@@ -2,6 +2,11 @@
 // with agent/task-runner.mjs and agent/prompts/pi-app.md, adapted to the app's in-process tools
 // (look, do, skills, status) and sandbox browser tools (WebTools). finish_task also takes a result
 // card, which the chat draws and the Mac agent's terminal and message channels do not.
+// ask_user is the Mac Poki Agent's ask_user, from agent/task-runner.mjs as it was before the agent
+// dropped the tool on 2026-11-05 (MIT License, Copyright (c) 2026 Joseph Zhou and contributors): a
+// question with two or three options that waits for the answer. Changed: options are objects with
+// a suggested one, an app and an emoji, the owner may type an answer of their own, there is no
+// timeout, and the description says when to ask and that an answer approves nothing.
 import Foundation
 import PokiCore
 
@@ -138,7 +143,12 @@ enum Harness {
     }
 
     static var instructions: String {
-        [system, chatToolInstructions(includeScreenHistory: HistoryCapture.agentQueryAllowed), WebTools.instructions].joined(separator: "\n\n")
+        // Screen History reaches Poki's chat through personal_context only (SensesContext): a model on
+        // this iPhone answers and checks the answer first. The raw screen_history query, which hands
+        // screen text straight to the model, stays for outside agents only.
+        // Who Poki is comes first, then the phone's tool rules, then the browser's (#479). The
+        // Senses merge (6600edd8) had put the tool rules ahead of the identity.
+        [system, chatToolInstructions(includeScreenHistory: false), WebTools.instructions].joined(separator: "\n\n")
     }
 
     static let splitViewInstructions = """
@@ -147,6 +157,14 @@ enum Harness {
     For cross-pane drag, read the destination pane first, then select the source pane with look and send do with {drag: {from: ref or [x,y], to: [x,y], to_pane: left or right}} using destination-local coordinates. Read the destination again to verify arrival, including the image itself for photos, and report unconfirmed transfers rather than risking duplicates.
     Check the target field and content before typing, and verify the result in the same pane. Wait for the owner's decision on approvals, leave password manager apps unopened, stop on checkout or payment pages unless purchase was explicitly requested, and use handoff for passwords, verification, or owner-only prompts. Call finish_task after verifying the final result, setting success=false when unverified.
     """
+
+    /// With connectors in use: their tools reach the service directly, which is faster than its app.
+    static func connectorInstructions(_ names: [String]) -> String? {
+        guard !names.isEmpty else { return nil }
+        return """
+        Connectors in use: \(names.joined(separator: ", ")). Their tools are named after the connector (for example notion__search; a second account adds a number, notion2__search) and reach the service directly. Prefer a connector's tool over opening its app on the phone when it can do the step. A message that writes @Name means that connector. Steps that change data may wait for the owner's approval; if one is not approved, say so and do not try it another way.
+        """
+    }
 
     private static let screenScrollInstruction = "For a request measured in pages or screens, scroll the requested number of screens and verify those moves with the screen tools."
 
@@ -258,17 +276,20 @@ enum Harness {
     }
 
     /// The instructions for a task: the above, then the saved notes and the skills that fit it.
+    /// `asking`: the model has ask_user (the in-app chat; not a task an outside agent handed over or
+    /// Voice dictation, which wait for the end and have nobody looking at the chat to answer).
     @MainActor static func taskInstructions(for task: String, inSplitView: Bool = false,
+                                            asking: Bool = false,
                                             includeMemoryAttribution: Bool? = nil,
                                             includeCountedScroll: Bool? = nil,
                                             includeCountedScrollReply: Bool? = nil,
                                             includeAutomaticUnlock: Bool = AppModel.automaticUnlockAvailable) -> (text: String, notes: [MemoryNote]) {
-        let countedScroll = includeCountedScroll ?? (MessageScrollTarget.parse(task)?.messageCount != nil)
+        let countedScroll = includeCountedScroll ?? (MessageScrollTarget.messageCount(in: task) != nil)
         let countedScrollReply = includeCountedScrollReply ?? countedScroll
         if inSplitView {
             var parts = [splitViewInstructions, screenScrollInstruction]
             if countedScroll { parts.append(countedScrollSection(includeReply: countedScrollReply)) }
-            if HistoryCapture.agentQueryAllowed { parts.append(PokiCore.screenHistoryInstructions) }
+            if SensesContext.offered { parts.append(SensesContext.brief) }
             if ApprovalClassifier.mode == .reply { parts.append(replyApprovals) }
             return (parts.joined(separator: "\n\n"), [])
         }
@@ -276,13 +297,20 @@ enum Harness {
         let brief = SkillStore.shared.taskBrief(for: task, apps: namedBundleIDs)
         var parts = [systemPrompt(for: task, includeAutomaticUnlock: includeAutomaticUnlock), screenScrollInstruction]
         if countedScroll { parts.append(countedScrollSection(includeReply: countedScrollReply)) }
-        parts.append(chatToolInstructions(includeScreenHistory: HistoryCapture.agentQueryAllowed))
+        // Screen History reaches the chat through personal_context only (SensesContext).
+        parts.append(chatToolInstructions(includeScreenHistory: false))
         parts.append(WebTools.instructions)
         parts.append("To continue or resume, match one unfinished task from this conversation or an explicitly selected saved task; if none or several match, ask which task before calling action tools. Treat long-term notes and saved skills strictly as preferences and reusable steps, never pending tasks.")
         // Matching skills sit in the brief below, so the first call can invoke the skill directly.
         // Poki is in front when a task starts, and finish_task brings Poki back when the task ends,
         // so saving a new skill happens in the same reply as finish_task.
         parts.append("Start an app task with do {run: name} when a skill below fits, else do {launch: bundle id}, sending report_plan with that first action and updating currentStep as you progress. When an app's bundle id is not listed below, or a launch answers that no app with that bundle id is installed, call find_app {name} before anything else and launch the id it gives; never launch an id from memory. Say an app is not installed only after find_app says so, and then give the owner the App Store link it found. When find_app says more than one app could be the one, ask the owner which instead of picking. If find_app cannot read the installed apps, send do {button: \"home\"} by itself. Use the returned screen to swipe down on the Home Screen to search, then type the app's name and tap the matching result. Recommend an app the owner does not have only when the task really needs one that no installed app and the built-in browser (web tools) can do: find it with find_app {purpose}, name it, and give its App Store link; never install apps. When you already know the taps a part of the task takes, send them as one do {path: {goal, steps}} with each target named by the text it shows, in place of one call per tap. In a path, put expect: \"text\" on a step whose result you can name, dismiss: [...] for prompts that may be closed on the way, and read: [\"label\"] when the task is to read a value, so the whole task is one call. After a new app task succeeds, call finish_task together with skills {action: \"save\", name, description} named as the owner would ask for it.")
+        if asking {
+            parts.append("Ask with ask_user before the first action only when the owner's words can mean two different tasks (such as a train ticket or a flight), when the owner says they are unsure between the web and an app (even if they name an app), or when installed apps listed for this iPhone show several apps for the task and neither the owner's words nor their saved notes pick one. Keep each ask_user question within two lines (about 30 Chinese characters, or equally brief in English), because the Lock Screen shows only the question itself; put extra details in your reply text.")
+            // Two kinds of unclear: an operation the model settles by trying, and a choice made for the
+            // owner, which it takes when something gives a default and asks with ask_user otherwise.
+            parts.append("Settle every operation yourself: where to tap, what a page holds, and which route or app to use unless the owner expresses uncertainty or several installed apps are listed; try it and look. When the owner says they are unsure between the web and an app, ask with ask_user before acting even if they named an app. Otherwise use the app the owner named. When they named none, use the one their saved notes name; ask which app with ask_user when the installed apps listed for this iPhone (in this prompt or find_app), the screen, or the saved notes show several apps for the task and nothing says which the owner uses, else use the usual app for the task and name it in your reply. A choice is a pick made for the owner, such as which hospital branch and department, a date or time they did not give, which of two contacts with the same name, or which product option. Take a choice yourself when their words, the saved notes or the screen give a default for it (a usual or nearest store, a size already selected, the default address or payment), and name what you chose in your reply. Ask the owner with ask_user about every other choice that costs money or is hard to undo, and about what to do when the app they named is not installed: one choice per call, on the page that shows its options, before the step that submits it. Keep each answer with skills {action: \"remember\", text} so the next task of its kind starts from it.")
+        }
         if AutomationPath.current == .inProcess, let placement = PKInProcess.shared().duoPlacement() {
             if placement == "fullscreen" {
                 parts.append("Poki is full screen on Duo. Use the normal app task flow without selecting a pane.")
@@ -296,13 +324,16 @@ enum Harness {
         // A model decides approvals from what the owner said. A refused step goes through once the
         // owner says yes to it, so the agent asks in words and tries again.
         if ApprovalClassifier.mode == .reply {
-            parts.append(replyApprovals)
+            parts.append(replyApprovals + (asking ? " Ask this in your reply, never with ask_user: ask_user is for choices, not permission." : ""))
         }
         parts.append(recipients)
         if includeMemoryAttribution ?? !SkillStore.shared.notes.isEmpty {
             parts.append("When a saved memory changes an action in do, add used_memory_ids: [\"ID\"] on that item in actions or path.steps (not outer path/run), or on web_open/web_click/web_type. For a saved skill, check numbered steps via skills show and set run.step_memory_ids (1-based, e.g. {\"2\":[\"ID\"]}). Report only IDs that drove the action.")
         }
         parts.append("A skill or memory you ask to save is kept only after finish_task(success=true); call finish_task even for remember-only tasks and skip failed/interrupted attempts. Set optional=true only on unrequested automatic saves; omit it when requested.")
+        if SensesContext.offered { parts.append(SensesContext.brief) }
+        // The usual app for what this asks, learned from Screen History, when the owner named none.
+        if let usual = SensesMemories.shared.usualAppLine(for: task) { parts.append(usual) }
         if let apps = appIDs(namedBundleIDs) { parts.append(apps) }
         if !brief.text.isEmpty { parts.append(brief.text) }
         return (parts.joined(separator: "\n\n"), brief.notes)
@@ -328,9 +359,17 @@ enum Harness {
         return "Use these iPhone bundle ids for apps named in this request:\n" + lines.joined(separator: "\n")
     }
 
-    /// Poki's sandbox browser tools sit beside the phone tools.
+    /// Poki's sandbox browser tools sit beside the phone tools. personal_context is in this full catalog
+    /// (a loop keeps its tools for its whole life); each request declares it only while the owner lets
+    /// Poki ask Screen History.
+    /// Screen History reaches Poki's chat only through personal_context (SensesContext).
     static var tools: [ToolSpec] {
-        toolSpecs(inSplitView: false, includeScreenHistory: HistoryCapture.agentQueryAllowed)
+        toolSpecs(inSplitView: false, includeScreenHistory: false)
+    }
+
+    /// The in-app chat's tools: the above and ask_user, as `taskInstructions(for:asking:)` says.
+    static var chatTools: [ToolSpec] {
+        toolSpecs(inSplitView: false, includeScreenHistory: HistoryCapture.agentQueryAllowed, includeAskUser: true)
     }
 
     /// Bundle ids from the phone's own app list, with the App Store's search as the backup (InstalledApps).
@@ -340,7 +379,7 @@ enum Harness {
         schema: ["type": "object", "properties": ["name": string, "purpose": string], "additionalProperties": false])
 
     static var splitViewTools: [ToolSpec] {
-        toolSpecs(inSplitView: true, includeScreenHistory: HistoryCapture.agentQueryAllowed)
+        toolSpecs(inSplitView: true, includeScreenHistory: false)
     }
 
     /// A Pi loop holds executable implementations, even for tools currently withheld.
@@ -349,30 +388,34 @@ enum Harness {
                           includeMemoryAttribution: Bool = true,
                           includeCountedScroll: Bool = true,
                           includeCountedScrollReply: Bool = true,
+                          includePersonalContext: Bool = true,
+                          includeAskUser: Bool = false,
                           resultCardMode: ResultCardMode = .all) -> [ToolSpec] {
+        let senses = includePersonalContext ? [SensesContext.spec] : []
         let taskTools = Self.taskTools(includeCountedScroll: includeCountedScroll,
                                        includeCountedScrollReply: includeCountedScrollReply,
+                                       includeAskUser: !inSplitView && includeAskUser,
                                        resultCardMode: resultCardMode)
         if !inSplitView {
             let webTools = includeMemoryAttribution ? WebTools.specs.map(withActionMemoryIDs) : WebTools.specs
             let extra = resultCardMode == .none ? [findApp] : [findApp, getScreenshot]
-            return catalogTools(includeScreenHistory: includeScreenHistory, includeMemoryAttribution: includeMemoryAttribution) + extra + webTools + taskTools
+            // Screen History reaches Poki's chat through personal_context only (SensesContext).
+            return catalogTools(includeScreenHistory: false, includeMemoryAttribution: includeMemoryAttribution) + extra + webTools + senses + [hideLiveActivity] + taskTools
         }
         return [
             ToolSpec(name: "look", description: "Read the app, numbered UI elements and screenshot of the left or right pane. Select a pane explicitly when you first read and whenever moving between apps. Points use the selected screenshot’s own coordinates.",
                      schema: object(["pane": ["type": "string", "enum": ["left", "right"]], "full": ["type": "boolean"]], [])),
             ToolSpec(name: "do", description: "Act in the selected pane, then read it. Actions include {tap: ref or [x,y]}, {type: text, ref?: number}, {key: return|delete|tab|space|escape}, {scroll_to: text}, {swipe: direction}, {back: true}, {wait_until: text}, {handoff: {kind, text}}, and {drag: {from: ref or [x,y], to: [x,y], to_pane: left or right}} for a continuous cross-pane drag. Read the destination first and the source second. The drop point uses destination-local coordinates. Read the destination after sending the drag. Do not switch apps or end Split View.",
                      schema: object(["actions": ["type": "array", "items": ["type": "object"], "minItems": 0, "maxItems": 20], "full": ["type": "boolean"]], ["actions"])),
-        ] + catalogTools(includeScreenHistory: includeScreenHistory, includeMemoryAttribution: includeMemoryAttribution).filter { $0.name == "status" || $0.name == "screen_history" } + taskTools
+        ] + catalogTools(includeScreenHistory: false, includeMemoryAttribution: includeMemoryAttribution).filter { $0.name == "status" } + senses + [hideLiveActivity] + taskTools
     }
 
     /// Keep the cached task prompt consistent with the current tool catalog.
     nonisolated static func historyInstructions(_ text: String, allowed: Bool) -> String {
-        let instruction = PokiCore.screenHistoryInstructions
-        if allowed {
-            return text.contains(instruction) ? text : text + "\n\n" + instruction
-        }
-        return text.replacingOccurrences(of: instruction, with: "")
+        // Poki's own chat reads Screen History only through personal_context (SensesContext), whatever
+        // outside agents are allowed: the raw query's instructions are always taken out.
+        _ = allowed
+        return text.replacingOccurrences(of: PokiCore.screenHistoryInstructions, with: "")
     }
 
     /// PokiCore's catalog: look, do and status.
@@ -434,6 +477,7 @@ enum Harness {
         schema: object(["screenshot_id": string], ["screenshot_id"]))
     private static func taskTools(includeCountedScroll: Bool,
                                   includeCountedScrollReply: Bool,
+                                  includeAskUser: Bool,
                                   resultCardMode: ResultCardMode) -> [ToolSpec] {
         var tools = [reportPlan]
         if includeCountedScroll {
@@ -443,8 +487,14 @@ enum Harness {
             }
         }
         tools.append(finishTask(resultCardMode: resultCardMode))
+        if includeAskUser { tools.append(askUser) }
         return tools
     }
+
+    static let hideLiveActivity = ToolSpec(
+        name: "hide_live_activity",
+        description: "Hide Poki's Live Activity before a requested screenshot or screen recording. It stays hidden until this task ends and Poki is opened again. Wait for pending approvals, questions and hand-offs first. iOS system indicators and owner notifications can still appear.",
+        schema: object([:], []))
 
     static let reportPlan = ToolSpec(
         name: "report_plan",
@@ -565,6 +615,27 @@ enum Harness {
             "For pictured items, send image (bounds of the complete photo itself) and image_screenshot (screenshot_id from the same observation) together. The bounds exclude the row, text, and controls. Items may use different screenshots. Omit both fields if the full photo is clipped or there is no screenshot_id. Never guess.",
         ].joined(separator: "\n\n")
     }
+
+    static let askUser = ToolSpec(
+        name: "ask_user",
+        description: "Ask the owner one question with two or three options, and wait for the answer: it comes back as this call's result. Ask only when the answer changes what you do next and nothing settles it: not the owner's words, this conversation, the saved notes or the screen. For example: the app the owner named is not installed (search on the web, or install it first?); the owner says they are unsure between the web and an app (even if they name an app); installed apps listed for this iPhone, the screen, or the saved notes show several apps for the task and nothing says which the owner uses; the words can mean two different tasks. Never ask which app when the owner chose one without web-vs-app uncertainty or only one usual app fits, never ask before looking at a page that will show the options, never ask how to operate the phone (try it and look), never ask to confirm a step you can take, and never ask for permission. Never ask for passwords, passcodes, PINs, verification codes, one-time codes, payment card numbers, or account credentials; use web_handoff or do {handoff} instead. The answer is a choice, not an approval, and lets no step through: payments, deletions, Wallet and every step the rules flag still ask the owner on their own approval card. One question per call, with no other call in the same reply. question: one short sentence in the owner's language that fits within two lines (about 30 Chinese characters, or equally brief in English). The Lock Screen shows only the question itself, so put extra details in your reply text alongside this call. options: short answers of a few words each. recommended: true on at most one option, the one the owner's past choices or the screen favour; on none when nothing does. app: the option's app, as a bundle ID, when the option is to use an app. emoji: one emoji for an option that is not an app when one fits it well (🚄 for a train ticket, ✈️ for a flight); leave it out otherwise, and never put emoji in the question or a label. allow_other: false only when no answer but the options makes sense; otherwise the owner may also type their own. The task waits for the answer, however long it takes.",
+        schema: object([
+            "question": string,
+            "options": ["type": "array", "minItems": 2, "maxItems": 3,
+                        "items": object(["label": string, "recommended": ["type": "boolean"], "app": string, "emoji": string], ["label"])],
+            "allow_other": ["type": "boolean"],
+        ], ["question", "options"]))
+
+    /// What ask_user answers. The answer is the owner's choice; the line after it keeps it from being
+    /// read as a yes to a step.
+    static func answered(_ text: String, picked: Bool) -> String {
+        (picked ? "The owner chose: \(text)" : "The owner answered in their own words: \(text)")
+            + "\nThis is their choice, not an approval: steps that need approval still ask on their own card."
+    }
+    static let invalidQuestion = "Invalid question: one question and two or three options with labels."
+    static let secretQuestionRefused = "Refused: never ask for passwords, passcodes, verification codes, card numbers, or account credentials with ask_user. Use web_handoff or do {handoff} instead."
+    static let secretQuestionDisabled = "Refused: ask_user is disabled for this task after repeated credential requests. Do not retry ask_user. Use web_handoff or do {handoff} for credentials instead."
+    static let questionStopped = "Task stopped. No answer."
 
     /// task-runner.mjs's answers to its harness tools.
     static let planPublished = "Plan published. Continue."

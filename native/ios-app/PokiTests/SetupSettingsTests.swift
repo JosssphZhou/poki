@@ -19,9 +19,99 @@ final class SetupSettingsTests: XCTestCase {
         XCTAssertEqual(settingsURL(for: nil)?.absoluteString, UIApplication.openSettingsURLString)
     }
 
-    /// R1: Settings › Setup must not repeat the six entries that already live on the Settings home page.
     @MainActor
-    func testSetupSettingsPageOmitsSettingsHomeDuplicateEntries() async throws {
+    func testPairingDoesNotHandOffToSettingsWithoutAWorkingConnection() async {
+        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        model.loopback.simulate(.noAnswer)
+
+        let started = await model.startPairing()
+
+        XCTAssertFalse(started)
+        XCTAssertFalse(model.pairingUnderWay)
+        XCTAssertNil(model.guiding)
+        guard case .failed(let advice)? = model.pairing else { return XCTFail("Expected inline pairing guidance") }
+        XCTAssertEqual(advice, AppLocalization.text(LocalizedStringResource("Enable a local connection in Setup and wait for the connection check to pass, then try pairing again.")))
+    }
+
+    @MainActor
+    func testImportAfterFailedPairingShowsSavedFileWithoutRetryOrVerification() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "SetupSettingsTests.\(folder.lastPathComponent)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let path = folder.appendingPathComponent("pairing.plist")
+        let storage = PokiStorage(defaults: defaults, appGroupDefaults: defaults, keychainService: suite,
+                                  codexService: suite, codexHome: folder, pairingFileURL: path)
+        defer {
+            SetupVault.forget(storage: storage)
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+
+        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage)
+        model.loopback.simulate(.noAnswer)
+        _ = await model.startPairing()
+        guard case .failed? = model.pairing else { return XCTFail("Expected a failed pairing attempt") }
+
+        XCTAssertThrowsError(try model.importPairingFile(Data(), how: "fixture"))
+        guard case .failed? = model.pairing else { return XCTFail("Invalid imports must not clear the failure") }
+
+        let record: [String: Any] = ["identifier": "fixture", "public_key": Data(repeating: 1, count: 32),
+                                     "private_key": Data(repeating: 2, count: 32)]
+        let data = try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
+        try model.importPairingFile(data, how: "fixture")
+
+        XCTAssertNil(model.pairing)
+        XCTAssertEqual(try Data(contentsOf: path), data)
+        XCTAssertNil(model.pairingVerifiedAt, "Saving a valid file format does not verify it with the phone")
+
+        let elements = try await renderElements(
+            NavigationStack { SetupStepPage(step: .pairing).settingsPage() }
+                .environment(model),
+            waitForLabelContaining: "Pairing File Saved"
+        )
+        let labels = elements.compactMap(\.accessibilityLabel)
+        XCTAssertTrue(labels.contains { $0.contains("Not Verified Yet") })
+        XCTAssertFalse(labels.contains { $0.contains("Try Again") })
+    }
+
+    @MainActor
+    func testSetupAndPairingCompletionNeverShowTaskStandby() {
+        let controller = ActivityController()
+        controller.canStart = { false }
+        controller.update { $0.phase = .setup; $0.headline = "Setting up Poki" }
+        XCTAssertEqual(controller.state.face.content, String(activity: "Setting up Poki"))
+        XCTAssertNil(controller.state.face.subtitle)
+
+        controller.update { $0.phase = .pairing; $0.headline = "Pair in Settings" }
+        controller.update { $0.phase = .idle; $0.headline = "Paired" }
+        let finished = controller.state.face
+        XCTAssertEqual(finished.content, String(activity: "Pairing complete"))
+        XCTAssertEqual(finished.subtitle, String(activity: "Return to Poki to continue."))
+        XCTAssertNil(finished.event)
+
+        controller.update { $0.headline = "Waiting for agent" }
+        XCTAssertEqual(controller.state.face.subtitle, String(activity: "Runner on. Waiting for the agent."))
+    }
+
+    @MainActor
+    func testPairingCodeIsShownOnceWhenNoLiveActivityCanStart() {
+        let activity = ActivityController()
+        activity.canStart = { false }
+        activity.start(deviceName: "Test iPhone")
+        var notices: [String] = []
+
+        activity.showPairingCode("123456") { notices.append($0) }
+        activity.showPairingCode("123456") { notices.append($0) }
+
+        XCTAssertEqual(activity.state.pin, "123456")
+        XCTAssertEqual(notices, ["123456"])
+    }
+
+    /// Settings › Setup is the whole setup list on purpose (build 72 parity, the owner's choice on
+    /// Nov 24 2026): the required steps and Guide Me, then the features with their state, even where
+    /// the Settings home has a row for the same page.
+    @MainActor
+    func testSetupSettingsPageListsTheWholeSetup() async throws {
         let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
         let chat = ChatModel(app: model)
         let elements = try await renderElements(
@@ -33,11 +123,8 @@ final class SetupSettingsTests: XCTestCase {
         let labels = elements.compactMap(\.accessibilityLabel)
         XCTAssertTrue(labels.contains { $0.contains("Required Steps") }, "Required Steps card must stay on Setup; saw \(labels)")
         XCTAssertTrue(labels.contains { $0.contains("Guide Me") }, "Guide Me must stay on Setup; saw \(labels)")
-        for duplicate in ["Accounts", "Screen History", "Memory", "Dictation", "Notifications", "External Connections"] {
-            XCTAssertFalse(
-                labels.contains { $0.contains(duplicate) },
-                "Settings › Setup must not duplicate Settings home entry '\(duplicate)'; saw \(labels)"
-            )
+        for feature in ["Screen History", "Memory"] {
+            XCTAssertTrue(labels.contains { $0.contains(feature) }, "Setup must list \(feature); saw \(labels)")
         }
         // Settings home's Notifications row requests system authorization first while undetermined,
         // and opens iOS Settings once already decided.
@@ -46,23 +133,10 @@ final class SetupSettingsTests: XCTestCase {
         XCTAssertEqual(NotificationPermissionAction.forStatus(.authorized, openSettingsWhenAuthorized: true), .openSystemSettings)
     }
 
-    /// R2: The loopback shortcut section lives inside the loopback step page and is not repeated on Settings › Setup.
+    /// The loopback step page keeps its Loopback Shortcut section, whichever way it is opened.
     @MainActor
-    func testLoopbackShortcutAppearsOnlyInsideLoopbackStepPage() async throws {
+    func testLoopbackStepPageKeepsTheLoopbackShortcut() async throws {
         let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
-        let chat = ChatModel(app: model)
-        let setupElements = try await renderElements(
-            NavigationStack { SetupSettingsPage(path: .constant(NavigationPath())) }
-                .environment(model)
-                .environment(chat),
-            waitForLabelContaining: "Guide Me"
-        )
-        let setupLabels = setupElements.compactMap(\.accessibilityLabel)
-        XCTAssertFalse(
-            setupLabels.contains { $0.contains("Set It Up Step by Step") || $0.contains("How It Is Set Up") || $0.contains("Poki Loopback Shortcut") },
-            "Settings › Setup must not repeat the loopback shortcut section; saw \(setupLabels)"
-        )
-
         let loopbackElements = try await renderElements(
             NavigationStack { SetupStepPage(step: .loopback, hero: false).settingsPage() }
                 .environment(model),

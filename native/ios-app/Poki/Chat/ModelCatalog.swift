@@ -31,8 +31,12 @@ enum ModelCatalog {
         return choices.filter { on.contains($0.id) }
     }
 
+    /// Until the owner ticks models, the defaults and the recommended ones of the provider's list
+    /// (Terra, Haiku, Sonnet, Flash) are ticked.
     static func enabled(_ provider: ModelProvider, storage: PokiStorage = .live) -> Set<String> {
-        guard let saved = storage.defaults.stringArray(forKey: "models.enabled.\(provider.rawValue)") else { return defaults(provider, storage: storage) }
+        guard let saved = storage.defaults.stringArray(forKey: "models.enabled.\(provider.rawValue)") else {
+            return defaults(provider, storage: storage).union(listed(provider, storage: storage).map(\.id).filter(recommended))
+        }
         // A default added in an update (GPT-6.2 Sol) is switched on once for an owner who already chose
         // models; one they switch off afterwards stays off.
         guard provider != .custom else { return Set(saved) }
@@ -43,6 +47,15 @@ enum ModelCatalog {
         storage.defaults.set(Array(ids), forKey: "models.enabled.\(provider.rawValue)")
         storage.defaults.set(Array(introduced.union(new)), forKey: "models.introduced.\(provider.rawValue)")
         return ids
+    }
+
+    /// The models ticked for a new provider: the fast ones and the everyday ones, without a dated
+    /// snapshot or a preview. A custom model id is read after its provider's prefix.
+    static func recommended(_ id: String) -> Bool {
+        let model = (CustomProviders.parse(id)?.model ?? id).lowercased()
+        let name = model.split(separator: "/").last.map(String.init) ?? model
+        guard !name.contains("preview"), !name.contains("exp"), name.range(of: #"\d{4}-?\d{2}-?\d{2}"#, options: .regularExpression) == nil else { return false }
+        return ["terra", "haiku", "sonnet", "flash"].contains { name.contains($0) }
     }
 
     /// The defaults an owner's saved choice has already seen: before this list was kept, the defaults of
@@ -73,7 +86,9 @@ enum ModelCatalog {
         if provider == .custom {
             let providers = CustomProviders.all(in: storage)
             return providers.flatMap { custom in listedCustom(custom.id, storage: storage).map {
-                ChatModelChoice(id: CustomProviders.choiceID(custom.id, $0), name: CustomProviders.choiceName(custom, $0, among: providers.count))
+                ChatModelChoice(id: CustomProviders.choiceID(custom.id, $0),
+                                name: CustomProviders.choiceName(custom, $0, among: providers.count),
+                                shortName: ChatModelChoice.stripProviderPrefix(from: $0))
             } }
         }
         return (storage.defaults.stringArray(forKey: "models.listed.\(provider.rawValue)") ?? []).map { ChatModelChoice(id: $0, name: $0) }
@@ -122,6 +137,11 @@ enum ModelCatalog {
         }
         guard let request else { throw provider == .chatgpt ? DiscoveryError.signIn : DiscoveryError.authentication }
         let (data, response) = try await URLSession.shared.data(for: request)
+        try Task.checkCancellation()
+        // A list requested with a previous API key must not replace the current account's list.
+        guard provider == .chatgpt || self.request(provider, storage: storage) == request else {
+            throw CancellationError()
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if provider == .chatgpt, status == 401 || status == 403 { throw DiscoveryError.signIn }
         guard (200..<300).contains(status) else { throw URLError(.badServerResponse) }
@@ -319,7 +339,14 @@ enum ModelCatalog {
         for address in addresses {
             do { raw = try await fetchCustomIDs(address: address, key: key); break }
             catch is CancellationError { throw CancellationError() }
-            catch let error as DiscoveryError where error == .network || error == .server { failure = error }
+            catch let error as DiscoveryError {
+                failure = error
+                switch error {
+                case .network, .server, .transport: continue
+                default: break
+                }
+                break
+            }
             catch { failure = error; break }
         }
         guard let raw else { throw failure }
@@ -412,6 +439,7 @@ enum ModelCatalog {
 
     enum DiscoveryError: Error, Equatable {
         case invalidAddress, authentication, permission, unsupported, rateLimited, server, malformed, network
+        case transport(CustomEndpointClient.TransportIssue)
         /// The ChatGPT sign-in has expired or was refused: no key to check, a sign-in to do again.
         case signIn
 
@@ -425,6 +453,7 @@ enum ModelCatalog {
             case .server: AppLocalization.text("The service could not return its model list. Try again later.")
             case .malformed: AppLocalization.text("The service returned an invalid model list.")
             case .network: AppLocalization.text("Could not reach the service. Check the connection and try again.")
+            case .transport(let issue): issue.words
             case .signIn: AppLocalization.text("Sign in to ChatGPT again to read its model list.")
             }
         }
@@ -467,6 +496,10 @@ enum ModelCatalog {
         do { (data, response) = try await session.data(for: request) }
         catch is CancellationError { throw CancellationError() }
         catch let error as URLError where error.code == .cancelled { throw CancellationError() }
+        catch let error as URLError {
+            if let issue = CustomEndpointClient.TransportIssue(error.code) { throw DiscoveryError.transport(issue) }
+            throw DiscoveryError.network
+        }
         catch { throw DiscoveryError.network }
         try Task.checkCancellation()
         switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
@@ -586,7 +619,7 @@ enum BundledModelSetups {
     }
 
     static let all: [String: Setup] = [
-        // pi-ai 1.5.0 lists gpt-6.1-terra with the same API and inputs as gpt-6.1-sol.
+        // The pi catalog lists gpt-6.1-terra with the same API and inputs as gpt-6.1-sol.
         "gpt-6.1-terra": Setup(template: "gpt-6.1-sol", name: "GPT-6.1 Terra"),
         // GPT-6.2 Sol keeps GPT-6.1 Sol's prices and windows.
         "gpt-6.2-sol": Setup(template: "gpt-6.1-sol", name: "GPT-6.2 Sol", onGateways: true),

@@ -1,11 +1,12 @@
 {
   "name": "poki-setup",
   "private": true,
-  "version": "0.2.9",
+  "version": "0.2.11",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test": "node --test test/*.test.ts",
     "preview": "vite preview",
     "tauri": "tauri"
   },

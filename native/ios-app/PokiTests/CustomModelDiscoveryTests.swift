@@ -74,6 +74,17 @@ final class CustomModelDiscoveryTests: XCTestCase {
         XCTAssertEqual(empty, [])
     }
 
+    func testDiscoveryKeepsTransportFailureActionable() async {
+        ModelServerStub.failure = .appTransportSecurityRequiresSecureConnection
+        do {
+            _ = try await ModelCatalog.fetchCustom(address: "http://model-server.test:11434/v1", key: nil, session: session)
+            XCTFail("The transport failure was accepted")
+        } catch {
+            XCTAssertEqual(error as? ModelCatalog.DiscoveryError, .transport(.insecureHTTP))
+            XCTAssertEqual(ModelServerStub.requests.first?.url?.absoluteString, "http://model-server.test:11434/v1/models")
+        }
+    }
+
     /// The current custom provider's id, after `ModelKeys.customURL` made it.
     private var currentID: UUID { CustomProviders.current!.id }
 

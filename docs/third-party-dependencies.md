@@ -63,6 +63,15 @@ The table shows each package's declared license. For the MCP SDK, see the retain
 | `sharp` | 0.35.5 | Apache-2.0 | [github.com/lovell/sharp](https://github.com/lovell/sharp) | regular dependency |
 | `zod` | 4.6.7 | MIT | [github.com/colinhacks/zod](https://github.com/colinhacks/zod) | regular dependency |
 
+## Poki CLI
+
+[Poki CLI](../poki-cli/README.md) has its own [npm lockfile](../poki-cli/package-lock.json).
+It uses [uqr 0.1.3](https://github.com/unjs/uqr) to render terminal pairing codes under the
+[MIT license](../third_party/LICENSE.uqr). The vendored macOS automation helper and its
+license are listed in [Third-party notices](../THIRD_PARTY_NOTICES.md).
+
+The iPhone file receiver adapts the TeamRemote attachment staging and Photos import patterns. It uses Apple's Foundation, CryptoKit, and Photos frameworks.
+
 ## Rust packages
 
 The usage column identifies the normal/build dependency graph for `poki-native` and the separately built upstream `idevice-tools` package on `aarch64-apple-darwin`. This includes `idevice_id`, another binary from that upstream package. `iOS launcher` marks the graph of PokiLauncher (`native/launcher`) on `aarch64-apple-ios`, which the iPhone app ships. Other targets, optional features and development-only dependencies can resolve additional packages; the lockfiles remain authoritative for them.
@@ -344,6 +353,22 @@ Versions below are the contents of `@img/sharp-libvips-darwin-arm64` 1.3.4 `vers
 | zlib-ng | 2.3.3 | zlib license | [github.com/zlib-ng/zlib-ng](https://github.com/zlib-ng/zlib-ng) |
 
 The upstream notices also name libnsgif (MIT), but this macOS arm64 package does not report a libnsgif version. Its notice is retained without claiming it is present in the checked bundle.
+
+## Swift packages of the downloaded model
+
+The iPhone app links `MLXLLM`, `MLXLMCommon` and `Tokenizers` for the model the owner can download (see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#mlx-and-the-tokenizer-of-the-downloaded-model)). Swift Package Manager resolves them and the packages they depend on at build time; the ranges below are the ones the manifests declare (`native/ios-app/project-base.yml`, mlx-swift-lm 3.32.3 and swift-transformers 1.3.0), and a build's `Package.resolved` names the exact versions. Packages used only by tests, tools or documentation of these repositories are not linked into the app and are left out.
+
+| Package | Declared range | Declared license | Source repository | Brought in by |
+| --- | --- | --- | --- | --- |
+| `mlx-swift-lm` | 3.32.3 up to the next minor | MIT | [github.com/ml-explore/mlx-swift-lm](https://github.com/ml-explore/mlx-swift-lm) | the app |
+| `mlx-swift` | 0.32.3 up to the next minor | MIT | [github.com/ml-explore/mlx-swift](https://github.com/ml-explore/mlx-swift) | mlx-swift-lm |
+| `swift-numerics` | from 1.0.0 | Apache-2.0 | [github.com/apple/swift-numerics](https://github.com/apple/swift-numerics) | mlx-swift |
+| `swift-transformers` | from 1.3.0 | Apache-2.0 | [github.com/huggingface/swift-transformers](https://github.com/huggingface/swift-transformers) | the app |
+| `swift-jinja` | from 2.0.0 | Apache-2.0 | [github.com/huggingface/swift-jinja](https://github.com/huggingface/swift-jinja) | swift-transformers (`Tokenizers`) |
+| `swift-huggingface` | from 0.8.1 | Apache-2.0 | [github.com/huggingface/swift-huggingface](https://github.com/huggingface/swift-huggingface) | swift-transformers (`Hub`) |
+| `swift-collections` | from 1.0.0 | Apache-2.0 | [github.com/apple/swift-collections](https://github.com/apple/swift-collections) | swift-transformers |
+| `swift-crypto` | 3.0.0 up to 5.0.0 | Apache-2.0 | [github.com/apple/swift-crypto](https://github.com/apple/swift-crypto) | swift-transformers |
+| `yyjson` | 0.12.0 | MIT | [github.com/ibireme/yyjson](https://github.com/ibireme/yyjson) | swift-transformers |
 
 ## Updating this inventory
 

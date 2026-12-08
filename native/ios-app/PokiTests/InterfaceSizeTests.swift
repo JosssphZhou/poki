@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 import ObjectiveC.runtime
 import XCTest
+import Vision
+import PokiCore
 @testable import Poki
 
 @MainActor
@@ -169,7 +171,7 @@ final class InterfaceSizeTests: XCTestCase {
             AppInterfaceSize.updateNavigationFonts(in: window)
             window.isHidden = true
         }
-        let geist = try XCTUnwrap(UIFont(name: "Geist-SemiBold", size: 17))
+        let allo = try XCTUnwrap(UIFont(name: "AlloRounded-SemiBold", size: 17))
         for language in ["en", "zh-Hans"] {
             AppLocalization.shared.preference = language
             var sizes: [CGFloat] = []
@@ -178,11 +180,10 @@ final class InterfaceSizeTests: XCTestCase {
                 AppInterfaceSize.updateNavigationFonts(in: window)
                 let font = try XCTUnwrap(navigation.navigationBar.titleTextAttributes?[.font] as? UIFont)
                 let traits = UITraitCollection(preferredContentSizeCategory: category)
-                // Custom-font metrics need not equal the system font's sizes; Geist's two smallest
-                // headline sizes can also be equal. The expected traits come from the test case.
-                let expected = language == "en"
-                    ? UIFontMetrics(forTextStyle: .headline).scaledFont(for: geist, compatibleWith: traits)
-                    : UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits)
+                // Allo Rounded in every language (Chinese falls back from it); custom-font sizes
+                // need not equal the system font's, and its two smallest headline sizes can be
+                // equal. The expected traits come from the test case.
+                let expected = UIFontMetrics(forTextStyle: .headline).scaledFont(for: allo, compatibleWith: traits)
                 XCTAssertEqual(font.fontName, expected.fontName, "\(language), \(category.rawValue)")
                 XCTAssertEqual(font.pointSize, expected.pointSize, accuracy: 0.1, "\(language), \(category.rawValue)")
                 if let previous = sizes.last { XCTAssertGreaterThanOrEqual(font.pointSize, previous) }
@@ -262,5 +263,49 @@ final class InterfaceSizeTests: XCTestCase {
         XCTAssertEqual(field.plainText, before)
         XCTAssertEqual(field.selectedRange, selection)
         XCTAssertEqual(field.typingAttributes[.font] as? UIFont, field.font)
+    }
+}
+
+@MainActor
+final class MemoryImportFeedbackTests: XCTestCase {
+    func testImportFailureIsVisibleOnEmptyAndSearchPages() async throws {
+        let language = AppLocalization.shared.preference
+        AppLocalization.shared.preference = "en"
+        defer { AppLocalization.shared.preference = language }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        try Data("malformed fixture".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
+        defer { window.isHidden = true; previous?.makeKey() }
+        for searching in [false, true] {
+            let library = MemoryLibrary(store: RoutineStore(url: nil))
+            if searching { library.add("Synthetic preference", app: nil) }
+            library.importFile(file)
+            XCTAssertNotNil(library.message)
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                window.overrideUserInterfaceStyle = style
+                window.rootViewController = UIHostingController(rootView: NavigationStack {
+                    MemoryView(back: {}, query: .constant(searching ? "no match" : ""), library: library)
+                }.environment(\.locale, Locale(identifier: "en")))
+                window.makeKeyAndVisible()
+                try await Task.sleep(for: .milliseconds(400))
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "memory-import-" + (searching ? "search" : "empty") + (style == .dark ? "-dark" : "-light")
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.recognitionLanguages = ["en-US"]
+                try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+                let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                XCTAssertTrue(text.localizedCaseInsensitiveContains("could not be imported"), text)
+            }
+        }
     }
 }

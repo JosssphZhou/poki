@@ -10,6 +10,9 @@ struct HistoryEntry: Identifiable, Hashable {
     let app: String
     let title: String
     let text: String
+    /// Who did it. nil: the owner, read off the screen. "": Poki, for its own chat. Otherwise the
+    /// outside agent Poki worked for (BacktapeActivity).
+    var by: String? = nil
 }
 
 /// One line of the observing record: when reading was on, paused, blocked or left an app out.
@@ -34,9 +37,13 @@ final class HistoryStore: @unchecked Sendable {
     private let file: URL
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    private init() {
+    private convenience init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        folder = base.appendingPathComponent("History", isDirectory: true)
+        self.init(folder: base.appendingPathComponent("History", isDirectory: true))
+    }
+
+    init(folder: URL) {
+        self.folder = folder
         file = folder.appendingPathComponent("history.sqlite")
     }
 
@@ -183,16 +190,24 @@ final class HistoryStore: @unchecked Sendable {
     /// summaries stay. Past `summaryDays` (never less than `days`) everything goes. Over
     /// `megabytes`: the oldest trees go, then the oldest screen text with its 10 minute notes, then
     /// the oldest reads and summaries whole.
-    func prune(days: Int, summaryDays: Int = 0, megabytes: Int = 200) {
+    func prune(days: Int, summaryDays: Int = 0, megabytes: Int = 200, onChange: (@Sendable () -> Void)? = nil) {
         queue.async {
+            guard self.open(), let db = self.db else { return }
             let now = Date().timeIntervalSince1970
             let cut = now - Double(days) * 86_400
             let end = now - Double(max(days, summaryDays)) * 86_400
+            self.run("DELETE FROM record WHERE at < ?", [.real(now - 30 * 86_400)])
+            let before = sqlite3_total_changes64(db)
+            defer {
+                if sqlite3_total_changes64(db) != before {
+                    self.generation = UUID()
+                    onChange?()
+                }
+            }
             self.run("UPDATE entries SET tree = NULL, text = '' WHERE at < ? AND (tree IS NOT NULL OR text != '')", [.real(cut)])
             self.run("DELETE FROM notes WHERE start < ? AND start = CAST(start AS INTEGER)", [.real(cut)])
             self.run("DELETE FROM entries WHERE at < ?", [.real(end)])
             self.run("DELETE FROM notes WHERE start < ?", [.real(end)])
-            self.run("DELETE FROM record WHERE at < ?", [.real(now - 30 * 86_400)])
             let limit = Int64(megabytes) * 1_048_576
             var rounds = 0
             while self.bytesNow() > limit, rounds < 40 {
@@ -209,6 +224,22 @@ final class HistoryStore: @unchecked Sendable {
                 self.run("VACUUM")
                 rounds += 1
             }
+        }
+    }
+
+    /// Every app id that has a read, for `HistoryCapture.tidy`.
+    func everyApp() async -> [String] {
+        await fetch { self.rows("SELECT DISTINCT app FROM entries") { Self.string($0, 0) } }
+    }
+
+    /// Removes the reads of `processes`, kept before they were left out, and gives the reads of a
+    /// web page's own process to `browser`, kept before a page was counted as its app.
+    func tidy(processes: [String], web: [String], browser: String) {
+        guard !processes.isEmpty || !web.isEmpty else { return }
+        queue.async {
+            self.generation = UUID()
+            for app in processes { self.run("DELETE FROM entries WHERE app = ?", [.text(app)]) }
+            for app in web { self.run("UPDATE entries SET app = ? WHERE app = ?", [.text(browser), .text(app)]) }
         }
     }
 
@@ -286,6 +317,16 @@ final class HistoryStore: @unchecked Sendable {
         }
     }
 
+    /// When each read since `start` was kept and which app it was, nothing else: what Senses counts
+    /// habits from (SensesMemories). No screen text or title is read.
+    func sightings(since start: Date) async -> [SensesSighting] {
+        await fetch {
+            self.rows("SELECT at, app FROM entries WHERE at >= ? ORDER BY at", [.real(start.timeIntervalSince1970)]) {
+                SensesSighting(at: Date(timeIntervalSince1970: sqlite3_column_double($0, 0)), app: Self.string($0, 1))
+            }
+        }
+    }
+
     /// Apps with kept reads, the most read first.
     func apps() async -> [String] {
         await fetch {
@@ -301,11 +342,12 @@ final class HistoryStore: @unchecked Sendable {
         }
     }
 
-    /// Entries kept and the file's size in bytes.
-    func size() async -> (entries: Int, bytes: Int64) {
+    /// Reads kept, file size, and whether clearing can remove reads, summaries or the observing record.
+    func size() async -> (entries: Int, bytes: Int64, hasContent: Bool) {
         await fetch {
             let count = self.rows("SELECT COUNT(*) FROM entries") { Int(sqlite3_column_int64($0, 0)) }.first ?? 0
-            return (count, self.bytesNow())
+            let hasContent = count > 0 || self.any("SELECT 1 FROM notes UNION ALL SELECT 1 FROM record LIMIT 1")
+            return (count, self.bytesNow(), hasContent)
         }
     }
 
@@ -372,7 +414,9 @@ final class HistoryStore: @unchecked Sendable {
                     )
                 }
             }
-        }
+        },
+        // Every answer goes through the check on this iPhone first (SensesContext.checkOutside).
+        check: { answer, arguments in await SensesContext.checkOutside(answer, arguments: arguments) }
     )
 
     @MainActor

@@ -52,8 +52,8 @@ final class LanguageTests: XCTestCase {
             XCTAssertEqual(StatusWord.ready.text, ready)
             XCTAssertEqual(AppLocalization.bundle.localizedString(forKey: "General", value: nil, table: nil), general)
             XCTAssertEqual(AppLanguage.current, appLanguage)
-            XCTAssertEqual(Prominent.usesGeist, language == "en")
-            XCTAssertEqual(ActivityTheme.usesGeist, language == "en")
+            XCTAssertTrue(Typeface.usesAllo)
+            XCTAssertEqual(ActivityTheme.usesAllo, language == "en")
             XCTAssertEqual(UserDefaults.standard.string(forKey: AppLocalization.key), language)
             XCTAssertEqual(SharedContainer.defaults.string(forKey: "effectiveUILanguage"), language)
             XCTAssertEqual(AppLocalization.locale.region, Locale.current.region)
@@ -107,7 +107,7 @@ final class LanguageTests: XCTestCase {
                 Text("Settings")
                     .navigationDestination(for: Bool.self) { _ in ComposerSettingsView() }
             }), "Input Field", "输入框", "輸入框"),
-            (AnyView(ComposerTaskSettings(kind: .model, approvalIconSize: 22, previewSelection: .constant(nil),
+            (AnyView(ComposerTaskSettings(kind: .model, previewSelection: .constant(nil),
                                          openModelSetup: {})), "Model", "模型", "模型"),
         ]
 
