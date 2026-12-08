@@ -13,7 +13,7 @@ Cài đặt Poki lên iPhone của tôi từ https://github.com/JosssphZhou/poki
 <!-- badges:start -->
 <p align="center">
   <a href="https://github.com/JosssphZhou/poki/stargazers"><img src="https://img.shields.io/github/stars/JosssphZhou/poki" alt="GitHub stars"></a>
-  <a href="https://github.com/JosssphZhou/poki/releases"><img src="https://img.shields.io/badge/Poki_App-0.5.0_Beta-blue" alt="Poki App 0.5.0 Beta"></a>
+  <a href="https://github.com/JosssphZhou/poki/releases/tag/app-0.5.3"><img src="https://img.shields.io/badge/Poki_App-0.5.3-blue" alt="Poki App 0.5.3"></a>
   <img src="https://img.shields.io/badge/platform-iOS%20%7C%20macOS%20%7C%20Windows-lightgrey" alt="Platform: iOS, macOS and Windows">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only"></a>
 </p>
@@ -58,7 +58,7 @@ Poki là một iPhone agent mã nguồn mở, thay bạn thao tác toàn bộ ch
    Cài đặt Poki lên iPhone của tôi từ https://github.com/JosssphZhou/poki
    ```
 
-   Hoặc tải [Poki Setup](https://github.com/JosssphZhou/poki/releases/tag/desktop-v0.2.9) cho macOS (`.dmg`) hoặc Windows (`.exe`) và làm theo cửa sổ hướng dẫn.
+   Hoặc tải [Poki Setup](https://github.com/JosssphZhou/poki/releases/tag/desktop-v0.2.11) cho macOS (`.dmg`) hoặc Windows (`.exe`) và làm theo cửa sổ hướng dẫn.
 2. **Kết nối và thêm tài khoản mô hình của bạn.** Chấp nhận **Tin cậy (Trust)**, bật Developer Mode và Automation Mode khi iOS yêu cầu, thiết lập một kết nối bên ngoài định tuyến `10.7.0.1` quay lại iPhone của bạn (chẳng hạn LocalDevVPN miễn phí), rồi đăng nhập bằng ChatGPT Plus hoặc Pro hoặc dán một API key (Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, OpenCode Go, hoặc một máy chủ tương thích OpenAI).
 3. **Chạy tác vụ đầu tiên của bạn.** Mở Poki và gửi:
 

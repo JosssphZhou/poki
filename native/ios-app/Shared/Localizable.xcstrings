@@ -14,6 +14,12 @@
             "state": "translated",
             "value": "記憶頁面已更新"
           }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trang Ký ức đã thay đổi"
+          }
         }
       }
     },
@@ -29,6 +35,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "此頁面在編輯期間已更新。請先複製你的修改，再關閉並重新開啟頁面。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trang này đã thay đổi trong lúc bạn đang chỉnh sửa. Hãy sao chép phần chỉnh sửa của bạn trước khi đóng và mở lại trang."
           }
         }
       }
@@ -12382,6 +12394,12 @@
             "state": "translated",
             "value": "允許 Poki 隱藏即時動態"
           }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cho phép Poki ẩn Live Activity"
+          }
         }
       }
     },
@@ -15869,6 +15887,12 @@
             "state" : "translated",
             "value" : "iOS 已封鎖對此位址的明文 HTTP 連線。請使用伺服器的 HTTPS 位址。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS đã chặn HTTP thuần tới địa chỉ này. Hãy dùng địa chỉ HTTPS của máy chủ."
+          }
         }
       }
     },
@@ -15885,6 +15909,12 @@
             "state" : "translated",
             "value" : "Poki 無法建立安全連線。請使用伺服器憑證上的主機名稱，並確認 iOS 信任該憑證。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poki không thể thiết lập kết nối an toàn. Hãy dùng tên máy chủ trên chứng chỉ của máy chủ và kiểm tra xem iOS có tin cậy chứng chỉ đó không."
+          }
         }
       }
     },
@@ -15900,6 +15930,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請檢查伺服器位址和連接埠。如果使用 Tailscale，請確認這部 iPhone 已連線至 Tailscale。啟動 Poki 的本機 VPN 可能會中斷 Tailscale 連線。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy kiểm tra địa chỉ và cổng của máy chủ. Nếu bạn dùng Tailscale, hãy đảm bảo nó đang kết nối trên iPhone này. Việc bật VPN cục bộ của Poki có thể khiến Tailscale bị ngắt kết nối."
           }
         }
       }
@@ -38507,6 +38543,12 @@
             "state": "translated",
             "value": "截圖或錄影時，Poki 可以隱藏自己的即時動態。任務結束後，重新打開 Poki 即可恢復。核准和交接仍會透過通知提醒。"
           }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poki có thể ẩn Live Activity của nó khi chụp ảnh màn hình hoặc quay màn hình. Live Activity sẽ trở lại sau khi tác vụ kết thúc và bạn mở lại Poki. Các phê duyệt và bàn giao vẫn xuất hiện trong thông báo."
+          }
         }
       }
     },
@@ -40547,6 +40589,12 @@
             "state" : "translated",
             "value" : "正在 Mac 上執行：轉移最新報價"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang chạy trên Mac: chuyển báo giá mới nhất"
+          }
         }
       }
     },
@@ -40562,6 +40610,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在檢查已配對的 Mac"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang kiểm tra Mac đã ghép nối"
           }
         }
       }
@@ -40579,6 +40633,12 @@
             "state" : "translated",
             "value" : "正在連線到 %@…"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang kết nối tới %@…"
+          }
         }
       }
     },
@@ -40594,6 +40654,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已連線到 %@"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã kết nối tới %@"
           }
         }
       }
@@ -40611,6 +40677,12 @@
             "state" : "translated",
             "value" : "無法連線到 Mac"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể kết nối tới Mac"
+          }
         }
       }
     },
@@ -40626,6 +40698,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此配對連結缺少 Mac 位址。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Liên kết ghép nối này thiếu địa chỉ Mac."
           }
         }
       }
@@ -40643,6 +40721,12 @@
             "state" : "translated",
             "value" : "此配對連結中的 Mac 位址無效。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Liên kết ghép nối này có địa chỉ Mac không hợp lệ."
+          }
         }
       }
     },
@@ -40658,6 +40742,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此配對連結缺少配對碼。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Liên kết ghép nối này thiếu mã ghép nối."
           }
         }
       }
@@ -40675,6 +40765,12 @@
             "state" : "translated",
             "value" : "此配對連結中的配對碼無效。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Liên kết ghép nối này có mã ghép nối không hợp lệ."
+          }
         }
       }
     },
@@ -40690,6 +40786,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此配對碼已使用。請在 Mac 上重新產生配對碼。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mã ghép nối này đã được sử dụng. Hãy tạo mã mới trên Mac của bạn."
           }
         }
       }
@@ -40707,6 +40809,12 @@
             "state" : "translated",
             "value" : "此配對碼已過期。請在 Mac 上重新產生配對碼。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mã ghép nối này đã hết hạn. Hãy tạo mã mới trên Mac của bạn."
+          }
         }
       }
     },
@@ -40722,6 +40830,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此配對碼無效。請在 Mac 上重新產生配對碼後再試。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mã ghép nối này không hợp lệ. Hãy tạo mã mới trên Mac của bạn và thử lại."
           }
         }
       }
@@ -40739,6 +40853,12 @@
             "state" : "translated",
             "value" : "配對嘗試次數過多。請稍後再試。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quá nhiều lần thử ghép nối. Hãy đợi một lát và thử lại."
+          }
         }
       }
     },
@@ -40754,6 +40874,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mac 拒絕了配對請求。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac của bạn đã từ chối yêu cầu ghép nối."
           }
         }
       }
@@ -40771,6 +40897,12 @@
             "state" : "translated",
             "value" : "無法連線到 %@ 上的 Mac。請確認 Poki CLI 正在同一網路下執行。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể kết nối tới Mac tại %@. Hãy đảm bảo Poki CLI đang chạy trên cùng một mạng."
+          }
         }
       }
     },
@@ -40786,6 +40918,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 上的 Mac 回傳了重新導向，Poki 已封鎖此連線。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac tại %@ đã trả về một chuyển hướng, và Poki chặn chuyển hướng này."
           }
         }
       }
@@ -40803,6 +40941,12 @@
             "state" : "translated",
             "value" : "Mac 回傳了無效的配對回應。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac đã trả về phản hồi ghép nối không hợp lệ."
+          }
         }
       }
     },
@@ -40818,6 +40962,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法完成與 %@ 上 Mac 的配對。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể hoàn tất ghép nối với Mac tại %@."
           }
         }
       }
@@ -55347,6 +55497,12 @@
             "state" : "translated",
             "value" : "在設定中心，點一下目前設定旁的資訊按鈕。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trong Configuration Center, hãy chạm nút thông tin bên cạnh cấu hình đang hoạt động."
+          }
         }
       }
     },
@@ -55362,6 +55518,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "開啟入站，點一下「環回位址」。TestFlight 1.0.20 (237) 會直接開啟該設定。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trong Inbound, hãy chạm Loopback Address. TestFlight 1.0.20 (237) mở thẳng cài đặt này."
           }
         }
       }
@@ -55379,6 +55541,12 @@
             "state" : "translated",
             "value" : "如果該項目開啟「VPN 與路由」，請前往「進階 › 通道位址 › 環回位址」。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nếu hàng đó mở VPN & Routing, hãy vào Advanced > Tunnel Address > Loopback Address."
+          }
         }
       }
     },
@@ -55394,6 +55562,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "選擇「覆寫」，加入 10.7.0.1，再點一下「儲存」。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chọn Override, thêm 10.7.0.1, rồi chạm Save."
           }
         }
       }
@@ -55411,6 +55585,12 @@
             "state" : "translated",
             "value" : "重新連線 Clash，再到 Poki 重試本機連線。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kết nối lại Clash và thử lại Local Connection trong Poki."
+          }
         }
       }
     },
@@ -55426,6 +55606,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "也可以編輯來源 YAML。複製下方片段，並將位址合併到現有 tun 區段或 loopback-address 清單中。「覆寫範圍」控制 TUN 路由。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn cũng có thể sửa YAML nguồn. Hãy sao chép đoạn bên dưới và gộp địa chỉ vào mục tun hiện có hoặc danh sách loopback-address. Override Range / Coverage điều khiển các tuyến TUN."
           }
         }
       }
@@ -59180,6 +59366,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "聊天和語音"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trò chuyện và thoại"
           }
         }
       }
@@ -64383,7 +64575,7 @@
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Trò chuyện và quyết định hoạt động với mọi nhà cung cấp. Thoại cần ChatGPT, khóa API OpenAI hoặc điểm cuối tùy chỉnh có Realtime API. Thêm bao nhiêu điểm cuối tùy chỉnh tùy thích. Cục bộ luôn có sẵn."
+            "value" : "Trò chuyện hoạt động với mọi nhà cung cấp. Quyết định hoạt động với các nhà cung cấp tích hợp sẵn. Thoại cần ChatGPT, khóa API OpenAI hoặc điểm cuối tùy chỉnh có Realtime API. Thêm bao nhiêu điểm cuối tùy chỉnh tùy thích. Cục bộ luôn có sẵn."
           }
         }
       }
@@ -67130,6 +67322,12 @@
             "state" : "translated",
             "value" : "Mac"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac"
+          }
         }
       }
     },
@@ -67151,6 +67349,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法連線"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể kết nối"
           }
         }
       }
@@ -67174,6 +67378,12 @@
             "state" : "translated",
             "value" : "憑證已失效"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thông tin xác thực đã hết hạn"
+          }
         }
       }
     },
@@ -67195,6 +67405,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "連接Mac"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kết nối Mac"
           }
         }
       }
@@ -67218,6 +67434,12 @@
             "state" : "translated",
             "value" : "呼叫Mac工具與檔案"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng công cụ và tệp của Mac"
+          }
         }
       }
     },
@@ -67239,6 +67461,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在Mac終端機執行%@"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chạy %@ trong Mac Terminal"
           }
         }
       }
@@ -67262,6 +67490,12 @@
             "state" : "translated",
             "value" : "掃描螢幕行動條碼，或選擇附近Mac輸入配對碼"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quét mã QR, hoặc chọn một Mac ở gần để nhập mã ghép nối"
+          }
         }
       }
     },
@@ -67283,6 +67517,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "掃描行動條碼配對"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quét mã QR để ghép nối"
           }
         }
       }
@@ -67306,6 +67546,12 @@
             "state" : "translated",
             "value" : "附近Mac"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các Mac ở gần"
+          }
         }
       }
     },
@@ -67327,6 +67573,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在尋找…"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang tìm…"
           }
         }
       }
@@ -67350,6 +67602,12 @@
             "state" : "translated",
             "value" : "未找到附近Mac"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không tìm thấy Mac nào ở gần"
+          }
         }
       }
     },
@@ -67371,6 +67629,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "手動輸入位址與配對碼"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhập địa chỉ và mã thủ công"
           }
         }
       }
@@ -67394,6 +67658,12 @@
             "state" : "translated",
             "value" : "配對Mac"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ghép nối Mac"
+          }
         }
       }
     },
@@ -67415,6 +67685,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "服務位址"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Địa chỉ dịch vụ"
           }
         }
       }
@@ -67438,6 +67714,12 @@
             "state" : "translated",
             "value" : "一次性配對碼"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mã ghép nối dùng một lần"
+          }
         }
       }
     },
@@ -67459,6 +67741,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已過期"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã hết hạn"
           }
         }
       }
@@ -67482,6 +67770,12 @@
             "state" : "translated",
             "value" : "無效"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không hợp lệ"
+          }
         }
       }
     },
@@ -67503,6 +67797,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已使用"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã dùng"
           }
         }
       }
@@ -67526,6 +67826,12 @@
             "state" : "translated",
             "value" : "請輸入有效的Mac服務位址（http或https）。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy nhập địa chỉ dịch vụ Mac hợp lệ (http hoặc https)."
+          }
         }
       }
     },
@@ -67547,6 +67853,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請輸入Mac服務位址。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy nhập địa chỉ dịch vụ của Mac."
           }
         }
       }
@@ -67570,6 +67882,12 @@
             "state" : "translated",
             "value" : "請輸入Mac上顯示的一次性配對碼。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy nhập mã ghép nối dùng một lần từ Mac của bạn."
+          }
         }
       }
     },
@@ -67591,6 +67909,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "配對碼格式無效。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Định dạng mã ghép nối không hợp lệ."
           }
         }
       }
@@ -67614,6 +67938,12 @@
             "state" : "translated",
             "value" : "Poki的區域網路權限已關閉。請在系統設定中開啟「區域網路」權限，以尋找並連接Mac。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quyền truy cập Mạng cục bộ của Poki đang tắt. Hãy bật Mạng cục bộ trong Cài đặt để tìm và kết nối với Mac của bạn."
+          }
         }
       }
     },
@@ -67635,6 +67965,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重新整理"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Làm mới"
           }
         }
       }
@@ -67658,6 +67994,12 @@
             "state" : "translated",
             "value" : "已配對裝置"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thiết bị đã ghép nối"
+          }
         }
       }
     },
@@ -67679,6 +68021,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "可用工具"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Công cụ khả dụng"
           }
         }
       }
@@ -67702,6 +68050,12 @@
             "state" : "translated",
             "value" : "%lld個就緒"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld đã sẵn sàng"
+          }
         }
       }
     },
@@ -67723,6 +68077,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上次檢查"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kiểm tra lần cuối"
           }
         }
       }
@@ -67746,6 +68106,12 @@
             "state" : "translated",
             "value" : "剛剛"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vừa xong"
+          }
         }
       }
     },
@@ -67767,6 +68133,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "連線管理"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quản lý kết nối"
           }
         }
       }
@@ -67790,6 +68162,12 @@
             "state" : "translated",
             "value" : "測試連線"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kiểm tra kết nối"
+          }
         }
       }
     },
@@ -67811,6 +68189,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "中斷配對"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hủy ghép nối"
           }
         }
       }
@@ -67834,6 +68218,12 @@
             "state" : "translated",
             "value" : "中斷配對後，此iPhone將移除儲存的Mac位址與存取憑證。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hủy ghép nối sẽ xóa địa chỉ Mac và thông tin xác thực đã lưu khỏi iPhone này."
+          }
         }
       }
     },
@@ -67855,6 +68245,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要中斷與Mac的配對嗎？"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hủy ghép nối với Mac?"
           }
         }
       }
@@ -67878,6 +68274,12 @@
             "state" : "translated",
             "value" : "此iPhone儲存的服務位址與存取憑證將一併移除。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Địa chỉ dịch vụ và thông tin xác thực đã lưu trên iPhone này sẽ bị xóa."
+          }
         }
       }
     },
@@ -67899,6 +68301,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法連線到Mac。請確認Mac上的Poki服務正在執行，且與iPhone處於同一區域網路。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể kết nối tới Mac. Hãy đảm bảo dịch vụ Poki đang chạy trên Mac của bạn và cả hai thiết bị đang ở cùng một mạng."
           }
         }
       }
@@ -67922,6 +68330,12 @@
             "state" : "translated",
             "value" : "Mac已拒絕存取憑證（權杖已撤銷或過期）。請重新掃描行動條碼完成配對。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac đã từ chối thông tin xác thực (token đã bị thu hồi hoặc hết hạn). Hãy quét mã QR để ghép nối lại."
+          }
         }
       }
     },
@@ -67943,6 +68357,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mac拒絕了連線要求（HTTP 403）。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac đã từ chối yêu cầu kết nối (HTTP 403)."
           }
         }
       }
@@ -67966,6 +68386,12 @@
             "state" : "translated",
             "value" : "Mac傳回了重新導向回應，Poki已封鎖此要求。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac đã trả về một chuyển hướng không mong đợi, và Poki chặn chuyển hướng này."
+          }
         }
       }
     },
@@ -67987,6 +68413,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mac傳回了無效回應。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac đã trả về phản hồi không mong đợi."
           }
         }
       }
@@ -68010,6 +68442,12 @@
             "state" : "translated",
             "value" : "掃描Mac配對行動條碼"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quét mã ghép nối Mac"
+          }
         }
       }
     },
@@ -68031,6 +68469,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "將相機對準Mac上執行poki-cli pair create顯示的行動條碼。"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy hướng camera vào mã QR hiển thị bởi poki-cli pair create trên Mac của bạn."
           }
         }
       }
@@ -68054,6 +68498,12 @@
             "state" : "translated",
             "value" : "無法使用相機掃碼"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trình quét camera không khả dụng"
+          }
         }
       }
     },
@@ -68076,6 +68526,12 @@
             "state" : "translated",
             "value" : "請使用手動輸入填寫Mac位址與配對碼。"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy dùng cách nhập thủ công để nhập địa chỉ Mac và mã ghép nối của bạn."
+          }
         }
       }
     },
@@ -68091,6 +68547,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "太空人"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Phi hành gia"
           }
         }
       }
@@ -68108,6 +68570,12 @@
             "state" : "translated",
             "value" : "太空頭盔"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mũ phi hành gia"
+          }
         }
       }
     },
@@ -68123,6 +68591,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "太空衣"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bộ đồ phi hành gia"
           }
         }
       }
@@ -68140,6 +68614,12 @@
             "state" : "translated",
             "value" : "小偵探"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thám tử"
+          }
         }
       }
     },
@@ -68155,6 +68635,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "獵鹿帽"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mũ thám tử"
           }
         }
       }
@@ -68172,6 +68658,12 @@
             "state" : "translated",
             "value" : "偵探斗篷"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Áo choàng thám tử"
+          }
         }
       }
     },
@@ -68187,6 +68679,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "小海盜"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cướp biển"
           }
         }
       }
@@ -68204,6 +68702,12 @@
             "state" : "translated",
             "value" : "船長帽"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mũ thuyền trưởng"
+          }
         }
       }
     },
@@ -68219,6 +68723,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "船長外套"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Áo thuyền trưởng"
           }
         }
       }
@@ -68236,6 +68746,12 @@
             "state" : "translated",
             "value" : "小武士"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Samurai"
+          }
         }
       }
     },
@@ -68251,6 +68767,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "武士頭盔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mũ samurai"
           }
         }
       }
@@ -68268,6 +68790,12 @@
             "state" : "translated",
             "value" : "武士羽織"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Áo haori samurai"
+          }
         }
       }
     },
@@ -68283,6 +68811,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "咖啡師"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Barista"
           }
         }
       }
@@ -68300,6 +68834,12 @@
             "state" : "translated",
             "value" : "咖啡師帽"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mũ barista"
+          }
         }
       }
     },
@@ -68315,6 +68855,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "咖啡圍裙"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tạp dề cà phê"
           }
         }
       }
@@ -68332,6 +68878,12 @@
             "state" : "translated",
             "value" : "潛水員"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thợ lặn"
+          }
         }
       }
     },
@@ -68347,6 +68899,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "潛水面鏡"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mặt nạ lặn"
           }
         }
       }
@@ -68364,6 +68922,12 @@
             "state" : "translated",
             "value" : "潛水衣"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bộ đồ lặn"
+          }
         }
       }
     },
@@ -68379,6 +68943,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "消防員"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lính cứu hỏa"
           }
         }
       }
@@ -68396,6 +68966,12 @@
             "state" : "translated",
             "value" : "消防頭盔"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mũ lính cứu hỏa"
+          }
         }
       }
     },
@@ -68411,6 +68987,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "救援外套"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Áo cứu hộ"
           }
         }
       }
@@ -68428,6 +69010,12 @@
             "state" : "translated",
             "value" : "小園丁"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Người làm vườn"
+          }
         }
       }
     },
@@ -68443,6 +69031,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "田園草帽"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mũ rơm"
           }
         }
       }
@@ -68460,6 +69054,12 @@
             "state" : "translated",
             "value" : "園藝吊帶褲"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quần yếm làm vườn"
+          }
         }
       }
     },
@@ -68475,6 +69075,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "賽博極客"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mọt công nghệ"
           }
         }
       }
@@ -68492,6 +69098,12 @@
             "state" : "translated",
             "value" : "頭顯護鏡"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kính che công nghệ"
+          }
         }
       }
     },
@@ -68507,6 +69119,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "極客夾克"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Áo bomber công nghệ"
           }
         }
       }
@@ -68524,6 +69142,12 @@
             "state" : "translated",
             "value" : "小紳士"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quý ông"
+          }
         }
       }
     },
@@ -68540,6 +69164,12 @@
             "state" : "translated",
             "value" : "迷你禮帽"
           }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mũ chóp mini"
+          }
         }
       }
     },
@@ -68555,6 +69185,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "禮服外套"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bộ tuxedo mini"
           }
         }
       }

@@ -70,6 +70,12 @@ Kiểm tra ghi chú mới trong Notes: tiêu đề phải là "Poki Demo" và n�
 
 **Poki có thay đổi mọi thứ trên iPhone của tôi không, và nó có hỏi trước không?** Poki làm việc trong các ứng dụng thật của bạn và thực hiện điều bạn yêu cầu, bao gồm gửi tin nhắn, và nội dung màn hình được gửi tới dịch vụ mô hình bạn đã thiết lập. Các thao tác thanh toán, xóa trong menu và hộp thoại xác nhận, cùng các hành động trong Wallet luôn cần bạn xác nhận. Khi không có đầy đủ chi tiết màn hình (ví dụ, một lần chạm bằng giọng nói chỉ dùng tên nút), các thao tác xóa khớp mẫu cũng yêu cầu xác nhận. Với các bước nhạy cảm khác, chẳng hạn gửi tin nhắn hoặc nhập mật khẩu, bạn chọn trong `Settings > Approvals` cách Poki hỏi, hoặc liệu nó có hỏi hay không. Xem [Sự cố đã biết](#sự-cố-đã-biết).
 
+### Mở Phê duyệt khi đang soạn tin nhắn
+
+Nếu bàn phím hoặc đọc chính tả che mất các nút điều khiển trò chuyện, hãy ẩn bàn phím hoặc dừng đọc chính tả. Mở ngăn kéo cuộc trò chuyện, chạm **Settings**, rồi mở **Approvals** trong mục **Safety and Access**. Sau khi hoàn tất thiết lập lần đầu, bạn cũng có thể mở `poki://approvals` trên iPhone, ví dụ từ một tác vụ Shortcuts mở URL. Liên kết này mở trang mà không thay đổi cài đặt phê duyệt của bạn.
+
+Nếu bạn đang dùng một tác nhân bên ngoài, hãy tự mở trang đó trên iPhone. Tác nhân có thể đưa liên kết cho bạn, và các thay đổi về phê duyệt vẫn nằm trong cài đặt của Poki.
+
 ## Cập nhật Poki
 
 - **Trên iPhone.** Mở trang ký và cập nhật của Poki: `Settings > Signing & Updates` trong các bản dựng hiện tại. Các bản dựng cũ hơn có thể đặt mục này trong phần Connection. Khi có bản dựng mới hơn, trang này sẽ đề xuất tải xuống và cài đặt. Nếu trang yêu cầu bạn đăng nhập trước, nghĩa là Poki đã được cài từ máy tính và iPhone chưa có tài khoản Apple của bạn. Hãy đăng nhập bằng tài khoản bạn đã dùng khi cài đặt, hoặc cập nhật từ máy tính thay thế.
@@ -97,6 +103,32 @@ Bạn cũng có thể gọi Poki mà không cần mở ứng dụng: nhấn và 
 
 Thêm các giới hạn, kèm kết quả kiểm thử, có trong [Kiểm chứng và các giới hạn đã biết](verification.md).
 
+### Dùng Local Connection với Clash cho iOS
+
+Trong Clash cho iOS, hãy dùng phần cài đặt của cấu hình đang hoạt động.
+
+1. Mở **Configuration Center** và chạm nút thông tin bên cạnh cấu hình đang hoạt động.
+2. Mở **Inbound** và chạm **Loopback Address**. Clash TestFlight **1.0.20 (237)** đã được kiểm chứng là mở thẳng **Tunnel Address > Loopback Address**.
+3. Nếu hàng đó mở **VPN & Routing**, hãy vào **Advanced > Tunnel Address > Loopback Address**. Nếu phiên bản của bạn không có mục nào trong hai mục này, hãy dùng cách YAML bên dưới.
+4. Chọn **Override**, thêm `10.7.0.1`, rồi chạm **Save**.
+5. Kết nối lại Clash và thử lại **Local Connection** trong Poki.
+
+**Override Range / Coverage** điều khiển dải định tuyến TUN (`route-address`). Hãy nhập địa chỉ Poki vào **Loopback Address**.
+
+Ngoài ra, bạn có thể sửa YAML nguồn của hồ sơ đang hoạt động:
+
+```yaml
+tun:
+  loopback-address:
+    - 10.7.0.1
+```
+
+Nếu hồ sơ đã định nghĩa `tun` hoặc `loopback-address`, hãy gộp địa chỉ vào mục hoặc danh sách hiện có. Lưu hồ sơ, ngắt kết nối Clash rồi kết nối lại. Sau đó mở **Settings > Setup > Local Connection** trong Poki và thử lại.
+
+Nếu kết nối vẫn thất bại, hãy kiểm tra **More > Connection Behavior > VPN** trong Clash. Nếu TCP cục bộ liên tục thất bại trong khi **Include All Networks** đang bật, bạn có thể thử tắt nó đi rồi kết nối lại. Hãy kiểm tra xem có module Clash nào ghi đè cài đặt đó không.
+
+Clash tự động thêm một host route cho địa chỉ loopback IPv4. Địa chỉ này đưa các kết nối quay trở lại chính chiếc iPhone. Chi tiết về định tuyến và ảnh hưởng lên IPv6, xem [tài liệu loopback của Clash](https://clash.md/zh/guide/config/inbound). Báo cáo trong [#873](https://github.com/JosssphZhou/poki/issues/873) đã kiểm chứng HTTP loopback cục bộ với Clash 1.0.20 (235) trên iPhone thật.
+
 ### Bắt đầu tự động hóa sau khi khởi động lại với Clash Mi
 
 Nếu Poki hiển thị **Turn On Loopback** sau khi iPhone khởi động lại dù Clash Mi đang kết nối, hãy dùng LocalDevVPN cho lần khởi động tự động hóa đầu tiên.
@@ -109,6 +141,14 @@ Nếu Poki hiển thị **Turn On Loopback** sau khi iPhone khởi động lại
 Nếu Poki hiển thị **Enter Your Passcode Next** khi bạn bật tự động hóa hoặc chạy tác vụ đầu tiên, hãy chạm **Continue**. Nếu Poki đang chờ xác nhận mà cảnh báo không xuất hiện, mở **Settings > Setup** và chạm **Continue** tại đó. Nhập mật mã iPhone khi iOS yêu cầu.
 
 Poki cần kết nối tới các dịch vụ nhà phát triển của iPhone để gắn (mount) developer disk image sau khi khởi động lại. Khi image đã được gắn, Poki có thể dùng nó cho tự động hóa cục bộ. Nếu lời nhắc quay lại sau lần khởi động lại tiếp theo, hãy lặp lại các bước này. Nếu việc chuyển đổi vẫn thất bại, mở **Settings > Advanced > Diagnostics** và so sánh kết quả **Reflected RemotePairing** với từng VPN.
+
+### Khôi phục khi developer image do Xcode gắn
+
+Nếu một tác vụ tự động hóa trên iOS 18 thất bại với `developer_framework_unavailable` và nhắc tới `lib_TestingInterop.dylib`, hãy kiểm tra xem Xcode hoặc một công cụ nhà phát triển khác có vừa kết nối tới iPhone không. Poki Setup có thể sao chép developer image của nó vào Poki trong khi một image khác vẫn đang được gắn. Cài lại Poki không xóa được image đã gắn.
+
+Nếu Poki Setup đã sao chép image của nó, hãy rút cáp USB, khởi động lại và mở khóa iPhone, rồi kết nối lại VPN dùng cho Local Connection. Mở Poki và bắt đầu một tác vụ để kích hoạt việc chuẩn bị image của runner. Trang Developer Disk Image có thể cho thấy image đã được tải xuống trước khi runner sẵn sàng các công cụ của nó.
+
+Cách khôi phục này đã hiệu quả với tổ hợp iOS 18.7.3 và Xcode 26.3 được báo cáo trong [#852](https://github.com/JosssphZhou/poki/issues/852).
 
 ## Lộ trình
 
