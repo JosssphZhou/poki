@@ -458,8 +458,16 @@ private struct LoopbackPage: View {
     private func choiceRow(_ choice: LoopbackChoice, chosen: Bool) -> some View {
         HStack(spacing: 12) {
             // The app's own icon, the size and corners of Settings' app rows.
-            Image("Proxy-\(choice.id)")
-                .resizable()
+            Group {
+                if choice.id == "clash-ios" {
+                    Image(systemName: "network")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color(.tertiarySystemFill))
+                } else {
+                    Image("Proxy-\(choice.id)").resizable()
+                }
+            }
                 .frame(width: 29, height: 29)
                 .clipShape(.rect(cornerRadius: 6.5, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 6.5, style: .continuous).strokeBorder(Color(.separator), lineWidth: 0.5))
@@ -492,7 +500,10 @@ private struct LoopbackPage: View {
             Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
                 start(); UIPasteboard.general.string = line; copied = true
             }
-            Button("Open \(choice.name)") { open(choice) }
+            .accessibilityIdentifier("loopback.copySnippet")
+            if !choice.scheme.isEmpty {
+                Button("Open \(choice.name)") { open(choice) }
+            }
         }
     }
 

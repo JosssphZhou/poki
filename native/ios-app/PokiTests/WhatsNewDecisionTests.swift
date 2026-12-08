@@ -1,3 +1,5 @@
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Poki
 
@@ -46,6 +48,20 @@ final class WhatsNewDecisionTests: XCTestCase {
             defaults: defaults,
             sessionsFolder: folder
         )
+    }
+
+    func testContinueButtonFillContrastsWithWhiteText() throws {
+        func linear(_ channel: CGFloat) -> CGFloat {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+
+        for stop in WhatsNewView.continueFill {
+            let color = try XCTUnwrap(UIColor(stop).cgColor.converted(
+                to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .relativeColorimetric, options: nil
+            )?.components)
+            let luminance = 0.2126 * linear(color[0]) + 0.7152 * linear(color[1]) + 0.0722 * linear(color[2])
+            XCTAssertGreaterThanOrEqual(1.05 / (luminance + 0.05), 4.5)
+        }
     }
 
     func testFreshInstallSkipsWhatsNewEvenAfterFinishingFirstRun() {

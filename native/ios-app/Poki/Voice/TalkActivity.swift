@@ -71,7 +71,7 @@ final class TalkActivity {
         guard talk != shown else { return }
         let started = shown == nil
         shown = talk
-        activity.update { $0.voice = talk }
+        activity.showVoice(talk)
         // Started from a tap in Poki, or from Talk Here's intent: the times iOS lets a Live Activity start.
         if started, talk != nil { activity.start(deviceName: deviceName(), fromIntent: fromIntent) }
         // Only a Live Activity that shows nothing else goes with the talk: an approval, a hand-off, a
@@ -80,15 +80,10 @@ final class TalkActivity {
         if talk == nil, !started { ended() }
     }
 
-    /// The talk's turn is over: Poki has answered and has nothing left to do for the request. A run of
-    /// steps the turn took finishes now, with what Poki said, as the chat finishes its task's run. A talk
-    /// that ends mid-turn leaves its run to the Live Activity's quiet wait.
+    /// Phone steps belong to the turn. The Live Activity stays with the ongoing conversation.
     private func turn(_ mid: Bool) {
         defer { wasMidTurn = mid }
-        guard wasMidTurn, !mid, voice.isOn, activity.state.stepCount > 0 else { return }
-        let asked = voice.lines.lastIndex { $0.role == .you }
-        let said = voice.lines[(asked.map { $0 + 1 } ?? 0)...].last { $0.role == .poki }?.text
-        activity.finishNow(alert: false, result: said, task: asked.map { voice.lines[$0].text })
+        if wasMidTurn, !mid, voice.isOn { activity.finishVoiceTurn() }
     }
 
     /// Talk Here (TalkHereIntent), with Poki in the background: the Live Activity starts first in

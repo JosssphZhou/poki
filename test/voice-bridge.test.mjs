@@ -1,17 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fixture } from './fixture.mjs';
 import { root } from '../src/config.mjs';
+import { VOICE_SPEC_VERSION } from '../src/voice-behavior-spec.mjs';
 
-async function sessionBridge(t, { screenError, screenThrows, extraArgs = [] } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'poki-voice-token-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+async function sessionBridge(t, { screenError, screenThrows, extraArgs = [], extraEnv = {}, failUpstream = false, upstreamErrorMessage = 'upstream failed', fixtureEnv = null, bridgeScript = join(root, 'bin/voice-bridge.mjs') } = {}) {
+  const dir = fixtureEnv ? fixtureEnv.POKI_MCP_STATE_DIR : await mkdtemp(join(tmpdir(), 'poki-voice-token-'));
+  if (!fixtureEnv) t.after(() => rm(dir, { recursive: true, force: true }));
   const screenAction = screenThrows
     ? `(() => { throw new Error(${JSON.stringify(screenThrows)}); })()`
     : screenError
@@ -22,23 +24,53 @@ async function sessionBridge(t, { screenError, screenThrows, extraArgs = [] } = 
     import { join } from 'node:path';
     globalThis.fetch = async (url, options) => {
       await writeFile(join(process.env.POKI_MCP_STATE_DIR, 'request.json'), JSON.stringify({ url, body: JSON.parse(options.body) }));
+      if (${JSON.stringify(failUpstream)}) return Response.json({ error: { message: ${JSON.stringify(upstreamErrorMessage)} } }, { status: 502 });
       if (url === 'https://api.openai.com/v1/realtime/client_secrets') return Response.json({ value: 'ek_test' });
       if (url === 'https://api.openai.com/v1/live/sessions') return Response.json({ transport: { sdp: 'sdp-answer' } }, { status: 201 });
       if (url === 'https://api.openai.com/v1/responses') return ${screenAction};
       throw new Error('Unexpected upstream URL');
     };
   `;
-  const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, join(root, 'bin/voice-bridge.mjs'), '--port', '0', '--host', '127.0.0.1', ...extraArgs], {
-    env: { ...process.env, POKI_MCP_STATE_DIR: dir, POKI_VOICE_MODEL: '', OPENAI_API_KEY: 'unused' }, stdio: ['ignore', 'pipe', 'inherit'],
+  const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, bridgeScript, '--port', '0', '--host', '127.0.0.1', ...extraArgs], {
+    env: { ...(fixtureEnv ?? process.env), POKI_MCP_STATE_DIR: dir, POKI_VOICE_MODEL: '', OPENAI_API_KEY: 'unused', ...extraEnv }, stdio: ['ignore', 'pipe', 'inherit'],
   });
   const exited = once(child, 'exit');
   t.after(async () => { child.kill(); await exited; });
   const lines = createInterface({ input: child.stdout });
+  const events = [];
+  const waiters = [];
   const [line] = await Promise.race([once(lines, 'line'), exited.then(() => { throw new Error('Voice bridge exited before it was ready'); })]);
+  lines.on('line', entry => {
+    try {
+      const parsed = JSON.parse(entry);
+      events.push(parsed);
+      for (let i = waiters.length - 1; i >= 0; i -= 1) {
+        if (waiters[i].predicate(parsed)) {
+          waiters[i].resolve(parsed);
+          waiters.splice(i, 1);
+        }
+      }
+    } catch {}
+  });
+  const waitForEvent = (predicate, timeoutMs = 2000) => {
+    const existing = events.find(predicate);
+    if (existing) return Promise.resolve(existing);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = waiters.findIndex(w => w.resolve === onMatch);
+        if (index >= 0) waiters.splice(index, 1);
+        reject(new Error('Timed out waiting for voice bridge event'));
+      }, timeoutMs);
+      const onMatch = event => { clearTimeout(timer); resolve(event); };
+      waiters.push({ predicate, resolve: onMatch });
+    });
+  };
   const { port } = JSON.parse(line);
   const { secret } = JSON.parse(await readFile(join(dir, 'voice-bridge.json'), 'utf8'));
   return {
     base: `http://127.0.0.1:${port}/voice/${secret}`,
+    events,
+    waitForEvent,
     request: async () => JSON.parse(await readFile(join(dir, 'request.json'), 'utf8')),
   };
 }
@@ -282,4 +314,622 @@ test('a voice tap_text on an element known only by its identifier shows the phon
   assert.equal(check.state, 'check', JSON.stringify(check));
   assert.match(check.target.says, /\bSend\b/);
   assert.equal((await f.events()).filter(e => e.op === 'tap').length, 0);
+});
+
+async function annotatedMacBridge(t, f) {
+  await copyFile(join(root, 'bin/voice-bridge.mjs'), join(f.dir, 'bin/voice-bridge.mjs'));
+  const child = spawn(process.execPath, [join(f.dir, 'bin/voice-bridge.mjs'), '--port', '0', '--host', '127.0.0.1', '--mac-tools', '--test-dir', f.dir], {
+    env: { ...f.env, OPENAI_API_KEY: 'unused' }, stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const exited = once(child, 'exit');
+  t.after(async () => { child.kill(); await exited; });
+  const events = [];
+  const lines = createInterface({ input: child.stdout });
+  lines.on('line', line => { try { events.push(JSON.parse(line)); } catch {} });
+  const ready = await new Promise((resolve, reject) => {
+    const checkReady = line => {
+      try {
+        const parsed = JSON.parse(line);
+        if (parsed.event === 'ready') { lines.off('line', checkReady); resolve(parsed); }
+      } catch {}
+    };
+    lines.on('line', checkReady);
+    exited.then(() => reject(new Error('bridge exited before ready')));
+  });
+  const { secret } = JSON.parse(await readFile(join(f.env.POKI_MCP_STATE_DIR, 'voice-bridge.json'), 'utf8'));
+  const base = `http://127.0.0.1:${ready.port}/voice/${secret}`;
+  return {
+    ready,
+    base,
+    events,
+    callTool: body => fetch(`${base}/tool`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json()),
+  };
+}
+
+test('Mac bridge rejects unconfirmed touches and wrong Calculator readback, and confirms only matching post-action state', async t => {
+  const f = await fixture(t);
+  const target7 = { kind: 'screen_text', expected: '7', app: 'Calculator' };
+  const wrongElements = [
+    { role: 'StaticText', label: '9', frame: { x: 10, y: 10, width: 80, height: 30 } },
+    { role: 'Button', label: '7', frame: { x: 10, y: 80, width: 40, height: 40 } },
+  ];
+  await f.set({ bundleId: 'com.apple.calculator', appName: 'Calculator', elements: wrongElements });
+  const { ready, callTool } = await annotatedMacBridge(t, f);
+  assert.equal(ready.voice_host, 'voice_bridge');
+  assert.equal(ready.action_host, 'mac_tools');
+
+  const preRead = await callTool({ call_id: 'r-pre', name: 'read_screen', arguments: {}, target_condition: target7, after_action: false });
+  assert.equal(preRead.state, 'done', JSON.stringify(preRead));
+  assert.equal(preRead.action_host, 'mac_tools');
+  assert.equal(preRead.observation_source, 'mac_mcp_accessibility');
+  assert.equal(preRead.effective_action, false);
+  assert.equal(preRead.target_confirmed, false, 'pre-action read showing 9 must not confirm target 7');
+
+  const checkUnchanged = await callTool({ call_id: 't-unchanged', name: 'tap_text', arguments: { text: '7' }, target_condition: target7 });
+  assert.equal(checkUnchanged.state, 'check', JSON.stringify(checkUnchanged));
+  assert.equal(checkUnchanged.effective_action, false);
+  assert.equal(checkUnchanged.target_confirmed, false);
+
+  const unchangedTap = await callTool({
+    call_id: 't-unchanged', name: 'tap_text', arguments: { text: '7' },
+    checked: { app: checkUnchanged.app.bundle_id, text: checkUnchanged.target.text },
+    target_condition: target7,
+  });
+  assert.equal(unchangedTap.state, 'done', JSON.stringify(unchangedTap));
+  assert.equal(unchangedTap.action_host, 'mac_tools');
+  assert.equal(unchangedTap.effective_action, false, 'unchanged tap must not count as an effective action');
+  assert.equal(unchangedTap.target_confirmed, false, 'unchanged tap must not confirm the target');
+
+  const afterFailedRead = await callTool({ call_id: 'r-after-fail', name: 'read_screen', arguments: {}, target_condition: target7, after_action: false });
+  assert.equal(afterFailedRead.target_confirmed, false, 'read showing 9 after an ineffective tap must not confirm target 7');
+
+  await f.set({
+    bundleId: 'com.apple.calculator',
+    appName: 'Calculator',
+    elements: wrongElements,
+    afterInput: {
+      elements: [
+        { role: 'StaticText', label: '9', frame: { x: 10, y: 10, width: 80, height: 30 } },
+        { role: 'StaticText', label: 'Error', frame: { x: 10, y: 45, width: 80, height: 20 } },
+        { role: 'Button', label: '7', frame: { x: 10, y: 80, width: 40, height: 40 } },
+      ],
+    },
+  });
+  const checkWrongChange = await callTool({ call_id: 't-wrong', name: 'tap_text', arguments: { text: '7' }, target_condition: target7 });
+  assert.equal(checkWrongChange.state, 'check');
+  const wrongChangeTap = await callTool({
+    call_id: 't-wrong', name: 'tap_text', arguments: { text: '7' },
+    checked: { app: checkWrongChange.app.bundle_id, text: checkWrongChange.target.text },
+    target_condition: target7,
+  });
+  assert.equal(wrongChangeTap.state, 'done', JSON.stringify(wrongChangeTap));
+  assert.equal(wrongChangeTap.effective_action, true, 'verified screen change counts as an effective action');
+  assert.equal(wrongChangeTap.target_confirmed, false, 'screen showing 9 alongside keypad button 7 must not confirm target 7');
+
+  const postActionWrongRead = await callTool({ call_id: 'r-wrong-post', name: 'read_screen', arguments: {}, target_condition: target7, after_action: true });
+  assert.equal(postActionWrongRead.target_confirmed, false, 'post-action read showing 9 must not confirm target 7');
+
+  for (const display of ['7.5', '7,5']) {
+    await t.test(`post-action display ${display} does not confirm target 7`, async () => {
+      await f.set({
+        bundleId: 'com.apple.calculator',
+        appName: 'Calculator',
+        elements: [
+          { role: 'StaticText', label: display, frame: { x: 10, y: 10, width: 80, height: 30 } },
+          { role: 'Button', label: '7', frame: { x: 10, y: 80, width: 40, height: 40 } },
+        ],
+      });
+      const read = await callTool({
+        call_id: `r-decimal-${display}`, name: 'read_screen', arguments: {},
+        target_condition: target7, after_action: true,
+      });
+      assert.equal(read.state, 'done', JSON.stringify(read));
+      assert.equal(read.effective_action, false);
+      assert.equal(read.target_confirmed, false, `display ${display} must not confirm target 7`);
+    });
+  }
+
+  await f.set({
+    bundleId: 'com.apple.calculator',
+    appName: 'Calculator',
+    elements: wrongElements,
+    afterInput: {
+      elements: [
+        { role: 'StaticText', label: '7', frame: { x: 10, y: 10, width: 80, height: 30 } },
+        { role: 'Button', label: '7', frame: { x: 10, y: 80, width: 40, height: 40 } },
+      ],
+    },
+  });
+  const checkRightChange = await callTool({ call_id: 't-right', name: 'tap_text', arguments: { text: '7' }, target_condition: target7 });
+  assert.equal(checkRightChange.state, 'check');
+  const rightTap = await callTool({
+    call_id: 't-right', name: 'tap_text', arguments: { text: '7' },
+    checked: { app: checkRightChange.app.bundle_id, text: checkRightChange.target.text },
+    target_condition: target7,
+  });
+  assert.equal(rightTap.state, 'done', JSON.stringify(rightTap));
+  assert.equal(rightTap.action_host, 'mac_tools');
+  assert.equal(rightTap.observation_source, 'mac_mcp_action_readback');
+  assert.equal(rightTap.effective_action, true);
+  assert.equal(rightTap.target_confirmed, true, 'verified screen showing display 7 confirms target 7');
+
+  const postActionRightRead = await callTool({ call_id: 'r-right-post', name: 'read_screen', arguments: {}, target_condition: target7, after_action: true });
+  assert.equal(postActionRightRead.effective_action, false);
+  assert.equal(postActionRightRead.observation_source, 'mac_mcp_accessibility');
+  assert.equal(postActionRightRead.target_confirmed, true, 'independent post-action read showing display 7 confirms target 7');
+
+  const preActionSkip = await callTool({ call_id: 'r-pre-even-if-7', name: 'read_screen', arguments: {}, target_condition: target7, after_action: false });
+  assert.equal(preActionSkip.target_confirmed, false, 'pre-action read must not confirm an action target');
+});
+
+test('Mac bridge confirms settings pages only from the current page title', async t => {
+  const f = await fixture(t);
+  const { callTool } = await annotatedMacBridge(t, f);
+  const target = { kind: 'settings_page', page: 'battery' };
+  for (const [name, role, title, expected] of [
+    ['settings-entry', 'NavigationBar', 'Settings', false],
+    ['different-page', 'Heading', 'Battery Health', false],
+    ['battery-navigation', 'NavigationBar', 'Battery', true],
+    ['battery-heading', 'Heading', 'Battery', true],
+  ]) {
+    await t.test(name, async () => {
+      await f.set({
+        bundleId: 'com.apple.Preferences', appName: 'Settings',
+        elements: [
+          { role, label: title, frame: { x: 10, y: 10, width: 80, height: 30 } },
+          { role: 'Button', label: 'Battery', frame: { x: 10, y: 80, width: 80, height: 40 } },
+        ],
+      });
+      const read = await callTool({
+        call_id: name, name: 'read_screen', arguments: {},
+        target_condition: target, after_action: true,
+      });
+      t.diagnostic(JSON.stringify({ fixture: name, state: read.state, effective_action: read.effective_action, target_confirmed: read.target_confirmed }));
+      assert.equal(read.state, 'done', JSON.stringify(read));
+      assert.equal(read.effective_action, false);
+      assert.equal(read.target_confirmed, expected, `${name} must reflect the current page title`);
+    });
+  }
+});
+
+test('Mac bridge fails closed without a target condition, preserves ledger privacy, and logs timeline reports', async t => {
+  const f = await fixture(t);
+  await f.set({ label: 'Send', afterInput: { label: 'Sent' } });
+  const { base, events, callTool } = await annotatedMacBridge(t, f);
+
+  const untargetedRead = await callTool({ call_id: 'r-none', name: 'read_screen', arguments: {} });
+  assert.equal(untargetedRead.state, 'done');
+  assert.equal(untargetedRead.effective_action, false);
+  assert.equal(untargetedRead.target_confirmed, false, 'read_screen without a screen_read target fails closed');
+
+  const screenReadTarget = await callTool({ call_id: 'r-screen', name: 'read_screen', arguments: {}, target_condition: { kind: 'screen_read' } });
+  assert.equal(screenReadTarget.state, 'done');
+  assert.equal(screenReadTarget.effective_action, false);
+  assert.equal(screenReadTarget.target_confirmed, true);
+
+  const check = await callTool({ call_id: 't-untargeted', name: 'tap_text', arguments: { text: 'Send' } });
+  assert.equal(check.state, 'check');
+  const untargetedTap = await callTool({
+    call_id: 't-untargeted', name: 'tap_text', arguments: { text: 'Send' },
+    checked: { app: check.app.bundle_id, text: check.target.text },
+  });
+  assert.equal(untargetedTap.state, 'done');
+  assert.equal(untargetedTap.effective_action, true);
+  assert.equal(untargetedTap.target_confirmed, false, 'tap_text without target_condition fails closed');
+
+  await f.set({ label: 'Send', afterInput: { label: 'Sent' } });
+  const checkSent = await callTool({ call_id: 't-sent', name: 'tap_text', arguments: { text: 'Send' } });
+  const sentTap = await callTool({
+    call_id: 't-sent', name: 'tap_text', arguments: { text: 'Send' },
+    checked: { app: checkSent.app.bundle_id, text: checkSent.target.text },
+    target_condition: { kind: 'screen_text', expected: 'Sent' },
+  });
+  assert.equal(sentTap.state, 'done');
+  assert.equal(sentTap.effective_action, true);
+  assert.equal(sentTap.target_confirmed, true);
+  assert.equal(sentTap.observation_source, 'mac_mcp_action_readback');
+
+  await f.set({ bundleId: 'com.apple.Preferences', appName: 'Settings' });
+  const opened = await callTool({ call_id: 'o-settings', name: 'open_app', arguments: { name: 'Settings' } });
+  assert.equal(opened.state, 'done', JSON.stringify(opened));
+  assert.equal(opened.effective_action, true);
+  assert.equal(opened.target_confirmed, true);
+
+  const ledgerLines = (await readFile(join(f.env.POKI_MCP_STATE_DIR, 'voice-ledger.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  const tapLedger = ledgerLines.find(entry => entry.call_id === 't-sent');
+  assert.equal(tapLedger.voice_host, 'voice_bridge');
+  assert.equal(tapLedger.action_host, 'mac_tools');
+  assert.equal(tapLedger.effective_action, true);
+  assert.equal(tapLedger.target_confirmed, true);
+  assert.equal(typeof tapLedger.ms, 'number');
+  assert.equal(typeof tapLedger.output_chars, 'number');
+  assert.equal(tapLedger.args, undefined, 'ledger must not persist raw tool arguments');
+  assert.equal(tapLedger.output, undefined, 'ledger must not persist raw tool outputs');
+
+  const reportPayload = {
+    n: 1,
+    ok: true,
+    entry_route: 'voice_bridge',
+    voice_host: 'voice_bridge',
+    action_host: 'mac_tools',
+    observation_source: 'mac_mcp_action_readback',
+    host_ms: { phone_local: 0, mac_tools: sentTap.ms, mac_tools_roundtrip: sentTap.ms + 12 },
+    calls: ['tap_text'],
+    ms: { said: 0, heard: 20, call: 60, first_effective_action: 80, toolDone: 180, target_confirmed: 180, delivered: 185, spoken: 240 },
+  };
+  const reportRes = await fetch(`${base}/report`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(reportPayload) });
+  assert.equal(reportRes.status, 200);
+  const reported = JSON.parse((await readFile(join(f.env.POKI_MCP_STATE_DIR, 'voice-test-report.jsonl'), 'utf8')).trim().split('\n').at(-1));
+  assert.equal(reported.entry_route, 'voice_bridge');
+  assert.equal(reported.voice_host, 'voice_bridge');
+  assert.equal(reported.action_host, 'mac_tools');
+  assert.equal(reported.observation_source, 'mac_mcp_action_readback');
+  assert.equal(reported.host_ms.phone_local, 0);
+  assert.equal(reported.host_ms.mac_tools, sentTap.ms);
+  assert.equal(reported.host_ms.mac_tools_roundtrip, sentTap.ms + 12);
+  assert.equal(reported.ms.first_effective_action, 80);
+  assert.equal(reported.ms.target_confirmed, 180);
+  assert.ok(events.some(event => event.event === 'tool' && event.call_id === 't-sent' && event.action_host === 'mac_tools' && event.voice_host === 'voice_bridge'));
+  assert.ok(events.some(event => event.event === 'test-turn' && event.action_host === 'mac_tools' && event.ms?.target_confirmed === 180));
+});
+
+test('voice bridge timing annotations stay out of Live and Realtime prompts and tool schemas', async t => {
+  const { base, request } = await sessionBridge(t);
+  assert.equal((await fetch(`${base}/token?language=en`)).status, 200);
+  const rt = (await request()).body.session;
+  assert.ok(rt.instructions.length <= 2973);
+  assert.equal(JSON.stringify(rt.tools).length, 2116);
+  assert.ok(!/first_effective_action|target_confirmed|voice_host|action_host|observation_source/i.test(rt.instructions));
+
+  assert.equal((await fetch(`${base}/session?language=en`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sdp: 'sdp-offer' }),
+  })).status, 200);
+  const live = (await request()).body.session;
+  assert.ok(live.instructions.length <= 1470);
+  assert.ok(live.delegation.responses.instructions.length <= 3045);
+  assert.equal(JSON.stringify(live.delegation.responses.tools).length, 2527);
+  assert.ok(!/first_effective_action|target_confirmed|voice_host|action_host|observation_source/i.test(live.instructions + live.delegation.responses.instructions));
+});
+
+const extractHeadings = prompt => prompt.split('\n').filter(line => line.startsWith('# ')).map(line => line.slice(2));
+
+test('voice bridge emits all stable sections, reports template header, and stays within main prompt budget', async t => {
+  const { base, request } = await sessionBridge(t);
+  const expectedAll = ['Executor', 'Language', 'Brevity', 'Capabilities', 'Evidence', 'Interruption', 'Recovery'];
+  const expectedLiveVoice = ['Executor', 'Language', 'Brevity', 'Evidence', 'Interruption', 'Recovery'];
+  const budgets = {
+    'zh-Hans': { languageName: 'Chinese, Simplified', realtime: 2944, liveVoice: 1451, liveExecutor: 2882 },
+    en: { languageName: 'English', realtime: 2932, liveVoice: 1439, liveExecutor: 2870 },
+    'zh-Hant': { languageName: 'Chinese, Traditional', realtime: 2945, liveVoice: 1452, liveExecutor: 2883 },
+  };
+
+  const liveToken = await fetch(`${base}/token?transport=live`);
+  assert.equal(liveToken.status, 200);
+  assert.equal(liveToken.headers.get('x-poki-voice-template'), VOICE_SPEC_VERSION);
+
+  for (const [language, spec] of Object.entries(budgets)) {
+    const rtRes = await fetch(`${base}/token?language=${language}`);
+    assert.equal(rtRes.status, 200);
+    assert.equal(rtRes.headers.get('x-poki-voice-template'), VOICE_SPEC_VERSION);
+    const realtime = (await request()).body.session;
+    assert.deepEqual(extractHeadings(realtime.instructions), expectedAll);
+    assert.ok(realtime.instructions.includes(`Speak ${spec.languageName}, the language of Poki's interface, from your first sentence on.`));
+    assert.ok(realtime.instructions.includes('Before using tools for a new task, say one short sentence about what you will do.'));
+    assert.ok(realtime.instructions.includes('Automatic Unlock setting'));
+    assert.ok(realtime.instructions.includes('Never repeat an action already finished'));
+    assert.ok(realtime.instructions.length <= spec.realtime, `${language} realtime ${realtime.instructions.length} > ${spec.realtime}`);
+    assert.equal(realtime.tools.reduce((sum, tool) => sum + tool.description.length, 0), 1133);
+
+    const lvRes = await fetch(`${base}/session?language=${language}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sdp: 'sdp-offer' }),
+    });
+    assert.equal(lvRes.status, 200);
+    assert.equal(lvRes.headers.get('x-poki-voice-template'), VOICE_SPEC_VERSION);
+    const live = (await request()).body.session;
+    assert.deepEqual(extractHeadings(live.instructions), expectedLiveVoice);
+    assert.deepEqual(extractHeadings(live.delegation.responses.instructions), expectedAll);
+    assert.ok(live.instructions.includes(`Speak ${spec.languageName}.`));
+    assert.ok(live.delegation.responses.instructions.includes('Start promptly.'));
+    assert.ok(live.instructions.length <= spec.liveVoice, `${language} live voice ${live.instructions.length} > ${spec.liveVoice}`);
+    assert.ok(live.delegation.responses.instructions.length <= spec.liveExecutor, `${language} live executor ${live.delegation.responses.instructions.length} > ${spec.liveExecutor}`);
+    assert.equal(live.delegation.responses.tools.reduce((sum, tool) => sum + tool.description.length, 0), 1327);
+  }
+});
+
+test('hiding tools removes their promises from voice bridge prompts, including cancel-only and tap-only sets', async t => {
+  const withoutOpenApp = await sessionBridge(t, { extraEnv: { POKI_VOICE_HIDDEN_TOOLS: 'open_app' } });
+  assert.equal((await fetch(`${withoutOpenApp.base}/token?language=zh-Hans`)).status, 200);
+  const rtNoOpen = (await withoutOpenApp.request()).body.session;
+  assert.ok(!rtNoOpen.tools.some(tool => tool.name === 'open_app'));
+  assert.ok(!rtNoOpen.instructions.includes('open_app'));
+  assert.ok(!rtNoOpen.instructions.includes('Settings page'));
+
+  const withoutDo = await sessionBridge(t, { extraEnv: { POKI_VOICE_HIDDEN_TOOLS: 'do' } });
+  assert.equal((await fetch(`${withoutDo.base}/token?language=en`)).status, 200);
+  const rtNoDo = (await withoutDo.request()).body.session;
+  assert.ok(!rtNoDo.tools.some(tool => tool.name === 'do'));
+  assert.ok(!rtNoDo.instructions.includes('one do'));
+  assert.ok(!rtNoDo.instructions.includes('button: "home"'));
+  assert.ok(!rtNoDo.instructions.includes('Taps that send'));
+
+  const withoutLook = await sessionBridge(t, { extraEnv: { POKI_VOICE_HIDDEN_TOOLS: 'look' } });
+  assert.equal((await fetch(`${withoutLook.base}/token?language=en`)).status, 200);
+  const rtNoLook = (await withoutLook.request()).body.session;
+  assert.ok(!rtNoLook.tools.some(tool => tool.name === 'look'));
+  assert.ok(!rtNoLook.instructions.includes('Call look first'));
+  assert.ok(!rtNoLook.instructions.includes('latest look'));
+
+  const withoutCancel = await sessionBridge(t, { extraEnv: { POKI_VOICE_HIDDEN_TOOLS: 'cancel_current_task' } });
+  assert.equal((await fetch(`${withoutCancel.base}/session?language=zh-Hans`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sdp: 'sdp-offer' }),
+  })).status, 200);
+  const liveNoCancel = (await withoutCancel.request()).body.session;
+  assert.ok(!liveNoCancel.delegation.responses.tools.some(tool => tool.name === 'cancel_current_task'));
+  assert.ok(!liveNoCancel.instructions.includes('cancel_current_task'));
+  assert.ok(!liveNoCancel.delegation.responses.instructions.includes('cancel_current_task'));
+
+  const cancelOnly = await sessionBridge(t, { extraEnv: { POKI_VOICE_HIDDEN_TOOLS: 'get_ios_version,open_app,do,look' } });
+  assert.equal((await fetch(`${cancelOnly.base}/session?language=zh-Hans`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sdp: 'sdp-offer' }),
+  })).status, 200);
+  const liveCancelOnly = (await cancelOnly.request()).body.session;
+  assert.deepEqual(liveCancelOnly.delegation.responses.tools.map(tool => tool.name), ['cancel_current_task']);
+  for (const prompt of [liveCancelOnly.instructions, liveCancelOnly.delegation.responses.instructions]) {
+    assert.ok(prompt.includes('cancel_current_task'));
+    for (const forbidden of [
+      '把停字发过去',
+      '在备忘录输入停',
+      'normal phone tools',
+      'Before delegating a new task',
+      'Start promptly.',
+      'Use tools only',
+      'reads and operates the iPhone',
+      "operates the user's iPhone with tools",
+    ]) {
+      assert.ok(!prompt.includes(forbidden), `unexpected promise ${JSON.stringify(forbidden)} in cancel-only prompt`);
+    }
+  }
+
+  const f = await fixture(t);
+  await copyFile(join(root, 'bin/voice-bridge.mjs'), join(f.dir, 'bin/voice-bridge.mjs'));
+  const tapAndCancelMac = await sessionBridge(t, {
+    extraArgs: ['--mac-tools'],
+    extraEnv: { POKI_VOICE_HIDDEN_TOOLS: 'get_ios_version,open_settings,read_screen,open_app,go_home' },
+    fixtureEnv: f.env,
+    bridgeScript: join(f.dir, 'bin/voice-bridge.mjs'),
+  });
+  assert.equal((await fetch(`${tapAndCancelMac.base}/session?language=zh-Hans`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sdp: 'sdp-offer' }),
+  })).status, 200);
+  const macTapOnly = (await tapAndCancelMac.request()).body.session;
+  assert.deepEqual(macTapOnly.delegation.responses.tools.map(tool => tool.name), ['tap_text', 'cancel_current_task']);
+  for (const prompt of [macTapOnly.instructions, macTapOnly.delegation.responses.instructions]) {
+    assert.ok(prompt.includes('cancel_current_task'));
+    for (const forbidden of [
+      '在备忘录输入停',
+      '把停字发过去',
+      'reads and operates the iPhone',
+      'read_screen',
+      'open_app',
+      'open_settings',
+      'go_home',
+    ]) {
+      assert.ok(!prompt.includes(forbidden), `unexpected promise ${JSON.stringify(forbidden)} when only tap_text and cancel_current_task are exposed`);
+    }
+  }
+});
+
+test('voice bridge startup logs record version, mode, and controlled error codes without upstream text or query params', async t => {
+  const okBridge = await sessionBridge(t);
+  assert.equal((await fetch(`${okBridge.base}/token?language=zh-Hans&voice=QUERY_SENTINEL_OK`)).status, 200);
+  const rtEvent = await okBridge.waitForEvent(e => e.event === 'voice_startup' && e.mode === 'realtime' && e.commit_state === 'confirmed');
+  assert.equal(rtEvent.template_version, VOICE_SPEC_VERSION);
+  assert.equal(rtEvent.options, undefined);
+  assert.ok(!JSON.stringify(okBridge.events).includes('QUERY_SENTINEL_OK'));
+
+  assert.equal((await fetch(`${okBridge.base}/token?transport=live`)).status, 200);
+  const queuedEvent = await okBridge.waitForEvent(e => e.event === 'voice_startup' && e.mode === 'live' && e.commit_state === 'queued');
+  assert.equal(queuedEvent.template_version, VOICE_SPEC_VERSION);
+
+  assert.equal((await fetch(`${okBridge.base}/session?language=zh-Hans&voice=QUERY_SENTINEL_LIVE`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sdp: 'sdp-offer' }),
+  })).status, 200);
+  const liveEvent = await okBridge.waitForEvent(e => e.event === 'voice_startup' && e.mode === 'live' && e.commit_state === 'confirmed');
+  assert.equal(liveEvent.template_version, VOICE_SPEC_VERSION);
+  assert.equal(liveEvent.options, undefined);
+  assert.ok(!JSON.stringify(okBridge.events).includes('QUERY_SENTINEL_LIVE'));
+
+  const failingBridge = await sessionBridge(t, { failUpstream: true, upstreamErrorMessage: 'UPSTREAM_SENTINEL_SECRET_9911' });
+  const rtFailRes = await fetch(`${failingBridge.base}/token?language=en&voice=QUERY_SENTINEL_FAIL`);
+  assert.equal(rtFailRes.status, 502);
+  const rtFailBody = await rtFailRes.json();
+  assert.equal(rtFailBody.error, 'upstream_server_error');
+  assert.ok(!JSON.stringify(rtFailBody).includes('UPSTREAM_SENTINEL_SECRET_9911'));
+  const rtFailed = await failingBridge.waitForEvent(e => e.event === 'voice_startup' && e.mode === 'realtime' && e.commit_state === 'failed');
+  const rtErrorEvent = await failingBridge.waitForEvent(e => e.event === 'error' && e.action === 'token');
+  assert.equal(rtFailed.template_version, VOICE_SPEC_VERSION);
+  assert.equal(rtFailed.error_code, 'upstream_server_error');
+  assert.equal(rtFailed.status, 502);
+  assert.equal(rtFailed.message, undefined);
+  assert.equal(rtFailed.options, undefined);
+  assert.equal(rtErrorEvent.error_code, 'upstream_server_error');
+  assert.equal(rtErrorEvent.message, undefined);
+
+  const lvFailRes = await fetch(`${failingBridge.base}/session?language=zh-Hans&voice=QUERY_SENTINEL_LIVE_FAIL`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sdp: 'sdp-offer' }),
+  });
+  assert.equal(lvFailRes.status, 502);
+  const lvFailBody = await lvFailRes.json();
+  assert.equal(lvFailBody.error, 'upstream_server_error');
+  assert.ok(!JSON.stringify(lvFailBody).includes('UPSTREAM_SENTINEL_SECRET_9911'));
+  const liveFailed = await failingBridge.waitForEvent(e => e.event === 'voice_startup' && e.mode === 'live' && e.commit_state === 'failed');
+  const lvErrorEvent = await failingBridge.waitForEvent(e => e.event === 'error' && e.action === 'session');
+  assert.equal(liveFailed.template_version, VOICE_SPEC_VERSION);
+  assert.equal(liveFailed.error_code, 'upstream_server_error');
+  assert.equal(liveFailed.status, 502);
+  assert.equal(liveFailed.message, undefined);
+  assert.equal(liveFailed.options, undefined);
+  assert.equal(lvErrorEvent.error_code, 'upstream_server_error');
+  assert.equal(lvErrorEvent.message, undefined);
+
+  const allFailLogs = JSON.stringify(failingBridge.events);
+  assert.ok(!allFailLogs.includes('UPSTREAM_SENTINEL_SECRET_9911'));
+  assert.ok(!allFailLogs.includes('QUERY_SENTINEL_FAIL'));
+  assert.ok(!allFailLogs.includes('QUERY_SENTINEL_LIVE_FAIL'));
+
+  const validationBridge = await sessionBridge(t);
+  assert.equal((await fetch(`${validationBridge.base}/token?transport=live`)).status, 200);
+  await validationBridge.waitForEvent(e => e.event === 'voice_startup' && e.mode === 'live' && e.commit_state === 'queued');
+
+  const missingSdpRes = await fetch(`${validationBridge.base}/session?language=zh-Hans&voice=QUERY_SENTINEL_MISSING_SDP`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}),
+  });
+  assert.equal(missingSdpRes.status, 400);
+  const missingSdpBody = await missingSdpRes.json();
+  assert.equal(missingSdpBody.error, 'invalid_sdp');
+  const missingSdpEvent = await validationBridge.waitForEvent(
+    e => e.event === 'voice_startup' && e.mode === 'live' && e.commit_state === 'failed' && e.error_code === 'invalid_sdp',
+  );
+  assert.equal(missingSdpEvent.template_version, VOICE_SPEC_VERSION);
+  assert.equal(missingSdpEvent.status, 400);
+  assert.equal(missingSdpEvent.message, undefined);
+  const missingSdpError = await validationBridge.waitForEvent(e => e.event === 'error' && e.action === 'session' && e.error_code === 'invalid_sdp');
+  assert.equal(missingSdpError.status, 400);
+  assert.equal(missingSdpError.message, undefined);
+
+  const badJsonRes = await fetch(`${validationBridge.base}/session?language=zh-Hans&voice=QUERY_SENTINEL_BAD_JSON`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{bad-json-BODY_SENTINEL_8822',
+  });
+  assert.equal(badJsonRes.status, 400);
+  const badJsonBody = await badJsonRes.json();
+  assert.equal(badJsonBody.error, 'bad_request');
+  const badJsonEvent = await validationBridge.waitForEvent(
+    e => e.event === 'voice_startup' && e.mode === 'live' && e.commit_state === 'failed' && e.error_code === 'bad_request',
+  );
+  assert.equal(badJsonEvent.template_version, VOICE_SPEC_VERSION);
+  assert.equal(badJsonEvent.status, 400);
+  assert.equal(badJsonEvent.message, undefined);
+  const badJsonError = await validationBridge.waitForEvent(e => e.event === 'error' && e.action === 'session' && e.error_code === 'bad_request');
+  assert.equal(badJsonError.status, 400);
+  assert.equal(badJsonError.message, undefined);
+
+  const allValidationLogs = JSON.stringify(validationBridge.events);
+  assert.ok(!allValidationLogs.includes('QUERY_SENTINEL_MISSING_SDP'));
+  assert.ok(!allValidationLogs.includes('QUERY_SENTINEL_BAD_JSON'));
+  assert.ok(!allValidationLogs.includes('BODY_SENTINEL_8822'));
+});
+
+test('phone direct Swift renderer and live Node voice bridge produce identical prompts', async t => {
+  if (process.platform !== 'darwin') {
+    t.skip('Swift parity check runs on macOS');
+    return;
+  }
+  const execFileAsync = promisify(execFile);
+  const dir = await mkdtemp(join(tmpdir(), 'poki-voice-parity-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const defaultBridge = await sessionBridge(t);
+  const noOpenBridge = await sessionBridge(t, { extraEnv: { POKI_VOICE_HIDDEN_TOOLS: 'open_app' } });
+  const cancelOnlyBridge = await sessionBridge(t, { extraEnv: { POKI_VOICE_HIDDEN_TOOLS: 'get_ios_version,open_app,do,look' } });
+  const f = await fixture(t);
+  await copyFile(join(root, 'bin/voice-bridge.mjs'), join(f.dir, 'bin/voice-bridge.mjs'));
+  const macTapOnlyBridge = await sessionBridge(t, {
+    extraArgs: ['--mac-tools'],
+    extraEnv: { POKI_VOICE_HIDDEN_TOOLS: 'get_ios_version,open_settings,read_screen,open_app,go_home' },
+    fixtureEnv: f.env,
+    bridgeScript: join(f.dir, 'bin/voice-bridge.mjs'),
+  });
+
+  const captureRealtime = async (bridgeServer, language) => {
+    assert.equal((await fetch(`${bridgeServer.base}/token?language=${language}`)).status, 200);
+    const { session } = (await bridgeServer.request()).body;
+    return { tools: session.tools.map(tool => tool.name), text: session.instructions };
+  };
+  const captureLive = async (bridgeServer, language) => {
+    assert.equal((await fetch(`${bridgeServer.base}/session?language=${language}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sdp: 'sdp-offer' }),
+    })).status, 200);
+    const { session } = (await bridgeServer.request()).body;
+    const tools = session.delegation.responses.tools.map(tool => tool.name);
+    return {
+      voice: { tools, text: session.instructions },
+      executor: { tools, text: session.delegation.responses.instructions },
+    };
+  };
+
+  const rtZh = await captureRealtime(defaultBridge, 'zh-Hans');
+  const rtEn = await captureRealtime(defaultBridge, 'en');
+  const rtHant = await captureRealtime(defaultBridge, 'zh-Hant');
+  const lvZh = await captureLive(defaultBridge, 'zh-Hans');
+  const rtNoOpen = await captureRealtime(noOpenBridge, 'zh-Hans');
+  const lvCancelOnly = await captureLive(cancelOnlyBridge, 'zh-Hans');
+  const lvMacTapOnly = await captureLive(macTapOnlyBridge, 'zh-Hans');
+
+  const cases = [
+    { role: 'realtime', language: 'zh-Hans', tools: rtZh.tools, host: 'phone', bridgeText: rtZh.text },
+    { role: 'realtime', language: 'en', tools: rtEn.tools, host: 'phone', bridgeText: rtEn.text },
+    { role: 'realtime', language: 'zh-Hant', tools: rtHant.tools, host: 'phone', bridgeText: rtHant.text },
+    { role: 'live_voice', language: 'zh-Hans', tools: lvZh.voice.tools, host: 'phone', bridgeText: lvZh.voice.text },
+    { role: 'live_executor', language: 'zh-Hans', tools: lvZh.executor.tools, host: 'phone', bridgeText: lvZh.executor.text },
+    { role: 'realtime', language: 'zh-Hans', tools: rtNoOpen.tools, host: 'phone', bridgeText: rtNoOpen.text },
+    { role: 'live_voice', language: 'zh-Hans', tools: lvCancelOnly.voice.tools, host: 'phone', bridgeText: lvCancelOnly.voice.text },
+    { role: 'live_executor', language: 'zh-Hans', tools: lvCancelOnly.executor.tools, host: 'phone', bridgeText: lvCancelOnly.executor.text },
+    { role: 'live_voice', language: 'zh-Hans', tools: lvMacTapOnly.voice.tools, host: 'mac', bridgeText: lvMacTapOnly.voice.text },
+    { role: 'live_executor', language: 'zh-Hans', tools: lvMacTapOnly.executor.tools, host: 'mac', bridgeText: lvMacTapOnly.executor.text },
+  ];
+
+  const inputPath = join(dir, 'cases.json');
+  const mainPath = join(dir, 'main.swift');
+  const binPath = join(dir, 'parity');
+  await writeFile(inputPath, JSON.stringify(cases.map(({ role, language, tools, host }) => ({ role, language, tools, host }))));
+  await writeFile(mainPath, `
+import Foundation
+struct CaseInput: Decodable { let role: String; let language: String; let tools: [String]; let host: String }
+struct CaseOutput: Encodable { let templateVersion: String; let sectionIds: [String]; let text: String }
+let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+let inputs = try JSONDecoder().decode([CaseInput].self, from: data)
+let outputs = inputs.map { item -> CaseOutput in
+    let built = VoiceBehaviorSpec.shared.build(
+        role: VoicePromptRole(rawValue: item.role)!,
+        language: item.language,
+        tools: item.tools,
+        host: VoicePromptHost(rawValue: item.host)!
+    )
+    return CaseOutput(templateVersion: built.templateVersion, sectionIds: built.sectionIds, text: built.text)
+}
+let encoded = try JSONEncoder().encode(outputs)
+FileHandle.standardOutput.write(encoded)
+`);
+  await execFileAsync('swiftc', ['-DDEBUG', join(root, 'native/ios-app/Poki/Voice/VoiceBehaviorSpec.swift'), mainPath, '-o', binPath]);
+  const { stdout } = await execFileAsync(binPath, [inputPath]);
+  const swiftResults = JSON.parse(stdout);
+  assert.equal(swiftResults.length, cases.length);
+  for (let i = 0; i < cases.length; i += 1) {
+    assert.equal(swiftResults[i].templateVersion, VOICE_SPEC_VERSION);
+    assert.equal(swiftResults[i].text, cases[i].bridgeText, `mismatch for case ${i} (${cases[i].role}/${cases[i].language})`);
+  }
+});
+
+test('bridge Realtime and Live prompts cover source distinction, quiet/pause/resume, progress and noise rules', async t => {
+  const { base, request } = await sessionBridge(t);
+  for (const language of ['zh-Hans', 'en']) {
+    assert.equal((await fetch(`${base}/token?language=${language}&turns=committed`)).status, 200);
+    const realtime = (await request()).body.session.instructions;
+    assert.equal((await fetch(`${base}/session?language=${language}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sdp: 'sdp-offer' }),
+    })).status, 200);
+    const liveBody = (await request()).body.session;
+    for (const prompt of [realtime, liveBody.instructions, liveBody.delegation.responses.instructions]) {
+      assert.match(prompt, /Quoted media transcript/);
+      assert.match(prompt, /bystander/i);
+      assert.match(prompt, /screen reader/i);
+      assert.match(prompt, /quoted screen/i);
+      assert.match(prompt, /别说话/);
+      assert.match(prompt, /pause/i);
+      assert.match(prompt, /continue/i);
+      assert.match(prompt, /progress/i);
+      assert.match(prompt, /stay quiet if asked/i);
+      assert.match(prompt, /noise/i);
+    }
+  }
 });

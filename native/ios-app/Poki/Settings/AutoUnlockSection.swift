@@ -70,6 +70,7 @@ struct AutoUnlockPasscodeForm: View {
                         .accessibilityIdentifier("autoUnlock.passcode")
                 } footer: {
                     Text("Enter your iPhone passcode as you type it on the lock screen, numbers or letters. Poki uses it only there.")
+                        .settingsFooter()
                 }
             }
             .navigationTitle("Automatic Unlock")
