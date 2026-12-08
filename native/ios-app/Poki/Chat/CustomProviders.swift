@@ -173,6 +173,7 @@ enum CustomProviders {
                 switch error {
                 case .authentication: return (.badKey(reason: error.message), endpoint.api)
                 case .network: return (.unreachable(reason: error.message), endpoint.api)
+                case .transport(let issue): return (.customTransport(issue), endpoint.api)
                 case .permission, .rateLimited: return (.notAllowed(reason: error.message), endpoint.api)
                 default: return (.modelDiscovery(error.message), endpoint.api)
                 }

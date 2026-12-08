@@ -13,7 +13,7 @@ Install Poki on my iPhone from https://github.com/JosssphZhou/poki
 <!-- badges:start -->
 <p align="center">
   <a href="https://github.com/JosssphZhou/poki/stargazers"><img src="https://img.shields.io/github/stars/JosssphZhou/poki" alt="GitHub stars"></a>
-  <a href="https://github.com/JosssphZhou/poki/releases/tag/app-0.5.2"><img src="https://img.shields.io/badge/Poki_App-0.5.2-blue" alt="Poki App 0.5.2"></a>
+  <a href="https://github.com/JosssphZhou/poki/releases/tag/app-0.5.3"><img src="https://img.shields.io/badge/Poki_App-0.5.3-blue" alt="Poki App 0.5.3"></a>
   <img src="https://img.shields.io/badge/platform-iOS%20%7C%20macOS%20%7C%20Windows-lightgrey" alt="Platform: iOS, macOS and Windows">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only"></a>
 </p>
@@ -58,7 +58,7 @@ Poki, tüm iPhone'unuzu sizin yerinize kullanan açık kaynaklı bir iPhone ajan
    Install Poki on my iPhone from https://github.com/JosssphZhou/poki
    ```
 
-   Veya macOS (`.dmg`) ya da Windows (`.exe`) için [Poki Setup](https://github.com/JosssphZhou/poki/releases/tag/desktop-v0.2.10) uygulamasını indirip penceredeki adımları izleyin.
+   Veya macOS (`.dmg`) ya da Windows (`.exe`) için [Poki Setup](https://github.com/JosssphZhou/poki/releases/tag/desktop-v0.2.11) uygulamasını indirip penceredeki adımları izleyin.
 2. **Bağlanın ve model hesabınızı ekleyin.** **Güven (Trust)** seçeneğini onaylayın, iOS istediğinde Geliştirici Modunu (Developer Mode) ve Otomasyon Modunu (Automation Mode) açın, `10.7.0.1` adresini iPhone'unuza geri yönlendiren harici bir bağlantı (ücretsiz LocalDevVPN gibi) kurun ve ChatGPT Plus veya Pro ile giriş yapın ya da bir API anahtarı (Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, OpenCode Go veya OpenAI uyumlu bir sunucu) yapıştırın.
 3. **İlk görevinizi çalıştırın.** Poki'yi açın ve şunu gönderin:
 

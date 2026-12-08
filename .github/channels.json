@@ -153,6 +153,28 @@
       "source": "app-0.5.2-beta.1",
       "sha": "7bef863197f53e3a9b5eaef5ecf1d36a4749d84e",
       "soak_override": "Owner approved immediate Stable promotion of the verified Poki 0.5.2 build 2927."
+    },
+    {
+      "channel": "beta",
+      "proposed": "2026-12-07T08:22:47Z",
+      "version": "0.5.3-beta.1",
+      "tag": "app-0.5.3-beta.1",
+      "base_version": "0.5.3",
+      "build": "2994",
+      "source": "app-0.5.3-alpha.2994",
+      "sha": "99977e66148c5620f63b163eb128dc03434dd4a7",
+      "version_bump": "0.5.3 -> 0.5.4"
+    },
+    {
+      "channel": "stable",
+      "proposed": "2026-12-07T09:08:10Z",
+      "version": "0.5.3",
+      "tag": "app-0.5.3",
+      "base_version": "0.5.3",
+      "build": "2994",
+      "source": "app-0.5.3-beta.1",
+      "sha": "99977e66148c5620f63b163eb128dc03434dd4a7",
+      "soak_override": "Owner approved immediate Stable promotion on 2026-12-07: \u201c\u76f4\u63a5\u53d10.5.3\u6b63\u5f0f\u7248\uff0csetup 0.2.11\u4e00\u8d77\u53d1\u201d."
     }
   ]
 }

@@ -108,9 +108,6 @@ struct BearClips {
     func time(_ move: BearMove, after elapsed: TimeInterval) -> TimeInterval {
         switch move {
         case .idle:
-            #if DEBUG
-            if let frame = UserDefaults.standard.string(forKey: "pokiBearFrame").flatMap(Double.init) { return frame / fps }
-            #endif
             return idle.lowerBound
         case .blink:
             return ((blink.lowerBound * fps).rounded() + BearBlink.at(elapsed).frame) / fps
@@ -118,48 +115,6 @@ struct BearClips {
             let rise = hello - wave.lowerBound, x = min(max(elapsed * BearMove.hiPace, 0), 2 * rise)
             return wave.lowerBound + (x <= rise ? x : 2 * rise - x)
         }
-    }
-}
-
-/// The blink, at the pace the bear has always blinked: the lids come down over 0.14 s to a thin line,
-/// stay shut for 0.06 s as a low arc no taller than that line, and go up over 0.2 s, easing in and
-/// out each way: 0.4 s in all. The model's frames still give the shapes (open to half shut, its first
-/// two steps; the closed eye, its middle two; half open to open, its last two), and between the pupil
-/// and the arc the eyes are swapped at a whole frame only, since between two of them neither shows
-/// and the eye pads were blank and white.
-enum BearBlink {
-    static let closing: TimeInterval = 0.14, shut: TimeInterval = 0.06, opening: TimeInterval = 0.2
-    static var length: TimeInterval { closing + shut + opening }
-    static let thin: Float = 0.12
-    static let flat: Float = 0.3
-    /// Seconds of open eyes between one blink and the next, drawn at random. The bear blinks once every
-    /// 5.9 s on average (4 to 7 s of open eyes and the 0.4 s blink), and now and then twice: the
-    /// second blink comes `doubleGap` after the first and is on top of that rate, so the open stretch
-    /// after a pair is lengthened to make up for it, 6.3 s on average:
-    /// (6.3 + 0.4 + 0.15 * (0.13 + 0.4)) / 1.15 = 5.9.
-    static let gap: ClosedRange<TimeInterval> = 4.6...8.0
-    /// Short pause between the first and second blink in an occasional double blink.
-    static let doubleGap: ClosedRange<TimeInterval> = 0.10...0.16
-    /// Probability that a blink is followed immediately by a second blink.
-    static let doubleChance: Double = 0.15
-
-    struct Moment: Equatable {
-        var frame: Double
-        var pupils: Float?
-        var arcs: Float?
-    }
-
-    static func at(_ elapsed: TimeInterval) -> Moment {
-        let x = min(max(elapsed, 0), length)
-        if x < closing {
-            let down = BearIdle.ease(Float(x / closing))
-            return Moment(frame: 2 * Double(down), pupils: 1 - (1 - thin) * down, arcs: nil)
-        }
-        if x < closing + shut {
-            return Moment(frame: (x - closing) / shut < 0.5 ? 3 : 4, pupils: nil, arcs: flat)
-        }
-        let up = BearIdle.ease(Float((x - closing - shut) / opening))
-        return Moment(frame: 5 + 2 * Double(up), pupils: thin + (1 - thin) * up, arcs: nil)
     }
 }
 
@@ -396,6 +351,7 @@ struct ModelBear<Flat: View>: View {
     var side: CGFloat
     var live = true
     var pokes = 0
+    var heldFrame: Double? = nil
     @ViewBuilder var flat: () -> Flat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -416,7 +372,10 @@ struct ModelBear<Flat: View>: View {
     private var wardrobe: BearWardrobe { BearWardrobe.shared }
     private var modelled: Bool { act != nil }
     private var resting: Bool { DeviceStrain.shared.resting }
-    private var outfitMotion: BearDressing.Motion { resting ? .immediate : (reduceMotion ? .fade : .animated) }
+    private var outfitMotion: BearDressing.Motion {
+        if heldFrame != nil || resting { return .immediate }
+        return reduceMotion ? .fade : .animated
+    }
 
     private var usable: Bool {
         guard !store.failed else { return false }
@@ -431,7 +390,7 @@ struct ModelBear<Flat: View>: View {
             if usable, let loaded = store.loaded {
                 LiveBear(loaded: loaded, pixels: Int((side * displayScale).rounded()), handle: handle, act: act ?? .ready,
                          live: live && modelled && shown && !covered && scenePhase == .active,
-                         outfitMotion: outfitMotion, outfit: outfit,
+                         heldFrame: heldFrame, outfitMotion: outfitMotion, outfit: outfit,
                          colorOverride: outfit.selection == wardrobe.selection ? wardrobe.wornColors : nil) {
                     withAnimation(waited ? .easeOut(duration: 0.3) : nil) { drawn = true }
                 }
@@ -506,13 +465,14 @@ private struct LiveBear: UIViewRepresentable {
     let handle: BearHandle
     let act: BearAct
     let live: Bool
+    let heldFrame: Double?
     let outfitMotion: BearDressing.Motion
     let outfit: BearOutfitModels
     let colorOverride: BearWornColors?
     let drawn: () -> Void
 
     func makeUIView(context: Context) -> BearCanvas {
-        let canvas = BearCanvas(loaded: loaded, pixels: pixels, drawn: drawn)
+        let canvas = BearCanvas(loaded: loaded, pixels: pixels, heldFrame: heldFrame, drawn: drawn)
         handle.canvas = canvas
         return canvas
     }
@@ -540,6 +500,7 @@ private final class BearCanvas: UIView {
 
     private let renderer: RealityRenderer?
     private let clips: BearClips
+    private let heldFrame: Double?
     private let drawn: () -> Void
     private var skins: [ModelEntity] = []
     private var poses: [Int: [[Transform]]] = [:]
@@ -618,7 +579,8 @@ private final class BearCanvas: UIView {
         }
     }
 
-    init(loaded: BearModel.Loaded, pixels: Int, drawn: @escaping () -> Void) {
+    init(loaded: BearModel.Loaded, pixels: Int, heldFrame: Double?, drawn: @escaping () -> Void) {
+        self.heldFrame = heldFrame
         clips = loaded.clips
         self.drawn = drawn
         renderer = try? RealityRenderer()
@@ -675,8 +637,7 @@ private final class BearCanvas: UIView {
         add(clips.idle.lowerBound...clips.idle.lowerBound)
         add(clips.blink)
         add(clips.wave.lowerBound...clips.hello)
-        let held = clips.time(.idle, after: 0)
-        add(held...held)
+        if let heldFrame { add((heldFrame / clips.fps)...(heldFrame / clips.fps)) }
         for frame in frames.sorted() {
             controllers.forEach { $0.time = Double(frame) / clips.fps }
             try? renderer.update(0)
@@ -685,7 +646,7 @@ private final class BearCanvas: UIView {
         controllers.forEach { $0.stop() }
         helloPose = poses[Int((clips.hello * clips.fps).rounded())]
         faceSkin = skins.indices.lazy.compactMap { i in BearIdleJoints(names: self.skins[i].jointNames).map { (i, $0) } }.first
-        if held == clips.idle.lowerBound { idleSkin = faceSkin }
+        if heldFrame == nil { idleSkin = faceSkin }
 
         let idleFrame = Int((clips.idle.lowerBound * clips.fps).rounded())
         if let (index, _) = faceSkin {
@@ -757,11 +718,15 @@ private final class BearCanvas: UIView {
     fileprivate func tick() {
         guard live, !rendering, let renderer, let layer = layer as? CAMetalLayer else { return }
         let now = CACurrentMediaTime()
-        let time = animated ? playback.time(
-            at: now,
-            clips: clips,
-            steady: !moving || !(idle.busy(at: now) || reacting(at: now) || stance.changing(at: now) || eyesBusy)
-        ) : clips.idle.lowerBound
+        let time: TimeInterval
+        if let heldFrame {
+            time = heldFrame / clips.fps
+        } else if animated {
+            let steady = !moving || !(idle.busy(at: now) || reacting(at: now) || stance.changing(at: now) || eyesBusy)
+            time = playback.time(at: now, clips: clips, steady: steady)
+        } else {
+            time = clips.time(.idle, after: 0)
+        }
         guard var standing = pose(at: time * clips.fps) else { return }
         let blinkMoment = playback.blink(at: now)
         if let blink = blinkMoment, let (index, joints) = faceSkin, index < standing.count {

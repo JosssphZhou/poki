@@ -32,7 +32,6 @@
 //   column on iPad, and the padding that lined the original up with the status bar is gone;
 // - Low Power Mode draws the original's low-power variant, and Reduce Motion holds the colours still.
 
-import Combine
 import SwiftUI
 
 /// The light along the bottom edge of the screen while you talk with Poki, in Poki's blues.
@@ -42,10 +41,21 @@ struct TalkEdgeGlow: View {
     /// How wide and soft the lines are, against the original's.
     var spread: CGFloat = 1.7
 
-    @State private var gradientStops: [Gradient.Stop] = TalkEdgeGlow.generateGradientStops()
-    @State private var timer: AnyCancellable?
-    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TalkEdgeGlowContent(strength: strength, spread: spread, reduceMotion: reduceMotion)
+    }
+}
+
+/// The glow keeps its drawing identity when the system's motion preference changes.
+struct TalkEdgeGlowContent: View {
+    var strength: Double
+    var spread: CGFloat
+    var reduceMotion: Bool
+
+    @State private var gradientStops: [Gradient.Stop] = TalkEdgeGlowContent.generateGradientStops()
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
@@ -70,21 +80,17 @@ struct TalkEdgeGlow: View {
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .onAppear {
+        .task(id: reduceMotion) {
             guard !reduceMotion else { return }
-            // Use a single timer for all layers to avoid redundant updates
-            timer = Timer.publish(every: lowPower ? 1.0 : 0.5, on: .main, in: .common)
-                .autoconnect()
-                .sink { _ in
-                    withAnimation(.easeInOut(duration: lowPower ? 1.5 : 1.0)) {
-                        gradientStops = TalkEdgeGlow.generateGradientStops()
-                    }
+            // A preference change or disappearance cancels this view-owned loop.
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(lowPower ? 1.0 : 0.5)) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: lowPower ? 1.5 : 1.0)) {
+                    gradientStops = Self.generateGradientStops()
                 }
-        }
-        .onDisappear {
-            // Cancel timer to prevent memory leaks
-            timer?.cancel()
-            timer = nil
+            }
         }
     }
 

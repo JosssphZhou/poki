@@ -69,6 +69,9 @@ struct ChatEntry: Identifiable, Equatable, Codable {
     /// The item you selected on a result card; nil while it is the one Poki suggested.
     var chosen: String?
     init(_ kind: Kind) { id = UUID(); self.kind = kind }
+    /// A voice transcript is rebuilt from its lines as the call progresses.
+    /// Reuse the line's identity so earlier messages keep their search targets.
+    init(_ kind: Kind, id: UUID) { self.id = id; self.kind = kind }
 
     /// The same delimited owner request for the model, consent evidence and task routing.
     var requestText: String {
@@ -510,6 +513,7 @@ final class ChatModel {
 
     /// Set while `conversationLeft` ends a removed conversation, so its last lines do not save it back.
     private var leavingRemoved = false
+    private var preservingArchiveForClarification = false
 
     private func applyRestoredSession(_ session: SavedSession) {
         userChoseConversation = true
@@ -533,7 +537,7 @@ final class ChatModel {
     /// The conversation as the Sessions list keeps it. Greeting-only conversations are not saved.
     private func persist() {
         guard !isSample, !leavingRemoved, hasUserMessages else { return }
-        store.save(chat: self)
+        store.save(chat: self, preservingArchive: preservingArchiveForClarification)
     }
 
     var savedCalls: [CallRecord] { calls }
@@ -749,6 +753,9 @@ final class ChatModel {
                 resumedTask = session.continuationTask
                 if session.id != sessionID { applyRestoredSession(session) }
             case .clarify(let sessions):
+                // Recording a clarification must not make an archived task eligible to resume.
+                preservingArchiveForClarification = true
+                defer { preservingArchiveForClarification = false }
                 entries.append(ChatEntry(.you(text, delivered: true)))
                 let question = AppLocalization.text(LocalizedStringResource("Which task would you like to continue?"))
                 let explanation: String
@@ -770,9 +777,10 @@ final class ChatModel {
         let answeredRequest = entries.first { $0.id == answeredID }
         let linkedTask: String?
         var countedScrollRequestID: UUID?
-        var countedScroll = MessageScrollTarget.parse(text)?.messageCount.map(MessageScroll.init(target:))
+        var countedScroll: MessageScroll?
         let continuation: String?
         if let resumedTask {
+            countedScroll = MessageScroll(request: resumedTask)
             linkedTask = resumedTask
             continuation = "The owner selected this saved task to resume: \(resumedTask). Recheck the current screen and continue from the saved progress; do not substitute a task from long-term memory."
         } else if let answeredRequest, case .you(let requestedText, _) = answeredRequest.kind {
@@ -782,10 +790,11 @@ final class ChatModel {
                 countedScroll = pendingCountedScroll.progress
                 countedScroll?.rereadAfterReply()
             } else {
-                countedScroll = MessageScrollTarget.parse(requestedText)?.messageCount.map(MessageScroll.init(target:))
+                countedScroll = MessageScroll(request: requestedText)
             }
             continuation = "The owner's latest message answers your question about this task: \(requestedText). Recheck the current screen before continuing. Verify the requested count before completing it."
         } else {
+            countedScroll = MessageScroll(request: text)
             linkedTask = nil
             continuation = nil
         }
@@ -881,7 +890,8 @@ final class ChatModel {
         let localTask = "\(prepared.runSession)#\(token)"
         switch prepared.engine {
         case .direct(let client, let instructions, let notes):
-            await began("direct", prepared.provider, prepared.model, task: prepared.text, countedScroll: prepared.countedScroll, isRetry: prepared.isRetry)
+            let captureTaskID = await began("direct", prepared.provider, prepared.model, task: prepared.text, countedScroll: prepared.countedScroll, isRetry: prepared.isRetry)
+            defer { app.chatCaptureTaskEnded(captureTaskID) }
             guard runToken == token, !Task.isCancelled else { app.finishTask(switching: false, localTask: localTask); return }
             offeredMemories = notes
             taskAsks = prepared.asking
@@ -929,8 +939,9 @@ final class ChatModel {
                 }
             }
             let splitSession = splitViewSession
-            await began("pi", prepared.provider, prepared.model, task: prepared.text,
+            let captureTaskID = await began("pi", prepared.provider, prepared.model, task: prepared.text,
                         countedScroll: prepared.countedScroll, isRetry: prepared.isRetry, splitViewSession: splitSession)
+            defer { app.chatCaptureTaskEnded(captureTaskID) }
             guard runToken == token, !Task.isCancelled else { app.finishTask(switching: false, localTask: localTask); return }
             awaitingModel = true
             if let splitSession, pair.count == 2 {
@@ -1149,8 +1160,12 @@ final class ChatModel {
     /// instead; that code goes once the phone acceptance with the owner's OpenAI key has passed on pi.
     private static var direct: Bool { UserDefaults.standard.string(forKey: "chatEngine") == "direct" }
 
+    private var captureTaskID = UUID()
+
     private func began(_ engine: String, _ provider: ModelProvider, _ model: String, task: String,
-                       countedScroll: MessageScroll?, isRetry: Bool, splitViewSession: String? = nil) async {
+                       countedScroll: MessageScroll?, isRetry: Bool, splitViewSession: String? = nil) async -> UUID {
+        let taskID = UUID()
+        captureTaskID = taskID
         taskStart = Date(); toolCalls = 0; taskResult = nil; taskText = task
         countedScrollReplyQuestion = nil
         pendingCountedScroll = nil
@@ -1169,6 +1184,7 @@ final class ChatModel {
         // find_app and the task's icons see the phone's current apps.
         InstalledApps.shared.refreshSoon()
         AppLog.shared.add("chat", "task started: \(engine), \(provider.rawValue)/\(model)")
+        return taskID
     }
 
     private func finishTaskSaves(completed: Bool, stopped: Bool, token: Int) {
@@ -1610,12 +1626,17 @@ final class ChatModel {
                 if args["finish"] as? Bool == true || actions.contains(where: { $0["launch"] != nil || $0["run"] != nil || $0["path"] != nil || $0["button"] != nil }) {
                     return splitViewRefusal("Keep both apps in place. Do not launch apps, use hardware buttons, or run skills. Finish with finish_task.")
                 }
-            case "report_plan", "finish_task", "count_messages", Harness.countedScrollReplyTool, "status", SensesContext.name: break
+            case "report_plan", "finish_task", "count_messages", Harness.countedScrollReplyTool, "status", SensesContext.name, Harness.hideLiveActivity.name: break
             default:
                 return splitViewRefusal("Use the two visible apps with look and do for this task.")
             }
         }
         switch call.name {
+        case Harness.hideLiveActivity.name:
+            guard running, !stopAsked, !Task.isCancelled else {
+                return .init(text: "Task stopped. Action not executed.", jpeg: nil, isError: true)
+            }
+            return await app.hideLiveActivityForCapture(task: .chat(captureTaskID))
         case Harness.countedScrollReplyTool:
             guard kind == .poki, messageScroll != nil, taskResult == nil,
                   let question = (args["question"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1732,12 +1753,15 @@ final class ChatModel {
                 phoneArgs["actions"] = actions
             }
             var countedDistance: Double?
-            if call.name == "do", let messageScroll, messageScroll.started, !actions.isEmpty || args["finish"] as? Bool == true {
+            if call.name == "do", args["finish"] as? Bool == true, let scroll = messageScroll {
+                return scroll.progress(error: true)
+            }
+            if call.name == "do", let messageScroll, messageScroll.started, !actions.isEmpty {
                 if messageScroll.reachedTarget || messageScroll.reachedTop || messageScroll.needsCount {
                     return messageScroll.progress(error: true)
                 }
                 let skipsReads = actions.contains { $0["run"] != nil || $0["path"] != nil }
-                if actions.count > 1 || skipsReads || args["finish"] as? Bool == true {
+                if actions.count > 1 || skipsReads {
                     return PokiCore.ToolAnswer(text: "Send one scroll at a time and verify the next screen before continuing.", jpeg: nil, isError: true)
                 }
                 if let scroll = scrolls.first {

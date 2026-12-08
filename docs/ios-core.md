@@ -232,6 +232,17 @@ The computer-use profile, ported from `src/cua.mjs` and `src/cua-wda.mjs`:
 - `skills {action, ...}`: the phone's saved skills and the owner's notes (see below), without touching the device. `routines` still works as an alias for older clients, but it is no longer listed.
 - `status`: the relay, the runner and pending approvals, without touching the device.
 
+The iPhone app also exposes `hide_live_activity {}` to the active MCP task and to Poki's built-in
+chat. For MCP, start the task with `look` or `do` in the same session. Call the tool before taking
+a screenshot or recording. A pending approval, in-app question or hand-off blocks the call. Any later request for
+the owner still uses Poki's notifications.
+
+The activity stays hidden until the task ends and Poki returns to the foreground, either
+automatically when the task returns to Poki or when the owner reopens it. Stopping and starting
+the phone session also clears the previous task’s hidden state. In Settings › Advanced,
+turn off **Let Poki Hide the Live Activity** to disable this tool. iOS system indicators may still
+appear in a capture.
+
 Each answer is facts only: the app in front, numbered elements, what each action did (`sent`,
 `not_sent`, `unknown`), timings and a JPEG screenshot. No verdicts.
 
@@ -288,11 +299,14 @@ Each answer is facts only: the app in front, numbered elements, what each action
   what is outside the list. Only an element with no part on the screen, or a point off it, is
   `not_hittable`, and nothing is sent then.
 - **Gestures.** `swipe` is a quick flick inside the biggest list on screen (or `in: n`), clear of bars
-  and anything drawn across it, away from the screen's system edges. `drag` moves at its own speed
-  (`ms`, default 400) and rests 150 ms before lifting, so the list stops where the finger stops
-  (`hold_ms` first to pick something up). `scroll_to` uses resting drags and counts a target under a
-  bar as not there yet. All three use WDA's `pressAndDragWithVelocity` (a runner without it gets
-  `dragfromtoforduration`), with a gesture's own time limit that is not counted as a runner miss.
+  and anything drawn across it, away from the screen's system edges. For page-by-page reading,
+  use `{swipe: {direction: "up", distance: "scroll"}}` one step at a time and check the next read
+  for overlap. It moves the finger across 72% of the scroll area with a slow release using W3C
+  pointer actions. `drag` moves at its own speed (`ms`, default 400) and rests 150 ms before
+  lifting (`hold_ms` first to pick something up). `scroll_to` uses resting drags and counts a
+  target under a bar as not there yet. The regular swipe and drag can use WDA's
+  `pressAndDragWithVelocity`, with `dragfromtoforduration` as a fallback for older runners.
+  Gestures have their own time limit and do not count as runner misses.
 - **WDA's waits are off.** Each new session sets `animationCoolOffTimeout` 0 and `waitForIdleTimeout`
   0.5 s. WDA otherwise waited up to 2 s after every gesture for the app to hold still, and up to 10 s
   before events for it to be idle, which an app that never stops animating used in full (2.3 to 4.3 s
@@ -390,16 +404,26 @@ on the phone; the next first `look` of a task in that app names the saved skills
   the on-device chat the same brief).
 - **A path is a skill sent once.** `do {actions: [{path: {goal, steps: [{tap: "Compose"}, {type: "…",
   into: "Search"}, …]}}]}` runs up to 20 steps across screens in one call, each target named by the
-  text it shows (or `{label, type}`, or a point), never by a number from an earlier read. Each step
-  waits for its target as a skill's does and is held by the same approval rules. Nothing is saved.
-  With no model at all: a step's `expect: "text"` must be on screen after it (read from the tree, up
-  to 3 s) or the path stops there; `optional: true` leaves a step out when its target is not on a
-  screen that holds still; the path's `dismiss: ["Not Now", "Later"]` names controls that are closed
-  when they are in the way of a step (each such tap is still held by the approval rules);
-  `read: ["label"]` answers values from the last screen. A run or path that ended on a check that
-  passed skips the pause before the final read. A step that would send input while Poki is in front
-  stops the path, as a `do` sending it there is refused; a step not read for itself asks the runner
-  which app is in front first. A swipe in a path takes no `in: n`.
+  text it shows (including numeric string labels such as `"7"`), `{label, type?, with?}`,
+  `{contains, with?}` (matching an element with row-context qualifiers for duplicate list entries),
+  or a point, never by a number from an earlier read. A step may also be a bounded visible-branch
+  selector `{choose: [{when?, tap|steps}, ...], optional?}` (up to 6 branches, up to 4 plain steps
+  each, no nesting or loops): evaluated once on the current screen, stopping immediately if a target
+  is ambiguous. Each step waits for its target as a skill's does and is held by the same approval
+  rules; `scroll_to` inside a path stops the path immediately when its target is not found so
+  downstream steps do not run blindly. Nothing is saved. With no model at all: a step's
+  `expect: "text"` must be on screen after it (read from the tree, up to 3 s) or the path stops
+  there; `optional: true` leaves a step out when its target is not on a screen that holds still;
+  the path's `dismiss: ["Not Now", "Later"]` names controls that are closed when they are in the
+  way of a step (each such tap is still held by the approval rules); `read: ["label"]` waits up to
+  3 s (or `wait_ms` up to 10,000 ms) and answers `label = value` from the last screen (by identifier,
+  label+value, combined label, adjacent cell/row value, or numeric display OCR). When any requested
+  field cannot be captured, the call reports `missing fields:` and returns the fresh screen state to
+  the model without guessing or repeating sent steps. A run or path that ended on a confirmed read
+  reuses that tree for the final reply (skipping the settle pause and redundant tree read). A step
+  that would send input while Poki is in front stops the path, as a `do` sending it there is refused;
+  a step not read for itself asks the runner which app is in front first. A swipe in a path takes no
+  `in: n`.
 - **Intent.** Any action may carry `intent: "why"`; it is kept with the recorded step and is what a
   fix is decided from.
 - **Fixes on the way, and fast decisions.** Where a step would stop, a run first applies what the skill
@@ -459,9 +483,11 @@ on the phone; the next first `look` of a task in that app names the saved skills
   transition frames). If a capture channel without frame timestamps only returns a delayed
   pre-action image after the screen moved or switched apps, Poki rejects it, clears the cached
   pre-action screenshot, and omits the picture so subsequent coordinate taps require a fresh `look`.
-  After a single local number-key tap on an identified numeric display, reading starts immediately
-  and reuses a verified screenshot once a second tree confirms the app, layout, and value (retaking
-  the screenshot if the confirming tree arrives more than 0.6 s after the picture). If nothing
+  After a single local number-key tap (`Button` or `Key`) on an identified numeric display (a
+  labeled `StaticText`/`Other`/`TextField`, or an unlabeled display `Other` above a numeric keypad
+  verified via Vision OCR), reading starts immediately and reuses a verified screenshot once a
+  second tree confirms the app, layout, and value (retaking the screenshot if the confirming tree
+  arrives more than 0.6 s after the picture). If nothing
   changes through the 0.8 s late-update window or the tap stays unconfirmed on the same display,
   observation stops, reports `touch effect: unconfirmed`, and omits the screenshot rather than
   returning an unconfirmed or cached pre-tap image, so the caller rechecks with `look` without

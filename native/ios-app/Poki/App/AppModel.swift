@@ -30,7 +30,7 @@ final class AppModel {
         guard sessionOn else { return }
         if on, let relayAddress { core.start(relay: relayAddress) } else { core.stop() }
     }
-    let loopback = LoopbackMonitor()
+    let loopback: LoopbackMonitor
     @ObservationIgnored lazy var loopbackRecovery = LoopbackRecovery(
         active: { UIApplication.shared.applicationState == .active },
         canRun: { [weak self] in self?.canAutoRecoverLoopback == true },
@@ -403,8 +403,18 @@ final class AppModel {
     func addShellObserver(_ observer: @escaping (ShellEvent) -> Void) { shellObservers.append(observer) }
     /// A Debug probe drives PokiCore on the simulator without a runner session (the chat's end-to-end check).
     private(set) var probeDriven = false
-    /// The app's MCP tools (ask_poki), set by AskPoki.
-    func setHostTools(_ tools: [HostTool]) { core.setHostTools(tools) }
+    /// The app's MCP tools, including the optional delegation tool set by AskPoki.
+    func setHostTools(_ tools: [HostTool]) {
+        let capture = Harness.hideLiveActivity
+        core.setHostTools(tools + [HostTool(name: capture.name, description: capture.description,
+                                           schemaJSON: #"{"type":"object","properties":{},"additionalProperties":false}"#,
+                                           requiresCurrentTask: true) { [weak self] _, session, _ in
+            guard let self, let session else {
+                return .init(text: "The phone task is no longer available.", jpeg: nil, isError: true)
+            }
+            return await self.hideLiveActivityForCapture(task: .external(session))
+        }])
+    }
     /// The gym probe answers approvals itself: with no session on, `handle` keeps them off the screen.
     var onProbeApproval: ((PendingApproval) -> Void)?
 
@@ -433,9 +443,11 @@ final class AppModel {
          automation: InProcessAutomation = PKInProcess.shared(), transport: HTTPTransport? = nil,
          systemVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
          requiresDiskImageCheck: Bool? = nil, imageMounted: @escaping () -> Bool = { AppModel.localDDIMounted },
-         localVPNAvailable: Bool? = nil, codex: (any SubscriptionVoice)? = nil, storage: PokiStorage? = nil) {
+         localVPNAvailable: Bool? = nil, codex: (any SubscriptionVoice)? = nil, storage: PokiStorage? = nil,
+         loopback monitor: LoopbackMonitor? = nil, prepareDiskImageOnLaunch: Bool = true) {
         let resolvedStorage = storage ?? .live
         self.storage = resolvedStorage
+        self.loopback = monitor ?? LoopbackMonitor()
         self.setup = SetupState.load(storage: resolvedStorage)
         self.identity = RelayIdentity(storage: resolvedStorage)
         self.relayAddress = RelayAddress.saved(in: resolvedStorage)
@@ -466,23 +478,27 @@ final class AppModel {
         // Production instances (`storage == nil`) bind the live singleton CodexVoice bridge; isolated storage
         // instances must inject an explicit SubscriptionVoice bridge instead of falling back to `.shared`.
         let subscriptionBridge: (any SubscriptionVoice)? = codex ?? (storage == nil ? CodexVoice.shared : nil)
+        let runVoicePhoneTool: @MainActor (String, String, PhoneOperationCancellation?) async -> VoicePhoneResult = { name, arguments, cancellation in
+            #if DEBUG && targetEnvironment(simulator)
+            if TalkRehearsal.asked { return VoicePhoneResult(await TalkRehearsal.step(name: name, arguments: arguments)) }
+            #endif
+            return await PhoneOperationCancellation.$current.withValue(cancellation) {
+                let tool = { (name: String, arguments: String) async -> VoicePhoneResult in
+                    VoicePhoneResult(await core.tool(name, arguments: arguments))
+                }
+                guard name == "open_app" else { return await tool(name, arguments) }
+                return await VoiceApps.openResult(arguments, tool: tool, openLink: { url in
+                    guard cancellation?.isCancelled != true, UIApplication.shared.applicationState == .active else { return false }
+                    return await UIApplication.shared.open(url)
+                })
+            }
+        }
         voice = VoiceModel(clearTap: { text, bundle, name in await core.clearTap(on: text, inApp: bundle, named: name, waiting: VoiceModel.approvalWait) },
                            phoneTool: { name, arguments, cancellation in
-                               #if DEBUG && targetEnvironment(simulator)
-                               if TalkRehearsal.asked { return await TalkRehearsal.step() }
-                               #endif
-                               return await PhoneOperationCancellation.$current.withValue(cancellation) {
-                                   let tool = { (name: String, arguments: String) async -> PhoneAnswer in
-                                       let result = await core.tool(name, arguments: arguments)
-                                       return (result.text, result.isError, result.jpeg)
-                                   }
-                                   guard name == "open_app" else { return await tool(name, arguments) }
-                                   return await VoiceApps.open(arguments, tool: tool, openLink: { url in
-                                       guard cancellation?.isCancelled != true, UIApplication.shared.applicationState == .active else { return false }
-                                       return await UIApplication.shared.open(url)
-                                   })
-                               }
+                               let result = await runVoicePhoneTool(name, arguments, cancellation)
+                               return (result.text, result.failed, result.screen)
                            },
+                           phoneToolResult: runVoicePhoneTool,
                            holdMicrophone: { [background] on in on ? background.pauseAudio() : background.resumeAudio() },
                            connection: VoiceModel.connection,
                            codex: subscriptionBridge,
@@ -564,6 +580,13 @@ final class AppModel {
         eventsTask = Task { [weak self, core] in
             for await event in core.events { self?.handle(event) }
         }
+        host.onExternalTaskReturning { [weak self] session in
+            await self?.externalCaptureTaskReturning(session)
+        }
+        host.onExternalTaskFinished { [weak self] session in
+            await self?.externalCaptureTaskEnded(session)
+        }
+        setHostTools([])
         loopback.onChange = { [weak self] old, new in self?.loopbackChanged(from: old, to: new) }
         loopback.onPairingPort = { [weak self] port in self?.pairingPortFound(port) }
         loopback.onPairingPortSearchEnded = { [weak self] in self?.pairingPortSearchEnded() }
@@ -583,10 +606,12 @@ final class AppModel {
                 self.tunnelAttention = nil
             }
         }
-        Task { [weak self] in
-            guard let self else { return }
-            await self.diskImage.ensureChecked()
-            if !self.diskImage.hasFiles { await self.diskImage.download() }
+        if prepareDiskImageOnLaunch {
+            Task { [weak self] in
+                guard let self else { return }
+                await self.diskImage.ensureChecked()
+                if !self.diskImage.hasFiles { await self.diskImage.download() }
+            }
         }
         // Just installed by Poki Setup on a computer (its signing key still waits in the container, and
         // the owner never turned Poki on or off): Poki turns on by itself, so it does not stand at Off.
@@ -617,6 +642,7 @@ final class AppModel {
     }
 
     isolated deinit {
+        eventsTask?.cancel()
         idleTimer?.invalidate()
         handoffTimer?.invalidate()
         if let terminationObserver { NotificationCenter.default.removeObserver(terminationObserver) }
@@ -956,7 +982,13 @@ final class AppModel {
     /// Poki came to the front: turn on again if it was on, check the loopback live, and finish a
     /// setup step the person just did in Settings.
     func becameActive() {
+        let reopened = !inFront
         inFront = true
+        // Remember a return during cleanup, even if the capture owner finishes after the return.
+        if reopened {
+            reopenedDuringTaskCleanup = endingTasks > 0 || returningCaptureSession != nil
+        }
+        if reopened || reopenedDuringTaskCleanup { restoreCaptureActivityIfReady() }
         guard signer.installFinish == .idle else { return }
         InProcessWDA.gate.withLock { $0.inFront = true }
         cameToFront = Date()
@@ -1034,6 +1066,7 @@ final class AppModel {
     /// The agent runner and Screen History need to hear when the local connection changes.
     func wentToBackground() {
         inFront = false
+        reopenedDuringTaskCleanup = false
         cancelLiveActivityReturn()
         InProcessWDA.gate.withLock { $0.inFront = false }
         // The idle time counts from here: Poki in front was not idle (it stands by only away from it).
@@ -1438,6 +1471,9 @@ final class AppModel {
     func stopSession() {
         let awaitingAuthorization = passcodeConfirmationPending || inProcessPasscode || runner.code == "passcode"
         cancelPasscodeHeadsUp()
+        reopenedDuringTaskCleanup = false
+        returningCaptureSession = nil
+        activity.resetCaptureVisibility()
         sessionStartTask?.cancel()
         pendingPrepareForTask = false
         preparingCellularImage = false
@@ -1559,6 +1595,7 @@ final class AppModel {
             return
         }
         guard approvals.isEmpty || splitChat != nil || fromOutside else { return }
+        if case .external(let session) = activity.captureOwner { externalCaptureTaskEnded(session) }
         if byOwner { activity.stopRun() }
         ownerPaused = byOwner
         if runnerPaused {
@@ -1668,7 +1705,20 @@ final class AppModel {
     /// screen hands the front back to Poki). The next phone step opens a new session.
     /// Task endings whose return to the app the task began in is still under way: that return needs
     /// the session, so Poki coming forward because of it does not close the session under it.
-    private var endingTasks = 0
+    private var endingTasks = 0 {
+        didSet {
+            if reopenedDuringTaskCleanup { restoreCaptureActivityIfReady() }
+        }
+    }
+    private var reopenedDuringTaskCleanup = false
+    private var returningCaptureSession: String?
+
+    private func restoreCaptureActivityIfReady() {
+        guard inFront, signer.installFinish == .idle, endingTasks == 0, returningCaptureSession == nil,
+              activity.reopenedAfterBackground() else { return }
+        reopenedDuringTaskCleanup = false
+        if sessionOn { activity.start(deviceName: deviceName) }
+    }
     private var pendingLiveActivityReturnAt: Date?
     private(set) var liveActivityReturnTask: Task<Void, Never>?
     private var liveActivityReturnID: UUID?
@@ -2067,7 +2117,7 @@ final class AppModel {
         }
     }
 
-    private func handle(_ event: ShellEvent) {
+    func handle(_ event: ShellEvent) {
         if case .approvalRequested(let approval) = event, let probe = onProbeApproval { probe(approval) }
         // Every outside agent's session and step goes into the Sessions list, on or off.
         SessionStore.shared.observe(event, approvals: approvals)
@@ -2099,6 +2149,7 @@ final class AppModel {
                 Task { [weak self, core] in
                     _ = await core.finishTask(session: id)
                     guard let self else { return }
+                    self.externalCaptureTaskEnded(id)
                     self.endingTasks -= 1
                     if self.outsideAgentsAtWork.isEmpty { self.closeAfterTask("an agent ended its session") }
                     if let agent { self.tellOwner(agentWasHere: agent) }
@@ -2189,6 +2240,7 @@ final class AppModel {
                 askOwner(approval)
             }
         case .approvalEnded(let id, let approved):
+            voice.clearPendingOnDeviceApproval(id: id)
             lastApprovalAnswered = Date()
             if let approval = approvals.first(where: { $0.id == id }) {
                 record(approval, approved: approved)
@@ -2270,6 +2322,8 @@ final class AppModel {
     }
 
     func finishSplitViewTask(localSession: String, pairConfirmed: Bool = true, authorizationDeclined: Bool = false, cancelled: () -> Bool = { false }) async {
+        endingTasks += 1
+        defer { endingTasks -= 1 }
         if authorizationDeclined {
             await core.discardWorkspace(session: localSession)
         } else {
@@ -2303,6 +2357,43 @@ final class AppModel {
     }
 
     // MARK: The chat's task
+
+    func hideLiveActivityForCapture(task: ActivityController.CaptureTask) async -> PokiCore.ToolAnswer {
+        guard UserDefaults.standard.object(forKey: ActivityController.capturePermissionKey) as? Bool ?? true else {
+            return .init(text: "The owner has disabled hiding the Live Activity.", jpeg: nil, isError: true)
+        }
+        guard approvals.isEmpty, checking.isEmpty, handoffText == nil,
+              activity.state.approval == nil, activity.state.handoff == nil, activity.state.question == nil, !core.hasPendingDecision else {
+            return .init(text: "Wait for the owner to answer the pending approval, question or hand-off, then try again.", jpeg: nil, isError: true)
+        }
+        if case .external = task, !sessionOn || chatTaskActive || (AskPoki.app === self && AskPoki.chat?.running == true) {
+            return .init(text: "The phone session is off or Poki’s chat is using it.", jpeg: nil, isError: true)
+        }
+        if activity.captureOwner == nil { reopenedDuringTaskCleanup = false }
+        switch await activity.hideForCapture(task: task) {
+        case .hidden:
+            return .init(text: "Poki’s Live Activity is hidden until this task ends and Poki is opened again.", jpeg: nil, isError: false)
+        case .ownedByAnotherTask:
+            return .init(text: "Another task has already hidden the Live Activity. Wait for that task to end before requesting a new capture.", jpeg: nil, isError: true)
+        case .dismissalUnconfirmed:
+            return .init(text: "iOS has not confirmed that Poki’s Live Activity is hidden. Retry before capturing.", jpeg: nil, isError: true)
+        }
+    }
+
+    func chatCaptureTaskEnded(_ taskID: UUID) {
+        activity.captureTaskEnded(.chat(taskID))
+        if reopenedDuringTaskCleanup { restoreCaptureActivityIfReady() }
+    }
+
+    private func externalCaptureTaskReturning(_ session: String) {
+        if activity.captureOwner == .external(session) { returningCaptureSession = session }
+    }
+
+    private func externalCaptureTaskEnded(_ session: String) {
+        if returningCaptureSession == session { returningCaptureSession = nil }
+        activity.captureTaskEnded(.external(session))
+        if reopenedDuringTaskCleanup { restoreCaptureActivityIfReady() }
+    }
 
     private var duoCompanionTask: UUID?
     var drivesDuoCompanion: Bool { duoCompanionTask != nil }
@@ -2524,6 +2615,7 @@ final class AppModel {
     /// The island asks first. The notification is available if nobody answers before iOS folds it.
     private func askOwner(_ approval: PendingApproval) {
         approvals.append(approval)
+        voice.setPendingOnDeviceApproval(id: approval.id, reason: approval.reason)
         cancelLiveActivityReturn()
         log.add("approval", "requested \(approval.id) in \(approval.app): \(approval.summary); Live Activity \(activity.isRunning ? "running" : "NOT running: \(activity.lastError ?? "no error")")")
         let caller = currentCaller

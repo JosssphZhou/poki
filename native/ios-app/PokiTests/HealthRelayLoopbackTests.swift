@@ -684,7 +684,7 @@ final class HealthRelayLoopbackTests: XCTestCase {
         let deniedResult = await callTask.value
         XCTAssertTrue(deniedResult.isError || deniedResult.text.localizedCaseInsensitiveContains("denied") || deniedResult.text.localizedCaseInsensitiveContains("not allow"), deniedResult.text)
 
-        // 3. Switching isolated storage to `.reply` + custom model routes to `.model(reply: true)` without touching outer or `.live`.
+        // 3. With isolated reply settings, typed chat uses the model and voice asks the owner.
         try ModelKeys.saveCustom(address: "http://127.0.0.1:8765/v1", model: "isolated-classifier-model", typedKey: "", storage: innerStorage)
         innerApp.approvalMode = .reply
         innerApp.classifierLevel = .balanced
@@ -696,7 +696,10 @@ final class HealthRelayLoopbackTests: XCTestCase {
             reason: #"sending a message ("send")"#,
             expires: Date().addingTimeInterval(60)
         )
-        XCTAssertEqual(ApprovalClassifier.route(replyApproval, voiceOn: true, storage: innerStorage), .model(reply: true))
+        XCTAssertEqual(ApprovalClassifier.route(replyApproval, voiceOn: false, origin: .chat("inner-chat"), storage: innerStorage), .model(reply: true))
+        var voiceApproval = replyApproval
+        voiceApproval.id = "inner-voice-\(UUID().uuidString)"
+        XCTAssertEqual(ApprovalClassifier.route(voiceApproval, voiceOn: true, origin: .voice("inner-voice"), storage: innerStorage), .owner)
 
         // 4. Subscription voice boundary: isolated storage without an injected bridge must not silently fall back to `CodexVoice.shared`.
         try inner.seedCodexCredential(accessToken: "inner-isolated-codex-token")

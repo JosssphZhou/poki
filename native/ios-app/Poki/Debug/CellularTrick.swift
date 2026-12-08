@@ -1,6 +1,19 @@
 import SwiftUI
 import UIKit
 
+/// Evidence for three consecutive cellular-only rounds, with an established held read.
+struct CellularTrickEvidence {
+    private(set) var openedWithoutCellular = false
+    private(set) var heldOnCellular = 0
+    var proven: Bool { heldOnCellular >= 3 }
+
+    mutating func observe(wifi: Bool, cellular: Bool, heldRead: Bool, newConnectionAccepted: Bool) {
+        if !cellular, heldRead { openedWithoutCellular = true }
+        if cellular, !wifi, heldRead, !newConnectionAccepted { heldOnCellular += 1 }
+        else { heldOnCellular = 0 }
+    }
+}
+
 /// The cellular test (issue 484): does a connection opened while the iPhone has no cellular at all
 /// stay open once cellular is back, although iOS refuses every new one there?
 ///
@@ -65,8 +78,7 @@ final class CellularTrick {
         // The new connections: one try each round, beside the held tunnel.
         Task {
             let began = Date()
-            var heldOnCellular = 0
-            var openedWithoutCellular = false
+            var evidence = CellularTrickEvidence()
             while self.run == me, Date().timeIntervalSince(began) < Double(Self.seconds) {
                 let fresh = await probe(label: "trick", host: "10.7.0.1", port: RemotePairingPort.current, timeout: 1.5)
                 guard self.run == me else { return }
@@ -75,13 +87,13 @@ final class CellularTrick {
                 let read = self.lastRead.flatMap { Date().timeIntervalSince($0.at) < Double(Self.every * 2 + 12) ? $0 : nil }
                 let held = read.map { $0.ok ? "reads" : "FAILS (\($0.error.replacingOccurrences(of: "no tree at hit test: no point of the screen answered the hit test ", with: "hit test ").prefix(220)))" } ?? "no read yet"
                 let accepted = fresh.outcome == "connected"
-                if !monitor.cellularUp, read?.ok == true { openedWithoutCellular = true }
-                if monitor.cellularUp, !monitor.wifiUp, read?.ok == true, !accepted { heldOnCellular += 1 }
+                evidence.observe(wifi: monitor.wifiUp, cellular: monitor.cellularUp,
+                                 heldRead: read?.ok == true, newConnectionAccepted: accepted)
                 self.note(String(format: "%3d s  %@  new connection: %@  held tunnel: %@", Int(Date().timeIntervalSince(began)), network, fresh.outcome, held),
                           ["step": "round", "wifi": monitor.wifiUp, "cellular": monitor.cellularUp, "new": fresh.outcome, "held_ok": read?.ok ?? false, "held_error": read?.error ?? ""])
                 // Three rounds in a row is about ten seconds of reading on a connection iOS would not open now.
-                if heldOnCellular >= 3, self.verdict.isEmpty {
-                    self.verdict = openedWithoutCellular ? "Proven: reads go on over cellular while new connections are refused."
+                if evidence.proven, self.verdict.isEmpty {
+                    self.verdict = evidence.openedWithoutCellular ? "Proven: reads go on over cellular while new connections are refused."
                         : "Reads go on over cellular while new connections are refused (the tunnel was opened before the test saw no cellular)."
                     self.note(self.verdict, ["step": "verdict", "proven": true])
                 }

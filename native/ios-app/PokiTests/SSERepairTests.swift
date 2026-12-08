@@ -1,4 +1,5 @@
 import XCTest
+import PiSwiftAI
 @testable import Poki
 
 /// A custom address that sends `data:data: {…}` (issue #344): the prefix is folded into one, across
@@ -54,5 +55,34 @@ final class SSERepairTests: XCTestCase {
         seen.errorBody = "{\"error\":\"bad key secret-key-123\"}"
         XCTAssertFalse(seen.summary(key: "secret-key-123").contains("secret-key-123"))
         XCTAssertTrue(seen.summary(key: "secret-key-123").contains("HTTP 401"))
+    }
+
+    @MainActor
+    func testNetworkLossAfterHeadersKeepsReachabilityGuidance() async throws {
+        let client = CustomEndpointClient(inner: InterruptedStream())
+        let probe = ConnectionCheck.Probe(inner: client)
+        let request = URLRequest(url: URL(string: "http://model.example.ts.net:11434/v1/chat/completions")!)
+        let response = try await probe.send(request)
+        XCTAssertEqual(response.statusCode, 200)
+        var iterator = response.body.makeAsyncIterator()
+        let first = try await iterator.next()
+        XCTAssertEqual(first, Data("data: {}\n\n".utf8))
+        do {
+            _ = try await iterator.next()
+            XCTFail("A network interruption was treated as a clean end to the stream")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost)
+        }
+        XCTAssertEqual(client.seen?.transportIssue, .reachability)
+        XCTAssertEqual(probe.seen.failure, .networkConnectionLost)
+    }
+
+    private struct InterruptedStream: ProviderHTTPClient {
+        func send(_ request: URLRequest) async throws -> ProviderHTTPResponse {
+            ProviderHTTPResponse(statusCode: 200, headers: ["content-type": "text/event-stream"], body: AsyncThrowingStream {
+                $0.yield(Data("data: {}\n\n".utf8))
+                $0.finish(throwing: URLError(.networkConnectionLost))
+            })
+        }
     }
 }

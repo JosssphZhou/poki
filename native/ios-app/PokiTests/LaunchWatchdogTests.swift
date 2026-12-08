@@ -10,6 +10,7 @@ final class LaunchWatchdogTests: XCTestCase {
     private var folder: URL!
     private var routineFolder: URL!
     private var ddiBackup: URL?
+    private var seededDDI: URL?
     private var defaults: UserDefaults!
     private var savedModelSettings: [String: Any?] = [:]
     private var savedModelSetup: (relay: String?, enabled: Any?, setup: SetupState)?
@@ -39,12 +40,7 @@ final class LaunchWatchdogTests: XCTestCase {
             UserDefaults.standard.set(savedModelSetup.enabled, forKey: "relayEnabled")
             savedModelSetup.setup.save()
         }
-        if let ddiBackup {
-            let ddi = AppFiles.ddiDirectory
-            try? FileManager.default.removeItem(at: ddi)
-            try? FileManager.default.moveItem(at: ddiBackup, to: ddi)
-            self.ddiBackup = nil
-        }
+        try restoreDiskImageFixture()
     }
 
     private func seedLargeHistory(count: Int, archivedCount: Int, entriesPerSession: Int, callsPerSession: Int) throws {
@@ -129,13 +125,46 @@ final class LaunchWatchdogTests: XCTestCase {
         return RoutineStore(url: routineFolder.appendingPathComponent("memory.json"), backupDirectory: backupDir)
     }
 
-    private func seedDiskImageFixture(imageBytesCount: Int = 80 * 1024 * 1024) throws {
-        let ddi = AppFiles.ddiDirectory
+    private func restoreDiskImageFixture() throws {
+        if let ddi = seededDDI {
+            if FileManager.default.fileExists(atPath: ddi.path) {
+                try FileManager.default.removeItem(at: ddi)
+            }
+            if let ddiBackup {
+                try FileManager.default.moveItem(at: ddiBackup, to: ddi)
+                self.ddiBackup = nil
+            }
+            seededDDI = nil
+        }
+    }
+
+    func testDiskImageFixtureRestoresBothAbsentAndExistingDirectories() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ddi = root.appendingPathComponent("ddi")
+        defer { try? restoreDiskImageFixture() }
+
+        try seedDiskImageFixture(imageBytesCount: 16, at: ddi)
+        try restoreDiskImageFixture()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ddi.path), "A previously absent directory must stay absent")
+
+        try FileManager.default.createDirectory(at: ddi, withIntermediateDirectories: true)
+        let original = Data("original disk image fixture".utf8)
+        try original.write(to: ddi.appendingPathComponent("sentinel"))
+        try seedDiskImageFixture(imageBytesCount: 16, at: ddi)
+        try restoreDiskImageFixture()
+        XCTAssertEqual(try Data(contentsOf: ddi.appendingPathComponent("sentinel")), original)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: ddi.path), ["sentinel"])
+    }
+
+    private func seedDiskImageFixture(imageBytesCount: Int = 80 * 1024 * 1024, at ddi: URL = AppFiles.ddiDirectory) throws {
         if FileManager.default.fileExists(atPath: ddi.path) {
             let backup = FileManager.default.temporaryDirectory.appendingPathComponent("ddi-backup-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.moveItem(at: ddi, to: backup)
             ddiBackup = backup
         }
+        seededDDI = ddi
         try FileManager.default.createDirectory(at: ddi, withIntermediateDirectories: true)
 
         let payloads: [(key: String, path: String, data: Data)] = [
