@@ -979,7 +979,10 @@ final class ChatModel {
             loop.connectorTools = splitSession != nil ? [] : ConnectorTools.tools(mentioned: mentioned) { [weak self] connector, summary, always in
                 await self?.app.clearConnectorStep(connector: connector, summary: summary, always: always) ?? false
             }
-            let instructions = [context.text, restoredContext, prepared.continuation,
+            let normalizedUserText = prepared.message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let wantsResume = ["devam et", "devam", "kaldığın yerden devam et", "kaldigin yerden devam et", "continue", "resume"].contains(normalizedUserText)
+            let checkpointNote = wantsResume ? app.latestCheckpoint()?.promptNote : nil
+            let instructions = [context.text, restoredContext, prepared.continuation, checkpointNote,
                                 Harness.connectorInstructions(loop.connectorTools.isEmpty ? [] : MCPConnectors.shared.connected.map(\.name))].compactMap { $0 }.joined(separator: "\n\n")
             let outcome = await loop.run(prepared.message.isEmpty ? Self.picturesOnly : prepared.message,
                                          images: prepared.images, instructions: instructions, maxTurns: Self.maxTurns,
@@ -1177,8 +1180,10 @@ final class ChatModel {
             pendingMemoryWrites.removeAll()
             offeredMemories.removeAll()
         }
-        guard !Task.isCancelled else { return }
-        let saveFailed = completed && !stopped && taskResult?.success == true && saveTaskMemory(token: token)
+        // Allow queued skill/memory writes to commit even if the user tapped Stop ("Dur")
+        // or the turn ended via cancellation, as long as the task did not explicitly fail.
+        let shouldAttemptSave = !pendingMemoryWrites.isEmpty && (taskResult?.success != false) && (completed || stopped)
+        let saveFailed = shouldAttemptSave && saveTaskMemory(token: token)
         guard let index = taskCardIndex(create: saveFailed) else { return }
         if saveFailed { entries[index].saveFailed = true }
         else if !stopped, !completed || taskResult?.success == false {
@@ -1251,19 +1256,32 @@ final class ChatModel {
     }
 
     private func saveTaskMemory(token: Int) -> Bool {
-        guard !pendingMemoryWrites.isEmpty, var result = taskResult else { return false }
+        guard !pendingMemoryWrites.isEmpty else { return false }
         let unsaved = app.saveTaskMemories(pendingMemoryWrites.map(\.write), conversation: sessionID, task: "\(sessionID)#\(token)")
-        guard !unsaved.isEmpty else { return false }
+        guard !unsaved.isEmpty else {
+            AppLog.shared.add("memory", "saved \(pendingMemoryWrites.count) queued skill/memory write(s)")
+            return false
+        }
+        let reason = app.lastMemorySaveError
+        if let reason, !reason.isEmpty {
+            AppLog.shared.add("memory", "save failed: \(reason)")
+        }
         let failures = unsaved.map { index in
+            let base: String
             if let name = pendingMemoryWrites[index].skillName {
-                return AppLocalization.text(LocalizedStringResource("Couldn’t save the skill “\(name)”."))
+                base = AppLocalization.text(LocalizedStringResource("Couldn’t save the skill “\(name)”."))
+            } else {
+                base = AppLocalization.text(LocalizedStringResource("Couldn’t save that memory."))
             }
-            return AppLocalization.text(LocalizedStringResource("Couldn’t save that memory."))
+            if let reason, !reason.isEmpty {
+                return "\(base) (\(reason))"
+            }
+            return base
         }
         let notice = failures.joined(separator: "\n")
         add(.poki(notice))
         let requiredSaveFailed = unsaved.contains { !pendingMemoryWrites[$0].write.optional }
-        if requiredSaveFailed {
+        if requiredSaveFailed, var result = taskResult {
             result.success = false
             result.summary = notice
             taskResult = result
@@ -1286,7 +1304,11 @@ final class ChatModel {
                                                 finished: taskResult?.success, seconds: record.seconds))
         }
         store.taskEnded(session, success: taskResult?.success, stopped: stopAsked)
-        if kind == .poki, taskResult?.success == true { Haptics.done() }
+        if taskResult?.success == true { app.clearCheckpoint() }
+        if kind == .poki, taskResult?.success == true {
+            Haptics.done()
+            if toolCalls >= 2 { PokiCore.playCompletionAlert(aborted: false) }
+        }
     }
 
     private var lastOutcome: PiLoop.Outcome?

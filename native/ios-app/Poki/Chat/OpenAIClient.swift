@@ -54,7 +54,7 @@ final class OpenAIClient: ModelClient {
             // The phone runs one request at a time.
             "parallel_tool_calls": false,
             "reasoning": ["effort": "low"],
-            "max_output_tokens": 16000,
+            "max_output_tokens": 2048,
             "store": false,
             "include": ["reasoning.encrypted_content"],
         ]

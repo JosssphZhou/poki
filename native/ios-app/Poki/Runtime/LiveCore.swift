@@ -87,6 +87,9 @@ final class LiveCore: CoreSession {
     func saveTaskMemories(_ writes: [TaskMemoryWrite], conversation: String, task: String) -> [Int] {
         core.saveTaskMemories(writes, conversation: conversation, task: task)
     }
+    var lastMemorySaveError: String? { core.lastMemorySaveError }
+    func latestCheckpoint() -> PokiCore.TaskCheckpoint? { core.latestCheckpoint() }
+    func clearCheckpoint() { core.clearCheckpoint() }
     func tool(_ name: String, arguments: String) async -> ToolResult { await core.tool(name, arguments: arguments) }
     /// `look`, `do` or `status` for the chat's model loop inside the app.
     /// `conversation`: the chat a `skills` call comes from, kept with a note as where it was heard.

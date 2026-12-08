@@ -127,7 +127,7 @@ final class AnthropicClient: ModelClient {
         }
         var body: [String: Any] = [
             "model": model,
-            "max_tokens": 16000,
+            "max_tokens": 2048,
             "system": instructions,
             "tools": tools.map { ["name": $0.name, "description": $0.description, "input_schema": $0.schema] },
             "messages": history,

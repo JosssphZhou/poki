@@ -1023,6 +1023,10 @@ final class Computer: @unchecked Sendable {
             return true
         case .button:
             return target?.text?.lowercased() == "home" || !evidence.isEmpty
+        case .tapByText:
+            return true
+        case .tap where target?.string != nil || target?["text"]?.string != nil || target?["label"]?.string != nil:
+            return true
         case .tap, .longPress, .pinch, .adjust:
             return evidence.contains(sourceForPoint(target))
         case .drag:
@@ -1054,6 +1058,8 @@ final class Computer: @unchecked Sendable {
         guard let kind = ActionKind(step), kind != .path else { return false }
         let target = step[kind.rawValue]
         switch kind {
+        case .tapByText:
+            return true
         case .tap, .longPress:
             return target?.array == nil && target?["x"] == nil ? true : evidence.contains(.screenshot)
         case .type:
@@ -1448,11 +1454,13 @@ final class Computer: @unchecked Sendable {
             cancelPreparedCapture()
             let elapsed = (tapRead == nil && screenObservation == nil) ? 0 : now() - readStarted
             let remainingPause = (Self.settle[lastKind] ?? 0.4) - elapsed
+            let idleCap = min(2.0, max(1.5, remainingPause))
             let pause = min(remainingPause, max(0, until - now() - config.readTimeout - 0.3))
-            if pause >= 0.6, config.quickRead(), let seen = seenBefore {
-                // The long pauses (a launch, a swipe, a hardware button) cover the slowest screens: one
-                // that has changed and holds still across two reads is read now.
-                let outcome = await settledPause(pause, before: seen, generation: generation, earliestAllowedAt: readStarted, beforePicture: beforePicture, until: until)
+            let idleBudget = min(idleCap, max(0, until - now() - config.readTimeout - 0.3))
+            if pause >= 0.15, idleBudget >= 0.3, config.quickRead(), let seen = seenBefore {
+                // Wait-Until-Idle: poll accessibility tree stability every ~150 ms up to 1.5-2.0 s cap
+                // instead of sleeping a fixed duration.
+                let outcome = await settledPause(idleBudget, before: seen, generation: generation, earliestAllowedAt: readStarted, beforePicture: beforePicture, until: until)
                 did.append(outcome.settled ? "read after \(Int((outcome.waited * 1000).rounded())) ms: the screen had changed and held still" : "paused \(Int((outcome.waited * 1000).rounded())) ms before reading")
                 if let reused = outcome.observation {
                     screenObservation = reused
@@ -1484,8 +1492,8 @@ final class Computer: @unchecked Sendable {
         // The read shows Poki in front where another app was being worked in: a tap at the top of
         // the screen landed on Poki's Live Activity in the Dynamic Island. The app comes back and
         // the read is made again, so the model never sees (or acts in) Poki's own screen.
-        if tapRead == nil, screenObservation == nil, config.isPoki(lastForeground), !toRun.contains(where: { $0["launch"] != nil }), until - now() > config.readTimeout + 1,
-           let back = await bringBack(from: before, why: "after the actions (a tap near the top of the screen lands on Poki's Live Activity in the Dynamic Island)", check: false) {
+        if config.isPoki(lastForeground), !toRun.contains(where: { let b = $0["launch"]?.string ?? $0["launch"]?["bundle"]?.string; return b != nil && b == lastForeground?.bundleID }), until - now() > config.readTimeout + 1,
+           let back = await bringBack(from: before, why: "Poki came to the foreground mid-task; target app automatically restored", check: false) {
             result = await readAndReply(until: until, full: full, changes: true, checkingTouch: checkingTouch, did: did, error: error, extra: (approvedNote.map { [$0] } ?? []) + extra + [back])
         }
         // After a launch the runner's tree can still be the old app's while the picture is the new
@@ -1901,7 +1909,7 @@ final class Computer: @unchecked Sendable {
     /// there, so the model's choice stands. Steps named by their text find their own target.
     func movedUnder(_ kind: ActionKind, _ action: JSON, fresh: [Element]) -> (meant: String, now: String)? {
         let specs: [JSON?] = switch kind {
-        case .tap, .longPress, .pinch: [action[kind.rawValue]]
+        case .tap, .tapByText, .longPress, .pinch: [action[kind.rawValue]]
         case .type: [action["ref"]]
         case .drag where action["drag"]?["to_pane"] == nil:
             if let a = action["drag"]?.array, a.count == 4 { [[a[0], a[1]]] } else { [action["drag"]?["from"]] }
@@ -2538,31 +2546,39 @@ final class Computer: @unchecked Sendable {
         guard let screen = size else { await sleep(seconds: pause); return (pause, false, nil) }
         await sleep(seconds: min(pause, 0.05))
         var lastElements: [Element]?
+        var lastSignatureHash: Int?
+        var lastElementCount: Int?
         var samples = 0
         var targetAt: Double?
         while true {
             let left = pause - (now() - began)
-            guard (lastElements != nil ? left > 0.14 : left > 0.20) else { break }
+            guard (lastElements != nil ? left > 0.14 : left > 0.16) else { break }
             guard let tree = try? await withDeadline(left, "a read while the screen settles", { [runner, format = config.treeFormat] in
                 try await runner.tree(timeout: left, format: format, countsAsMiss: false, appAfterSource: true)
             }) else { break }
             let treeAt = now()
             samples += 1
-            let signature = listable(tree.elements, screen).map { "\($0.key)\($0.stateMark)@\($0.frame.described)" }.joined(separator: ";")
-            let wasUnset = lastElements == nil
+            let visible = listable(tree.elements, screen)
+            let signature = visible.map { "\($0.key)\($0.stateMark)@\($0.frame.described)" }.joined(separator: ";")
+            let sigHash = signature.hashValue
+            let count = visible.count
             if !signature.isEmpty, signature != before {
                 if targetAt == nil { targetAt = treeAt }
-                if let previous = lastElements, layoutSettled(previous: previous, current: tree.elements, screen: screen) {
+                if let previous = lastElements,
+                   (sigHash == lastSignatureHash && count == lastElementCount) || layoutSettled(previous: previous, current: tree.elements, screen: screen) {
                     let waited = treeAt - began
                     let observation = await finalizeSettledPauseTree(tree, treeAt: treeAt, waited: waited, samples: samples, targetAt: targetAt, generation: generation, earliestAllowedAt: earliestAllowedAt, beforePicture: beforePicture, until: until)
                     return (waited, true, observation)
                 }
                 lastElements = tree.elements
-                if wasUnset { continue }
+                lastSignatureHash = sigHash
+                lastElementCount = count
             } else {
                 lastElements = nil
+                lastSignatureHash = nil
+                lastElementCount = nil
             }
-            await sleep(seconds: 0.06)
+            await sleep(seconds: 0.15)
         }
         cancelPreparedCapture()
         let rest = pause - (now() - began)
@@ -2859,7 +2875,7 @@ final class Computer: @unchecked Sendable {
             return e.frame.width * e.frame.height > Self.contentShare * screen.width * screen.height ? nil : e
         }
         switch kind {
-        case .tap, .longPress, .pinch, .adjust: return [at(spec)].compactMap { $0 }
+        case .tap, .tapByText, .longPress, .pinch, .adjust: return [at(spec)].compactMap { $0 }
         // The field is tapped before the text goes.
         case .type: return [at(action["ref"])].compactMap { $0 }
         case .drag:
@@ -2954,7 +2970,7 @@ final class Computer: @unchecked Sendable {
             }
             // Waiting, handing the screen over, swipes, Home and launches are not input in a guarded app.
             if let bundle = scan.front?.bundleID, rules.guardedApps.contains(bundle) { return "input in \(app)" }
-        case .button, .tap, .back, .handoff, .swipe, .scrollTo, .longPress, .drag, .adjust, .pinch, .waitUntil, .wait:
+        case .button, .tap, .tapByText, .back, .handoff, .swipe, .scrollTo, .longPress, .drag, .adjust, .pinch, .waitUntil, .wait:
             break
         }
         return nil
@@ -2967,7 +2983,7 @@ final class Computer: @unchecked Sendable {
     }
 
     func describe(_ action: JSON) -> String {
-        for key in ["tap", "long_press"] {
+        for key in ["tap", "tap_by_text", "long_press"] {
             if let spec = action[key] {
                 if let e = target(spec), !e.text.isEmpty { return "\(key) \"\(e.text)\"" }
                 return "\(key) \(spec.serialized())"

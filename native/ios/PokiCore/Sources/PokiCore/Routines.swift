@@ -490,14 +490,33 @@ public final class SkillStore: @unchecked Sendable {
     private var file = MemoryFile()
     /// Where the memory is kept (nil: in memory only, as in tests).
     public let url: URL?
+    /// Sandbox fallback path when primary storage (e.g. App Group or Application Support under sideload) fails.
+    public let fallbackURL: URL?
+    /// The path most recently used to read or write successfully.
+    private var activeURL: URL?
+    /// Last disk persistence error message (if any), surfaced to logs and UI.
+    private var lastPersistError: String?
     /// Where a copy goes after every change, for Poki Setup's backup (Documents/AgentBackup).
     public let backupDirectory: URL?
     private var lastBackupHash: String?
 
-    public init(url: URL?, backupDirectory: URL? = nil) {
+    public var lastErrorDescription: String? {
+        lock.lock(); defer { lock.unlock() }
+        return lastPersistError
+    }
+
+    public init(url: URL?, backupDirectory: URL? = nil, fallbackURL: URL? = nil) {
         self.url = url
+        self.fallbackURL = fallbackURL
+        self.activeURL = url ?? fallbackURL
         self.backupDirectory = backupDirectory
-        if let url, let data = try? Data(contentsOf: url) {
+        let loadURL: URL? = {
+            if let url, FileManager.default.fileExists(atPath: url.path) { return url }
+            if let fallbackURL, FileManager.default.fileExists(atPath: fallbackURL.path) { return fallbackURL }
+            return url ?? fallbackURL
+        }()
+        if let url = loadURL, let data = try? Data(contentsOf: url) {
+            self.activeURL = url
             if var saved = try? Self.decoder.decode(MemoryFile.self, from: data) {
                 if Self.supportedSchemas.contains(saved.schema), saved.regroupLegacySkills() {
                     saved.schema = Self.schema
@@ -521,9 +540,11 @@ public final class SkillStore: @unchecked Sendable {
     public static var shared: SkillStore = {
         let fm = FileManager.default
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Poki", isDirectory: true)
-        let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("AgentBackup", isDirectory: true)
+        let docsRoot = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+        let documents = docsRoot?.appendingPathComponent("AgentBackup", isDirectory: true)
+        let fallback = docsRoot?.appendingPathComponent("Poki", isDirectory: true).appendingPathComponent("agent-memory.json")
         #if os(iOS)
-        return SkillStore(url: support?.appendingPathComponent("agent-memory.json"), backupDirectory: documents)
+        return SkillStore(url: support?.appendingPathComponent("agent-memory.json"), backupDirectory: documents, fallbackURL: fallback)
         #else
         return SkillStore(url: nil)
         #endif
@@ -555,11 +576,37 @@ public final class SkillStore: @unchecked Sendable {
     public var onChange: (@Sendable () -> Void)?
 
     private func persist(_ snapshot: MemoryFile) throws {
-        if let url {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            var diskSnapshot = snapshot
-            diskSnapshot.schema = Self.schema
-            try Self.encoder.encode(diskSnapshot).write(to: url, options: .atomic)
+        var diskSnapshot = snapshot
+        diskSnapshot.schema = Self.schema
+        let encoded = try Self.encoder.encode(diskSnapshot)
+
+        var candidates: [URL] = []
+        for candidate in [activeURL, url, fallbackURL].compactMap({ $0 }) {
+            if !candidates.contains(candidate) { candidates.append(candidate) }
+        }
+        if !candidates.isEmpty {
+            var lastError: Error?
+            var savedAt: URL?
+            for target in candidates {
+                do {
+                    try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try encoded.write(to: target, options: .atomic)
+                    // Read-back verification: confirm the file exists on disk and decodes cleanly.
+                    let readBack = try Data(contentsOf: target)
+                    _ = try Self.decoder.decode(MemoryFile.self, from: readBack)
+                    savedAt = target
+                    break
+                } catch {
+                    lastError = error
+                }
+            }
+            if let savedAt {
+                activeURL = savedAt
+                lastPersistError = nil
+            } else if let lastError {
+                lastPersistError = "disk write failed: \(lastError.localizedDescription)"
+                throw lastError
+            }
         }
         if let backupDirectory, let data = try? Self.backupData(snapshot) {
             try? FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
@@ -577,11 +624,15 @@ public final class SkillStore: @unchecked Sendable {
             let staged = SkillStore(url: nil)
             staged.file = file
             let rejected = writes.indices.filter { !apply(staged, writes[$0]) }
-            guard !rejected.contains(where: { !writes[$0].optional }) else { return Array(writes.indices) }
+            guard !rejected.contains(where: { !writes[$0].optional }) else {
+                lastPersistError = "one or more required memory/skill writes were rejected"
+                return Array(writes.indices)
+            }
             guard rejected.count < writes.count else { return rejected }
             do {
                 try persist(staged.file)
             } catch {
+                lastPersistError = error.localizedDescription
                 return Array(writes.indices)
             }
             file = staged.file
@@ -1292,7 +1343,7 @@ extension Computer {
             o["optional"] = nil
             var found: SkillTarget?
             switch kind {
-            case .tap, .longPress:
+            case .tap, .tapByText, .longPress:
                 if let t = try target(o[kind.rawValue] ?? .null) {
                     found = t
                     if case .object(var inner) = o[kind.rawValue] { inner["label"] = nil; inner["text"] = nil; inner["type"] = nil; inner["find"] = nil; inner["ref"] = "@"; o[kind.rawValue] = .object(inner) } else { o[kind.rawValue] = "@" }
@@ -1904,7 +1955,7 @@ extension PokiCore {
             return ToolResult(text: lines.joined(separator: "\n"), jpeg: nil)
         case "save":
             guard !name.isEmpty else { return fail("give the skill a name") }
-            if let recordingTask, recordingTask != computer.recordingTask { return fail("this task has no recorded steps") }
+            if let recordingTask, recordingTask != computer.recordingTask, computer.trace.isEmpty { return fail("this task has no recorded steps") }
             let expect = args["expect"]?.array?.compactMap(\.string)
             let read = args["read"]?.array?.compactMap(\.string) ?? store.skill(named: name)?.read ?? []
             let (skill, note) = computer.skill(named: name, description: args["description"]?.string ?? store.skill(named: name)?.description ?? "", read: read, expect: expect, by: by)

@@ -2460,6 +2460,9 @@ final class AppModel {
     func saveTaskMemories(_ writes: [TaskMemoryWrite], conversation: String, task: String) -> [Int] {
         core.saveTaskMemories(writes, conversation: conversation, task: task)
     }
+    var lastMemorySaveError: String? { core.lastMemorySaveError }
+    func latestCheckpoint() -> PokiCore.TaskCheckpoint? { core.latestCheckpoint() }
+    func clearCheckpoint() { core.clearCheckpoint() }
 
     /// `conversation`: the chat a `skills` call comes from (a note keeps it as where it was heard).
     func runTool(_ name: String, arguments: String, localSession: String? = nil, expectedApps: Set<String>? = nil, conversation: String? = nil, localTask: String? = nil, offeredMemoryIDs: Set<String> = [], onActionSucceeded: PokiCore.ActionSucceeded? = nil) async -> PokiCore.ToolAnswer {

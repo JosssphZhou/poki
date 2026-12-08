@@ -18,6 +18,41 @@ final class PiLoop {
     /// This many steps in a row with the same call and the same screen end the task as stuck.
     nonisolated static let stallSteps = 6
     nonisolated static let stallPairs = 4
+    /// Default output token ceiling to prevent OpenRouter 402 giant credit reservations.
+    nonisolated static let defaultMaxTokens = 2048
+    /// Keep full accessibility trees only for the most recent 3 look/do tool outputs.
+    nonisolated static let slidingWindowTreeCount = 3
+    /// Lightweight per-task estimated token ceiling to prevent runaway credit burn.
+    nonisolated static let maxTaskEstimatedTokens = 120_000
+
+    private final class TaskTokenBudget: @unchecked Sendable {
+        private let lock = NSLock()
+        private var estimatedTokens = 0
+
+        func reset() {
+            lock.withLock { estimatedTokens = 0 }
+        }
+
+        func consume(chars: Int) -> Bool {
+            let delta = max(1, chars / 4)
+            return lock.withLock {
+                estimatedTokens += delta
+                return estimatedTokens <= PiLoop.maxTaskEstimatedTokens
+            }
+        }
+    }
+
+    nonisolated private static func compactScreenSummary(_ raw: String, step: Int) -> String {
+        let lines = raw.split(separator: "\n", omittingEmptySubsequences: true).map { String($0).trimmingCharacters(in: .whitespaces) }
+        let appLine = lines.first(where: { $0.hasPrefix("app:") || $0.hasPrefix("foreground:") })
+        let didLine = lines.first(where: { $0.hasPrefix("did:") || $0.hasPrefix("tap") || $0.hasPrefix("type") || $0.hasPrefix("swipe") || $0.hasPrefix("launch") })
+        let summaryParts = [appLine, didLine].compactMap { $0 }.map { String($0.prefix(80)) }
+        if !summaryParts.isEmpty {
+            return "[Adım \(step)] " + summaryParts.joined(separator: " -> ")
+        }
+        let first = lines.first.map { String($0.prefix(90)) } ?? "ekran okundu"
+        return "[Adım \(step)] \(first)"
+    }
 
     let provider: ModelProvider
     let model: Model
@@ -31,6 +66,7 @@ final class PiLoop {
     /// answered for the log.
     private let endpoint: CustomEndpointClient?
     private let stall = StallWatch()
+    private let tokenBudget = TaskTokenBudget()
     /// The connectors' tools for the message under way (Settings › Connectors), beside the phone's.
     private let shelf = ToolShelf()
     var connectorTools: [AgentTool] {
@@ -157,6 +193,7 @@ final class PiLoop {
         let endpoint = provider == .custom ? CustomEndpointClient(for: model, sessionID: sessionID) : nil
         self.endpoint = endpoint
         let stall = self.stall
+        let tokenBudget = self.tokenBudget
         let shelf = self.shelf
         let grants = HistoryDeliveryGrants()
         let policy = self.toolPolicy
@@ -188,6 +225,7 @@ final class PiLoop {
                     gate.end(.authorizationDeclined)
                 } else if spec.name == Harness.askUser.name || answer.waitingForOwner {
                     stall.reset()
+        tokenBudget.reset()
                 } else if stall.record(call: "\(spec.name)\n\(arguments)", screen: answer.screen ?? answer.text) {
                     gate.end(.stuck)
                 }
@@ -231,23 +269,56 @@ final class PiLoop {
                 }
                 var keptObservationPicture = false
                 var keptRetrievedPicture = false
+                var keptFullTrees = 0
+                var screenStepCount = 0
+                for msg in messages {
+                    if case .toolResult(let r) = msg, r.toolName == "look" || r.toolName == "do" {
+                        screenStepCount += 1
+                    }
+                }
+                var remainingScreenStep = screenStepCount
                 for index in messages.indices.reversed() {
                     guard case .toolResult(var result) = messages[index] else { continue }
-                    let keep: Bool
+                    var mutated = false
                     switch result.toolName {
                     case "look", "do":
-                        guard result.content.contains(where: isPicture) else { continue }
-                        keep = !keptObservationPicture
-                        keptObservationPicture = true
+                        let stepNumber = remainingScreenStep
+                        remainingScreenStep = max(1, remainingScreenStep - 1)
+                        if result.content.contains(where: isPicture) {
+                            let keepPic = !keptObservationPicture
+                            keptObservationPicture = true
+                            if !keepPic {
+                                result.content.removeAll(where: isPicture)
+                                mutated = true
+                            }
+                        }
+                        if keptFullTrees < Self.slidingWindowTreeCount {
+                            keptFullTrees += 1
+                        } else {
+                            // Sliding-Window Context Trimmer: compress older accessibility trees into 1-line summaries
+                            let rawText = result.content.compactMap { block -> String? in
+                                if case .text(let tc) = block { return tc.text }
+                                return nil
+                            }.joined(separator: "\n")
+                            if rawText.count > 180 {
+                                let compact = Self.compactScreenSummary(rawText, step: stepNumber)
+                                result.content = [.text(TextContent(text: compact))]
+                                mutated = true
+                            }
+                        }
                     case "get_screenshot":
-                        guard result.content.contains(where: isPicture) else { continue }
-                        keep = !keptObservationPicture && !keptRetrievedPicture
-                        keptRetrievedPicture = true
+                        if result.content.contains(where: isPicture) {
+                            let keepPic = !keptObservationPicture && !keptRetrievedPicture
+                            keptRetrievedPicture = true
+                            if !keepPic {
+                                result.content.removeAll(where: isPicture)
+                                mutated = true
+                            }
+                        }
                     default:
                         continue
                     }
-                    if !keep {
-                        result.content.removeAll(where: isPicture)
+                    if mutated {
                         messages[index] = .toolResult(result)
                     }
                 }
@@ -261,6 +332,26 @@ final class PiLoop {
                 }
                 messages = Self.withoutRevokedPersonalContext(messages, offered: SensesContext.offeredNow)
                 var options = options
+                // Cap max_tokens across all providers (especially OpenRouter) to prevent 402 credit reservation failures.
+                if let existing = options.maxTokens {
+                    options.maxTokens = min(existing, Self.defaultMaxTokens)
+                } else {
+                    options.maxTokens = Self.defaultMaxTokens
+                }
+                let payloadChars = messages.reduce(0) { acc, msg in
+                    switch msg {
+                    case .toolResult(let r):
+                        return acc + r.content.reduce(0) { c, b in
+                            if case .text(let t) = b { return c + t.text.count }
+                            return c + 256
+                        }
+                    default:
+                        return acc + 200
+                    }
+                }
+                if !tokenBudget.consume(chars: payloadChars) {
+                    throw ModelFailure(errorDescription: "Görev başına token/maliyet tavanına ulaşıldı; kredi tüketimini korumak için işlem durduruldu.")
+                }
                 if let endpoint { options.httpClient = endpoint }
                 if provider == .custom {
                     // PiSwift uses sessionId for both OpenCode's routing header and

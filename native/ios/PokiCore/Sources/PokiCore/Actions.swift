@@ -19,7 +19,7 @@ import Foundation
 /// this order: `perform` sends it as that and the approval check (`Computer.sensitive`) judges it as
 /// that, so a new kind of action is not sent before both say what it does.
 enum ActionKind: String, CaseIterable {
-    case run, path, tap, type, back, handoff, key, swipe, scrollTo = "scroll_to", longPress = "long_press", drag, adjust, pinch, button, launch, waitUntil = "wait_until", wait
+    case run, path, tap, tapByText = "tap_by_text", type, back, handoff, key, swipe, scrollTo = "scroll_to", longPress = "long_press", drag, adjust, pinch, button, launch, waitUntil = "wait_until", wait
 
     init?(_ action: JSON) {
         guard let kind = Self.allCases.first(where: { action[$0.rawValue] != nil }) else { return nil }
@@ -29,7 +29,7 @@ enum ActionKind: String, CaseIterable {
     /// It sends touches or keys to the app in front, so the screen may change.
     var movesScreen: Bool {
         switch self {
-        case .tap, .type, .back, .key, .swipe, .scrollTo, .longPress, .drag, .adjust, .pinch: true
+        case .tap, .tapByText, .type, .back, .key, .swipe, .scrollTo, .longPress, .drag, .adjust, .pinch: true
         case .run, .path, .handoff, .button, .launch, .waitUntil, .wait: false
         }
     }
@@ -48,7 +48,7 @@ enum ActionKind: String, CaseIterable {
     /// have changed the screen in the same do, it is judged again on a read of the screen it lands on.
     func presses(_ action: JSON) -> Bool {
         switch self {
-        case .tap, .back, .swipe, .scrollTo, .longPress, .drag, .adjust, .pinch: true
+        case .tap, .tapByText, .back, .swipe, .scrollTo, .longPress, .drag, .adjust, .pinch: true
         case .type: action["ref"] != nil
         case .run, .path, .handoff, .key, .button, .launch, .waitUntil, .wait: false
         }
@@ -298,6 +298,54 @@ extension Computer {
         return refs[ref]?.frame
     }
 
+    /// Resolves a visible, hittable element by case-insensitive exact or partial text/label match
+    /// and computes its touch point via `Layout.touchPoint`.
+    func resolveElementByText(_ query: String, partial: Bool = true, in candidates: [Element]) -> (element: Element, point: (x: Double, y: Double))? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let usable = candidates.filter { !$0.fromPicture && !Self.containers.contains($0.type) }
+        func score(_ e: Element) -> Int {
+            let fields = [e.label, e.text, e.identifier].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            if fields.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) { return 2 }
+            if partial, fields.contains(where: { $0.localizedCaseInsensitiveContains(trimmed) }) { return 1 }
+            return 0
+        }
+        let ranked = usable.compactMap { e -> (Element, Int)? in
+            let s = score(e)
+            return s > 0 ? (e, s) : nil
+        }.sorted { a, b in
+            if a.1 != b.1 { return a.1 > b.1 }
+            return (a.0.frame.width * a.0.frame.height) < (b.0.frame.width * b.0.frame.height)
+        }
+        for (element, _) in ranked {
+            if size == nil { return (element, element.frame.centre) }
+            if let hit = layout.touchPoint(element) { return (element, hit.point) }
+        }
+        return nil
+    }
+
+    func performTapByText(_ spec: JSON, until: Double) async throws -> (String, String) {
+        let query = (spec.string ?? spec["text"]?.string ?? spec["label"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let partial = spec["partial"]?.bool ?? true
+        guard !query.isEmpty else {
+            throw ActionFailure(message: "tap_by_text requires a non-empty text or label", delivery: .notSent)
+        }
+        let cachedCandidates = listed.map(\.element) + lastAll
+        if let hit = resolveElementByText(query, partial: partial, in: cachedCandidates) {
+            try await tap(hit.point, within: hit.element.frame)
+            return ("tap", "tap_by_text \"\(hit.element.text.isEmpty ? query : hit.element.text)\" at [\(Int(hit.point.x.rounded())), \(Int(hit.point.y.rounded()))]")
+        }
+        // Screen may have changed since the last read: fetch a fresh accessibility tree once before failing.
+        let left = max(0.4, min(config.readTimeout, until - now() - 0.3))
+        if left > 0.4,
+           let fresh = try? await runner.tree(timeout: left, format: config.treeFormat, countsAsMiss: false, appAfterSource: true),
+           let hit = resolveElementByText(query, partial: partial, in: fresh.elements) {
+            try await tap(hit.point, within: hit.element.frame)
+            return ("tap", "tap_by_text \"\(hit.element.text.isEmpty ? query : hit.element.text)\" at [\(Int(hit.point.x.rounded())), \(Int(hit.point.y.rounded()))]")
+        }
+        throw ActionFailure(message: "tap_by_text: no visible element matching \"\(query)\" was found on screen; nothing was sent.", delivery: .notSent)
+    }
+
     /// Returns the action's kind (for the settle pause) and what it did.
     func perform(_ action: JSON, until: Double, backTarget: BackTarget? = nil, onSkillReplayed: (@Sendable (String) -> Void)? = nil) async throws -> (String, String) {
         guard let kind = ActionKind(action) else { throw ActionFailure(message: "unknown action \(action.serialized())", delivery: .notSent) }
@@ -313,9 +361,14 @@ extension Computer {
             let text = try await runPath(spec, until: until)
             return (runEndedOnARead ? "run_read" : "run", text)
         case .tap:
+            if spec.string != nil || spec["text"]?.string != nil || spec["label"]?.string != nil {
+                return try await performTapByText(spec, until: until)
+            }
             let p = try point(spec)
             try await tap(p, within: frame(of: spec))
             return ("tap", "tap \(describe(action))\(offCentre(spec, p))\(fillsScreen(spec, p))\(container(spec))")
+        case .tapByText:
+            return try await performTapByText(spec, until: until)
         case .type:
             guard let text = spec.text else { throw ActionFailure(message: "type takes the text to type", delivery: .notSent) }
             let via = action["via"]?.string == "paste" ? "pasted" : "typed"
