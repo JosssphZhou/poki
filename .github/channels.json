@@ -175,6 +175,17 @@
       "source": "app-0.5.3-beta.1",
       "sha": "99977e66148c5620f63b163eb128dc03434dd4a7",
       "soak_override": "Owner approved immediate Stable promotion on 2026-12-07: \u201c\u76f4\u63a5\u53d10.5.3\u6b63\u5f0f\u7248\uff0csetup 0.2.11\u4e00\u8d77\u53d1\u201d."
+    },
+    {
+      "channel": "beta",
+      "proposed": "2026-12-09T14:32:17Z",
+      "version": "0.5.4-beta.1",
+      "tag": "app-0.5.4-beta.1",
+      "base_version": "0.5.4",
+      "build": "3043",
+      "source": "app-0.5.4-alpha.3043",
+      "sha": "794f2325079e43cf5602d40ab9d2987803773634",
+      "version_bump": "0.5.4 -> 0.5.5"
     }
   ]
 }
