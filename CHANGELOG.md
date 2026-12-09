@@ -10,6 +10,27 @@ Build numbers correspond to the GitHub Actions run number or commit count of the
 
 ## [Unreleased]
 
+## [0.5.4-beta.1] - 2026-12-09
+
+Build 3043. Poki Setup 0.2.11.
+
+### Added
+- Gemini Live voice support with 8 voices (Kore, Puck, Charon, Fenrir, Aoede, Leda, Zephyr, Orus) and a dual-layer voice executor that isolates conversation from device actions (#940).
+- Added `Gemini 4 Hydrogen` and `Gemini 4 Carbon` to the Gemini model lineup, defaulting Gemini voice execution to `Gemini 4 Hydrogen` with minimal thinking (#940).
+- Opt-in passcode-backed Automatic Unlock in **Settings > Automatic Unlock**, unlocking your iPhone before running a task and stopping immediately when cancelled (#940).
+
+### Changed
+- Reduced phone control framework overhead by 68x to 365x in 5-round Release `-O` benchmarks (13 scenarios, 0 errors) via direct in-process transport, faster JSON/XML/layout parsing (`PKEscape` 11.6x faster, 13.741 ms to 1.183 ms), event-driven gate wakeups, adaptive settle timing, and persistent relay connections: single tap without screenshot `474.44 ms -> 1.30 ms` (365.2x), single tap with screenshot `472.56 ms -> 5.30 ms` (89.2x), text input `268.42 ms -> 5.38 ms` (49.9x), 10-step consecutive chain `4,696.99 ms -> 49.36 ms` (95.2x), 10-step simulated iOS IPC chain `5,226.87 ms -> 883.33 ms` (5.92x), 1,200-element screen read `12.04 ms -> 3.51 ms` (3.44x), user CPU -48.2%, and peak RSS -10.5% (#940).
+- Improved relay and transport latency: Rust client pooling cuts local loopback P50 `4.00 ms -> 1.65 ms` (2.42x) with new TCP connections `180 -> 0`; Cloudflare Relay 500 KB requests drop `45.99 ms -> 29.97 ms` (1.53x) with attachment deserializations `154 -> 0` (#940).
+- Resolved 8 iOS UI performance hotspots: replaced 24 to 48 live refractive glass marquee pills with pre-rasterized pills (0 live glass passes), detached draft tracking from `ChatView` (0 full transcript rebuilds and 0 Keychain IPC lookups per keystroke), added negative app icon caching with 16x16 pixel comparison, moved `handoffTimer` (2 s to 10 s when paired), `SettingsVault`, and `ActionLog` (up to 5,500 lines) onto serial background queues, throttled voice transcript saves to 450 ms, changed Markdown cache eviction from clearing all 300 entries to evicting the oldest 50, capped skill line ticks (`120 fps -> 30 fps`), eliminated double-rendering on the 3D bear (`20 fps` calm idle), and rasterized `TalkEdgeGlow` at 1/4 resolution (93.75% fewer shaded pixels, `3 -> 2` blur layers) (#940).
+- Cut multi-step voice image context by 96% from up to 7 full-resolution frames (~7,840 visual tokens) to 1 low-resolution frame (~280 visual tokens), short-circuited unambiguous single-step commands to skip 2.8 to 5.5 s post-action summary stalls, added silent long-task progress sync, and switched voice capture to mono microphone input (#940).
+- Switched 10 dense-list apps (WeChat, Xiaohongshu, Taobao, Douyin, Pinduoduo, JD, Meituan, Bilibili, Weibo, Alipay) and post-launch first reads to a 300-child lightweight accessibility tree (~411 ms reads instead of 7+ s full-tree locks and 81.3 s turns), tightened full-tree hard timeouts to 2.0 s, and reused changed trees during heavy-app settle (`GET /source` `3 -> 1`, `GET /screenshot` `2 -> 1`, step test latency `789 ms -> 370 to 500 ms`) with 450 to 600 ms busy-lock backoff (#940).
+
+### Fixed
+- Preserved prior voice context on `cancel()` and retained valid screen evidence across out-of-bounds tap errors, eliminating repeated false `Call look` rejections (#940).
+- Complete instructions beginning with continuation phrases (such as `"continue: ..."`) now run directly instead of asking for unnecessary clarification (#940).
+- Removed 9,714 net lines (+7,082 / -16,796) of obsolete scripts, unreachable pre-0.5 views, and duplicated routing, pairing settings, and test scaffolding without dropping functionality or test coverage (#940).
+
 ## [0.5.3] - 2026-12-07
 
 Build 2994. Poki Setup 0.2.11.
