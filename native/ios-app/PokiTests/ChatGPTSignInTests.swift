@@ -1,4 +1,3 @@
-import CryptoKit
 import PiSwiftAI
 import Security
 import XCTest
@@ -36,7 +35,7 @@ final class ChatGPTSignInTests: XCTestCase {
         var firstError: Error?
         for service in [codexService, modelKeysService] where !service.isEmpty {
             do {
-                try deleteAllItems(in: service)
+                try TestKeychain.deleteAll(in: service)
                 let remaining = try Keychain.readAll(service: service)
                 XCTAssertTrue(remaining.isEmpty, "Expected Keychain service \(service) to be clean")
             } catch {
@@ -73,13 +72,12 @@ final class ChatGPTSignInTests: XCTestCase {
 
     func testRejectedSharedCodexSignInUsesHTTPStatusToAskForSignIn() async throws {
         let expiry = Int(Date().addingTimeInterval(3600).timeIntervalSince1970)
-        let claims = Data("""
-        {"exp":\(expiry),"https://api.openai.com/auth":{"chatgpt_account_id":"fixture-account"}}
-        """.utf8)
-        let payload = claims.base64EncodedString().replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let jwt = try TestKeychain.makeJWT(payload: [
+            "exp": expiry,
+            "https://api.openai.com/auth": ["chatgpt_account_id": "fixture-account"],
+        ])
         try await withIsolatedServices {
-            try await withSharedCodexSignIn("e30.\(payload).fixture") {
+            try await withSharedCodexSignIn(jwt) {
                 for status in [400, 401, 403, 429, 502, 503] {
                     ModelServerStub.answer = (status, #"{"error":{"message":"private-body Authorization: Bearer test-secret; Cookie: session=test-cookie","access_token":"test-access","refresh_token":"test-refresh"}}"#)
                     ModelServerStub.recordedReset()
@@ -103,13 +101,12 @@ final class ChatGPTSignInTests: XCTestCase {
 
     func testRecoveredReplyAndNetworkFailureReachTheOwnerPrivately() async throws {
         let expiry = Int(Date().addingTimeInterval(3600).timeIntervalSince1970)
-        let claims = Data("""
-        {"exp":\(expiry),"https://api.openai.com/auth":{"chatgpt_account_id":"fixture-account"}}
-        """.utf8)
-        let payload = claims.base64EncodedString().replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let jwt = try TestKeychain.makeJWT(payload: [
+            "exp": expiry,
+            "https://api.openai.com/auth": ["chatgpt_account_id": "fixture-account"],
+        ])
         try await withIsolatedServices {
-            try await withSharedCodexSignIn("e30.\(payload).fixture") {
+            try await withSharedCodexSignIn(jwt) {
                 let reply = FakeCompletions.responsesText("OK")
                 ModelServerStub.responder = { _, _ in
                     if ModelServerStub.requests.count == 1 {
@@ -127,8 +124,8 @@ final class ChatGPTSignInTests: XCTestCase {
                 for code in [-1005, -1001] {
                     let event: [String: Any] = ["type": "error", "code": "transport_error",
                                                "message": "(URLError \(code)): Authorization: Bearer test-private-credential; Cookie: test-private-cookie"]
-                    let json = try JSONSerialization.data(withJSONObject: event)
-                    ModelServerStub.answer = (200, "data: \(String(decoding: json, as: UTF8.self))\n\n")
+                    let json = try TestJSON.encodeString(event)
+                    ModelServerStub.answer = (200, "data: \(json)\n\n")
                     ModelServerStub.recordedReset()
                     let outcome = try await runTextRequest()
                     guard case .failed(let message) = outcome else {
@@ -157,30 +154,12 @@ final class ChatGPTSignInTests: XCTestCase {
     private func withSharedCodexSignIn(_ access: String, run: () async throws -> Void) async throws {
         try ChatGPTAccount.signOut(service: modelKeysService)
         let home = try XCTUnwrap(codexHome)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let path = try XCTUnwrap(realpath(home.path(percentEncoded: false), nil))
-        defer { free(path) }
-        let fingerprint = SHA256.hash(data: Data(String(cString: path).utf8)).prefix(8)
-            .map { String(format: "%02x", $0) }.joined()
-        let account = "cli|\(fingerprint)"
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: codexService, kSecAttrAccount as String: account]
-        let idClaims = Data(#"{"sub":"fixture-user","https://api.openai.com/auth":{"chatgpt_account_id":"fixture-account"}}"#.utf8)
-        let idPayload = idClaims.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        let stored = try JSONSerialization.data(withJSONObject: [
-            "auth_mode": "chatgpt",
-            "tokens": [
-                "access_token": access,
-                "refresh_token": "fixture-shared-refresh",
-                "id_token": "e30.\(idPayload).fixture"
-            ]
-        ])
-        let status = SecItemAdd(query.merging([kSecValueData as String: stored]) { old, _ in old } as CFDictionary, nil)
-        XCTAssertEqual(status, errSecSuccess)
-        guard status == errSecSuccess else { return }
+        let account = try IsolatedTestStorage.codexAccountKey(for: home)
+        let stored = try TestKeychain.makeCodexCredentialData(
+            accessToken: access,
+            refreshToken: "fixture-shared-refresh"
+        )
+        TestKeychain.addRaw(service: codexService, account: account, data: stored)
 
         var runError: Error?
         do {
@@ -233,21 +212,6 @@ final class ChatGPTSignInTests: XCTestCase {
                                                   expires: Date().addingTimeInterval(expiresIn).timeIntervalSince1970 * 1000,
                                                   clientId: "test-registration"),
                                 service: modelKeysService)
-    }
-
-    private func deleteAllItems(in service: String) throws {
-        let items = try Keychain.readAll(service: service)
-        for item in items {
-            try Keychain.remove(item.account, service: service)
-        }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
     }
 
     private func runTextRequest(onText: @escaping @MainActor (String) -> Void = { _ in }) async throws -> PiLoop.Outcome {

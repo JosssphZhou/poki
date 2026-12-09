@@ -224,6 +224,52 @@ final class PiLoopContextTests: XCTestCase {
         XCTAssertEqual(try canonical(Array(requests[1].prefix(requests[0].count))), try canonical(requests[0]))
     }
 
+    func testGoogleRequestOptionsInjectLowMediaResolutionAndDisableIncludeThoughts() throws {
+        let baseJSON = #"{"contents":[],"generationConfig":{"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"LOW"}}}"#
+        let base = PayloadSnapshot(json: baseJSON)
+
+        let standard = PiLoop.applyGoogleRequestOptions(base, options: .standard)
+        XCTAssertEqual(standard.json, baseJSON, "standard chat options must leave Google payload untouched")
+
+        let voiceOpts = PiLoop.RequestOptions(
+            thinkingLevel: .low,
+            maxToolResultImages: 1,
+            googleMediaResolution: .low,
+            includeThoughts: false
+        )
+        let transformed = PiLoop.applyGoogleRequestOptions(base, options: voiceOpts)
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(transformed.json.utf8)) as? [String: Any])
+        let gen = try XCTUnwrap(parsed["generationConfig"] as? [String: Any])
+        let thinking = try XCTUnwrap(gen["thinkingConfig"] as? [String: Any])
+        XCTAssertEqual(gen["mediaResolution"] as? String, "MEDIA_RESOLUTION_LOW")
+        XCTAssertEqual(thinking["includeThoughts"] as? Bool, false)
+        XCTAssertEqual(thinking["thinkingLevel"] as? String, "LOW", "thinkingLevel uppercase enum casing must be preserved")
+
+        // Image-only older tool result gets a placeholder text when its screenshot is stripped.
+        let imageOnly = ToolResultMessage(
+            toolCallId: "c1", toolName: "look",
+            content: [.image(ImageContent(data: "img1", mimeType: "image/jpeg"))],
+            details: nil, isError: false
+        )
+        let latest = ToolResultMessage(
+            toolCallId: "c2", toolName: "look",
+            content: [.text(TextContent(text: "Current page")), .image(ImageContent(data: "img2", mimeType: "image/jpeg"))],
+            details: nil, isError: false
+        )
+        let limited = PiLoop.limitingToolResultImages([.toolResult(imageOnly), .toolResult(latest)], maxImages: 1)
+        guard case .toolResult(let firstOut) = limited[0],
+              case .toolResult(let secondOut) = limited[1] else {
+            return XCTFail("expected two tool results")
+        }
+        XCTAssertEqual(firstOut.content.count, 1)
+        if case .text(let placeholder) = firstOut.content[0] {
+            XCTAssertTrue(placeholder.text.contains("Older screenshot omitted"), placeholder.text)
+        } else {
+            XCTFail("expected placeholder text for stripped image-only tool result")
+        }
+        XCTAssertTrue(secondOut.content.contains { if case .image(let img) = $0 { return img.data == "img2" }; return false })
+    }
+
     private func fixtureModel(on server: FakeCompletions, provider: String = "poki-custom") -> Model {
         Model(id: "context-fixture", name: "Context fixture", api: .openAICompletions,
               provider: provider, baseUrl: "http://127.0.0.1:\(server.port)/v1",

@@ -58,23 +58,29 @@ struct TalkEdgeGlowContent: View {
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Environment(\.horizontalSizeClass) private var sizeClass
 
+    private static let rasterShrink: CGFloat = 4
+
     var body: some View {
         GeometryReader { geometry in
-            let corner: CGFloat = sizeClass == .regular ? 18 : 55
+            let shrink = Self.rasterShrink
+            let scaledSize = CGSize(width: max(1, geometry.size.width / shrink), height: max(1, geometry.size.height / shrink))
+            let corner: CGFloat = (sizeClass == .regular ? 18 : 55) / shrink
+            let scaledSpread = spread / shrink
             ZStack {
                 if lowPower {
-                    EffectNoBlur(gradientStops: gradientStops, width: 6 * spread, corner: corner, size: geometry.size)
-                    Effect(gradientStops: gradientStops, width: 10 * spread, blur: 6 * spread, corner: corner, size: geometry.size)
+                    EffectNoBlur(gradientStops: gradientStops, width: 6 * scaledSpread, corner: corner, size: scaledSize)
+                    Effect(gradientStops: gradientStops, width: 10 * scaledSpread, blur: 6 * scaledSpread, corner: corner, size: scaledSize)
                 } else {
-                    EffectNoBlur(gradientStops: gradientStops, width: 6 * spread, corner: corner, size: geometry.size)
-                    Effect(gradientStops: gradientStops, width: 9 * spread, blur: 4 * spread, corner: corner, size: geometry.size)
-                    Effect(gradientStops: gradientStops, width: 11 * spread, blur: 12 * spread, corner: corner, size: geometry.size)
-                    Effect(gradientStops: gradientStops, width: 15 * spread, blur: 15 * spread, corner: corner, size: geometry.size)
+                    EffectNoBlur(gradientStops: gradientStops, width: 6 * scaledSpread, corner: corner, size: scaledSize)
+                    Effect(gradientStops: gradientStops, width: 10 * scaledSpread, blur: 6 * scaledSpread, corner: corner, size: scaledSize)
+                    Effect(gradientStops: gradientStops, width: 15 * scaledSpread, blur: 14 * scaledSpread, corner: corner, size: scaledSize)
                 }
             }
-            .drawingGroup() // Composite layers into a single render pass
+            .frame(width: scaledSize.width, height: scaledSize.height)
+            .drawingGroup() // Composite reduced-resolution glow layers in one pass
             .mask(LinearGradient(stops: [.init(color: .clear, location: 0.72), .init(color: .white, location: 0.96)],
                                  startPoint: .top, endPoint: .bottom))
+            .scaleEffect(shrink, anchor: .topLeading)
         }
         .opacity(strength)
         .ignoresSafeArea()

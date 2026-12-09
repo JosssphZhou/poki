@@ -769,13 +769,13 @@ private final class BearCanvas: UIView {
             )
         }
 
-        // Smooth 60 fps during blinks, saccades, spring overshoots, and state changes; 30 fps during
-        // calm breathing and weight shifts (replaces old choppy 10 fps idle cadence).
+        // Smooth 60 fps during blinks, saccades, spring overshoots, and state changes; 20 fps during
+        // calm breathing and weight shifts to reduce sustained GPU load while staying smooth.
         let still: Set<BearAct> = [.ready, .done, .failed, .waiting, .paused]
         let needsHighRate = playback.move != .idle || idle.busy(at: now) || reaction != nil
             || stance.changing(at: now) || poseFilter.active || !still.contains(stance.act) || idle.darting(at: now)
             || playback.nextBlink - now <= Self.lead
-        let wanted = needsHighRate || outfitChanged ? 60 : 30
+        let wanted = needsHighRate || outfitChanged ? 60 : 20
         if wanted != rate {
             rate = wanted
             link?.preferredFrameRateRange = CAFrameRateRange(minimum: Float(wanted), maximum: Float(wanted), preferred: Float(wanted))
@@ -803,7 +803,8 @@ private final class BearCanvas: UIView {
             lastPose = pose
             rendering = true
             nonisolated(unsafe) let shown = drawable
-            if playback.move != .idle, let spare = spare(like: drawable.texture) {
+            if !warmedSpare, playback.move != .idle, let spare = spare(like: drawable.texture) {
+                warmedSpare = true
                 let warm = try RealityRenderer.CameraOutput(.singleProjection(colorTexture: spare))
                 try renderer.updateAndRender(deltaTime: 0, cameraOutput: warm, onComplete: { [weak self] _ in
                     DispatchQueue.main.async { self?.draw(into: shown) }
@@ -831,6 +832,7 @@ private final class BearCanvas: UIView {
     }
 
     private var spareTexture: MTLTexture?
+    private var warmedSpare = false
 
     private func spare(like texture: MTLTexture) -> MTLTexture? {
         if let spareTexture, spareTexture.width == texture.width, spareTexture.height == texture.height { return spareTexture }

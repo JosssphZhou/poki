@@ -165,13 +165,24 @@ final class CodexVoice: SubscriptionVoice {
     }
 
     private func requireAccount(_ generation: UUID) async throws {
+        try await ensureAccount(refreshToken: false, generation: generation)
+    }
+
+    func refreshAccount() async throws {
+        try await ensureAccount(refreshToken: true, generation: nil)
+    }
+
+    private func ensureAccount(refreshToken: Bool, generation: UUID?) async throws {
+        func verifyGeneration() throws {
+            if let generation { try check(generation) }
+        }
         try startRuntime()
         if needsAccountReload {
             try await reloadAccountCache()
-            try check(generation)
+            try verifyGeneration()
         }
-        let state = try await request("account/read", ["refreshToken": false], checkStorage: false)
-        try check(generation)
+        let state = try await request("account/read", ["refreshToken": refreshToken], checkStorage: false)
+        try verifyGeneration()
         if (state["account"] as? JSON)?["type"] as? String == "chatgpt" { return }
 
         switch runPrepareStorage() {
@@ -179,29 +190,9 @@ final class CodexVoice: SubscriptionVoice {
             throw Failure.unavailable
         case .migrated, .ready:
             try await reloadAccountCache()
-            try check(generation)
-            let reloaded = try await request("account/read", ["refreshToken": false], checkStorage: false)
-            try check(generation)
-            guard (reloaded["account"] as? JSON)?["type"] as? String == "chatgpt" else { throw Failure.signIn }
-        case .empty:
-            throw Failure.signIn
-        }
-    }
-
-    func refreshAccount() async throws {
-        try startRuntime()
-        if needsAccountReload {
-            try await reloadAccountCache()
-        }
-        let account = try await request("account/read", ["refreshToken": true], checkStorage: false)
-        if (account["account"] as? JSON)?["type"] as? String == "chatgpt" { return }
-
-        switch runPrepareStorage() {
-        case .locked, .failed:
-            throw Failure.unavailable
-        case .migrated, .ready:
-            try await reloadAccountCache()
-            let reloaded = try await request("account/read", ["refreshToken": true], checkStorage: false)
+            try verifyGeneration()
+            let reloaded = try await request("account/read", ["refreshToken": refreshToken], checkStorage: false)
+            try verifyGeneration()
             guard (reloaded["account"] as? JSON)?["type"] as? String == "chatgpt" else { throw Failure.signIn }
         case .empty:
             throw Failure.signIn

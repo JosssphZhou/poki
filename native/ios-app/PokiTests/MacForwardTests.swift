@@ -3,53 +3,6 @@ import UIKit
 import XCTest
 @testable import Poki
 
-private final class ScriptedMacTransport: MacForwardHTTPTransport, @unchecked Sendable {
-    struct RecordedRequest {
-        let method: String
-        let url: URL
-        let headers: [String: String]
-        let body: Data
-    }
-
-    private let lock = NSLock()
-    private var _requests: [RecordedRequest] = []
-    private let handler: (RecordedRequest) throws -> (Data, HTTPURLResponse)
-
-    var requests: [RecordedRequest] { lock.withLock { _requests } }
-
-    init(handler: @escaping (RecordedRequest) throws -> (Data, HTTPURLResponse)) {
-        self.handler = handler
-    }
-
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let recorded = RecordedRequest(
-            method: request.httpMethod ?? "GET",
-            url: request.url!,
-            headers: request.allHTTPHeaderFields ?? [:],
-            body: request.httpBody ?? Data()
-        )
-        lock.withLock { _requests.append(recorded) }
-        return try handler(recorded)
-    }
-
-    static func jsonResponse(url: URL, status: Int, object: [String: Any], headers: [String: String] = [:]) -> (Data, HTTPURLResponse) {
-        let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
-        var allHeaders = ["Content-Type": "application/json; charset=utf-8"]
-        for (key, value) in headers { allHeaders[key] = value }
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: allHeaders)!
-        return (data, response)
-    }
-
-    static func sseResponse(url: URL, status: Int = 200, object: [String: Any], headers: [String: String] = [:]) -> (Data, HTTPURLResponse) {
-        let jsonData = (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
-        let line = "event: message\ndata: " + String(decoding: jsonData, as: UTF8.self) + "\n\n"
-        var allHeaders = ["Content-Type": "text/event-stream"]
-        for (key, value) in headers { allHeaders[key] = value }
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: allHeaders)!
-        return (Data(line.utf8), response)
-    }
-}
-
 private final class MacForwardOpenAIStub: URLProtocol {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var _capturedRealtimeSession: [String: Any]?
@@ -72,8 +25,8 @@ private final class MacForwardOpenAIStub: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        let data = readBody(request)
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let data = TestURLProtocol.readBody(from: request)
+        let json = TestJSON.decodeObjectIfPresent(data)
         let path = request.url?.path() ?? ""
         let body: String
         if path.hasSuffix("/realtime/client_secrets") {
@@ -92,21 +45,6 @@ private final class MacForwardOpenAIStub: URLProtocol {
     }
 
     override func stopLoading() {}
-
-    private func readBody(_ request: URLRequest) -> Data {
-        if let body = request.httpBody, !body.isEmpty { return body }
-        guard let stream = request.httpBodyStream else { return Data() }
-        stream.open()
-        defer { stream.close() }
-        var out = Data()
-        var buffer = [UInt8](repeating: 0, count: 16_384)
-        while stream.hasBytesAvailable {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            if count <= 0 { break }
-            out.append(buffer, count: count)
-        }
-        return out
-    }
 }
 
 @MainActor
@@ -127,7 +65,7 @@ final class MacForwardTests: XCTestCase {
     func testFetchMacDocumentSavesVerifiedBytesAndReturnsAttachmentLocation() async throws {
         let name = "Trip 👨‍👩‍👧.txt"
         let result = try await fetchFixture(name: name)
-        let receipt = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
+        let receipt = try TestJSON.decodeObject(result.text)
         XCTAssertFalse(result.isError)
         XCTAssertEqual(receipt["saved_to"] as? String, "app_sandbox_share_ready")
         XCTAssertEqual(receipt["name"] as? String, name)
@@ -151,7 +89,7 @@ final class MacForwardTests: XCTestCase {
         })
         for ext in ["PNG", "jpg", "JPEG", "heic", "WebP", "gif"] {
             let result = try await fetchFixture(name: "picture.\(ext)", receiver: receiver)
-            let receipt = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
+            let receipt = try TestJSON.decodeObject(result.text)
             XCTAssertFalse(result.isError)
             XCTAssertEqual(try Data(contentsOf: library.appendingPathComponent("picture.\(ext)")), Data("abc".utf8))
             XCTAssertEqual(receipt["file_type"] as? String, "image")
@@ -172,7 +110,7 @@ final class MacForwardTests: XCTestCase {
     func testInvalidMacTransfersPreserveExistingDocumentAndReportRecovery() async throws {
         let name = "transfer-\(UUID().uuidString).txt"
         let original = try await fetchFixture(name: name)
-        let first = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(original.text.utf8)) as? [String: Any])
+        let first = try TestJSON.decodeObject(original.text)
         let root = AppFiles.support.appendingPathComponent("MacReceivedFiles")
         let folder = root.appendingPathComponent(try XCTUnwrap(first["share_id"] as? String))
         let file = folder.appendingPathComponent(name)
@@ -195,7 +133,7 @@ final class MacForwardTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: file), Data("abc".utf8))
         }
         let result = try await fetchFixture(name: name)
-        let receipt = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
+        let receipt = try TestJSON.decodeObject(result.text)
         let secondFolder = root.appendingPathComponent(try XCTUnwrap(receipt["share_id"] as? String))
         defer { try? FileManager.default.removeItem(at: secondFolder) }
         XCTAssertNotEqual(folder, secondFolder)
@@ -208,16 +146,12 @@ final class MacForwardTests: XCTestCase {
         let config = try XCTUnwrap(MacForwardConfig(urlString: "http://localhost:47210", token: "fixture"))
         try MacForwardStore.save(config, in: isolated.storage)
         let transport = ScriptedMacTransport { request in
-            let body = try JSONSerialization.jsonObject(with: request.body) as? [String: Any]
-            let result: [String: Any]
-            switch body?["method"] as? String {
-            case "initialize": result = ["capabilities": [:]]
-            case "tools/list": result = ["tools": [["name": "fetch_mac_file"]]]
-            default: throw URLError(.unsupportedURL)
+            switch request.json?["method"] as? String {
+            case "initialize", "tools/list":
+                return ScriptedMacTransport.mcpProbeResponse(for: request, toolNames: ["fetch_mac_file"])
+            default:
+                throw URLError(.unsupportedURL)
             }
-            return ScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                "jsonrpc": "2.0", "id": body?["id"] ?? 1, "result": result,
-            ])
         }
         let runtime = MacForwardRuntime(client: MacForwardClient(transport: transport))
         let session = await runtime.discoverSession(storage: isolated.storage)
@@ -227,16 +161,14 @@ final class MacForwardTests: XCTestCase {
         XCTAssertTrue(session.registeredToolNames.contains("share_received_file"))
         XCTAssertTrue(session.voiceToolDefinitions().contains { $0["name"] as? String == "share_received_file" })
         let result = try await fetchFixture(name: "Trip Notes.txt")
-        let receipt = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
+        let receipt = try TestJSON.decodeObject(result.text)
         let id = try XCTUnwrap(receipt["share_id"] as? String)
         let folder = AppFiles.support.appendingPathComponent("MacReceivedFiles").appendingPathComponent(id)
         defer { try? FileManager.default.removeItem(at: folder) }
         let args = #"{"share_id":"\#(id)"}"#
         let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first)
         func attachScreen(_ name: String) {
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
+            let image = TestWindowHost.renderImage(of: window)
             let attachment = XCTAttachment(image: image)
             attachment.name = name
             attachment.lifetime = .keepAlways
@@ -271,7 +203,7 @@ final class MacForwardTests: XCTestCase {
             "contentBase64": "YWJj",
         ]
         payload.merge(changes) { _, changed in changed }
-        let text = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+        let text = try TestJSON.encodeString(payload)
         let transport = ScriptedMacTransport { request in
             ScriptedMacTransport.sseResponse(url: request.url, object: [
                 "jsonrpc": "2.0", "id": 1,
@@ -327,7 +259,7 @@ final class MacForwardTests: XCTestCase {
             XCTAssertEqual(request.url.absoluteString, "http://192.168.1.42:47210/mcp")
             XCTAssertEqual(request.headers["Authorization"], "Bearer \(fixtureBearer)")
             XCTAssertNil(request.headers["Origin"])
-            let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
+            let body = request.json
             let method = body?["method"] as? String ?? ""
             let id = body?["id"] as? Int ?? 1
             switch method {
@@ -425,26 +357,15 @@ final class MacForwardTests: XCTestCase {
         let marker = UUID().uuidString
         AppLog.shared.add("test", marker)
 
-        let time = FakeTime()
-        var fakeLink: FakeConnection!
-        let voice = VoiceModel(
-            clearTap: { _, _, _ in .clear },
+        let (voice, time, fakeLink) = TestAppFactory.makeFakeConnectionVoice(
             phoneTool: { _, _, _ in ("phone tool should not be called", true, nil) },
-            connection: { onEvent, onClosed in
-                let link = FakeConnection()
-                link.onEvent = onEvent
-                link.onClosed = onClosed
-                fakeLink = link
-                return link
-            },
-            time: time.clock,
+            transport: transport,
             storage: storage
         )
-        voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: transport))
 
         await voice.start(microphone: false)
         defer { voice.stop() }
-        fakeLink.play(["type": "session.created"])
+        fakeLink().play(["type": "session.created"])
         await time.settle()
 
         let capturedSession = try XCTUnwrap(MacForwardOpenAIStub.capturedRealtimeSession)
@@ -459,7 +380,7 @@ final class MacForwardTests: XCTestCase {
         let instructions = try XCTUnwrap(capturedSession["instructions"] as? String)
         XCTAssertTrue(instructions.contains("# Mac"))
 
-        fakeLink.play([
+        fakeLink().play([
             "type": "response.output_item.done",
             "item": [
                 "type": "function_call",
@@ -471,14 +392,14 @@ final class MacForwardTests: XCTestCase {
         await time.settle()
 
         XCTAssertEqual(receivedArguments?["cell"] as? String, "A2")
-        let readOutputEvent = try XCTUnwrap(fakeLink.sent.first {
+        let readOutputEvent = try XCTUnwrap(fakeLink().sent.first {
             ($0["item"] as? [String: Any])?["call_id"] as? String == "call-read-cell"
         })
         let readOutputText = try XCTUnwrap((readOutputEvent["item"] as? [String: Any])?["output"] as? String)
         XCTAssertTrue(readOutputText.contains("QT-9101"), readOutputText)
         XCTAssertEqual(voice.calls.first(where: { $0.id == "call-read-cell" })?.state, .done)
 
-        fakeLink.play([
+        fakeLink().play([
             "type": "response.output_item.done",
             "item": [
                 "type": "function_call",
@@ -491,7 +412,7 @@ final class MacForwardTests: XCTestCase {
 
         XCTAssertEqual(receivedArguments?["mode"] as? String, "background")
         XCTAssertEqual(receivedArguments?["numbersDocName"] as? String, "quotes-demo.numbers")
-        let transferOutputEvent = try XCTUnwrap(fakeLink.sent.first {
+        let transferOutputEvent = try XCTUnwrap(fakeLink().sent.first {
             ($0["item"] as? [String: Any])?["call_id"] as? String == "call-transfer-quote"
         })
         let transferOutputText = try XCTUnwrap((transferOutputEvent["item"] as? [String: Any])?["output"] as? String)
@@ -527,29 +448,14 @@ final class MacForwardTests: XCTestCase {
             let unreachableTransport = ScriptedMacTransport { _ in
                 throw URLError(.cannotConnectToHost)
             }
-            let time = FakeTime()
-            var fakeLink: FakeConnection!
-            let voice = VoiceModel(
-                clearTap: { _, _, _ in .clear },
-                phoneTool: { _, _, _ in ("unused", false, nil) },
-                connection: { onEvent, onClosed in
-                    let link = FakeConnection()
-                    link.onEvent = onEvent
-                    link.onClosed = onClosed
-                    fakeLink = link
-                    return link
-                },
-                time: time.clock,
-                storage: storage
-            )
-            voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: unreachableTransport))
+            let (voice, time, fakeLink) = TestAppFactory.makeFakeConnectionVoice(transport: unreachableTransport, storage: storage)
 
             await voice.start(microphone: false)
-            fakeLink.play(["type": "session.created"])
+            fakeLink().play(["type": "session.created"])
             await time.settle()
 
             XCTAssertEqual(voice.macForward.sessionSnapshot.registeredToolNames, [MacForwardSessionSnapshot.fallbackToolName])
-            fakeLink.play([
+            fakeLink().play([
                 "type": "response.output_item.done",
                 "item": [
                     "type": "function_call",
@@ -574,34 +480,15 @@ final class MacForwardTests: XCTestCase {
             let wrongFixture = "poki_0000000000000000.fixture-wrong-token"
             try MacForwardStore.save(try XCTUnwrap(MacForwardConfig(urlString: configuredURL, token: wrongFixture)), in: storage)
             let authFailTransport = ScriptedMacTransport { request in
-                ScriptedMacTransport.jsonResponse(
-                    url: request.url,
-                    status: 401,
-                    object: ["jsonrpc": "2.0", "error": ["code": -32001, "message": "Unauthorized"], "id": NSNull()]
-                )
+                ScriptedMacTransport.mcpUnauthorizedResponse(url: request.url)
             }
-            let time = FakeTime()
-            var fakeLink: FakeConnection!
-            let voice = VoiceModel(
-                clearTap: { _, _, _ in .clear },
-                phoneTool: { _, _, _ in ("unused", false, nil) },
-                connection: { onEvent, onClosed in
-                    let link = FakeConnection()
-                    link.onEvent = onEvent
-                    link.onClosed = onClosed
-                    fakeLink = link
-                    return link
-                },
-                time: time.clock,
-                storage: storage
-            )
-            voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: authFailTransport))
+            let (voice, time, fakeLink) = TestAppFactory.makeFakeConnectionVoice(transport: authFailTransport, storage: storage)
 
             await voice.start(microphone: false)
-            fakeLink.play(["type": "session.created"])
+            fakeLink().play(["type": "session.created"])
             await time.settle()
 
-            fakeLink.play([
+            fakeLink().play([
                 "type": "response.output_item.done",
                 "item": [
                     "type": "function_call",
@@ -624,47 +511,27 @@ final class MacForwardTests: XCTestCase {
         do {
             try MacForwardStore.save(try XCTUnwrap(MacForwardConfig(urlString: configuredURL, token: fixtureBearer)), in: storage)
             let revokeTransport = ScriptedMacTransport { request in
-                let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
-                let method = body?["method"] as? String ?? ""
-                let id = body?["id"] as? Int ?? 1
+                let method = request.json?["method"] as? String ?? ""
+                let id = request.json?["id"] as? Int ?? 1
                 switch method {
                 case "initialize":
-                    return ScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                        "jsonrpc": "2.0", "id": id, "result": ["protocolVersion": "2025-06-18", "capabilities": ["tools": [:]]],
-                    ])
+                    return ScriptedMacTransport.mcpProbeResponse(for: request, toolNames: [])
                 case "tools/list":
                     return ScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
                         "jsonrpc": "2.0", "id": id,
                         "result": ["tools": [["name": "transfer_latest_quote", "description": "Transfer quote", "inputSchema": ["type": "object", "properties": [:]]]]],
                     ])
                 default:
-                    return ScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                        "jsonrpc": "2.0", "error": ["code": -32001, "message": "Unauthorized"], "id": NSNull(),
-                    ])
+                    return ScriptedMacTransport.mcpUnauthorizedResponse(url: request.url)
                 }
             }
-            let time = FakeTime()
-            var fakeLink: FakeConnection!
-            let voice = VoiceModel(
-                clearTap: { _, _, _ in .clear },
-                phoneTool: { _, _, _ in ("unused", false, nil) },
-                connection: { onEvent, onClosed in
-                    let link = FakeConnection()
-                    link.onEvent = onEvent
-                    link.onClosed = onClosed
-                    fakeLink = link
-                    return link
-                },
-                time: time.clock,
-                storage: storage
-            )
-            voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: revokeTransport))
+            let (voice, time, fakeLink) = TestAppFactory.makeFakeConnectionVoice(transport: revokeTransport, storage: storage)
 
             await voice.start(microphone: false)
-            fakeLink.play(["type": "session.created"])
+            fakeLink().play(["type": "session.created"])
             await time.settle()
 
-            fakeLink.play([
+            fakeLink().play([
                 "type": "response.output_item.done",
                 "item": [
                     "type": "function_call",
@@ -684,7 +551,7 @@ final class MacForwardTests: XCTestCase {
 
             let countBeforeUnpair = revokeTransport.requests.count
             MacForwardStore.clear(in: storage)
-            fakeLink.play([
+            fakeLink().play([
                 "type": "response.output_item.done",
                 "item": [
                     "type": "function_call",
@@ -738,27 +605,16 @@ final class MacForwardTests: XCTestCase {
             XCTAssertNil(request.headers["Origin"], "Pairing request must not include an Origin header")
             if !exchangedOnce {
                 exchangedOnce = true
-                return ScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                    "ok": true,
-                    "token": mintedFixture,
-                    "tokenId": "0000000000000004",
-                    "label": "Test iPhone",
-                    "mcpPath": "/mcp",
-                ])
+                return ScriptedMacTransport.pairExchangeSuccess(
+                    url: request.url, token: mintedFixture, tokenId: "0000000000000004", label: "Test iPhone"
+                )
             }
-            return ScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                "ok": false,
-                "errorCode": "code_already_used",
-                "errorMessage": "Pairing code rejected.",
-            ])
+            return ScriptedMacTransport.pairExchangeFailure(
+                url: request.url, errorCode: "code_already_used", errorMessage: "Pairing code rejected."
+            )
         }
 
-        let voice = VoiceModel(
-            clearTap: { _, _, _ in .clear },
-            phoneTool: { _, _, _ in ("unused", false, nil) },
-            storage: storage
-        )
-        voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: transport))
+        let voice = TestAppFactory.makeVoice(transport: transport, storage: storage)
 
         let baseURL = try XCTUnwrap(URL(string: "http://192.168.1.103:47210"))
         let saved = try await voice.pairMacForward(baseURL: baseURL, code: pairingCode, label: "Test iPhone")
@@ -791,7 +647,7 @@ final class MacForwardTests: XCTestCase {
             guard reachable else {
                 throw URLError(.cannotConnectToHost)
             }
-            let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
+            let body = request.json
             let method = body?["method"] as? String ?? ""
             let id = body?["id"] as? Int ?? 1
             switch method {
@@ -835,26 +691,15 @@ final class MacForwardTests: XCTestCase {
         MacForwardOpenAIStub.reset()
         defer { URLProtocol.unregisterClass(MacForwardOpenAIStub.self) }
 
-        let time = FakeTime()
-        var fakeLink: FakeConnection!
-        let voice = VoiceModel(
-            clearTap: { _, _, _ in .clear },
+        let (voice, time, fakeLink) = TestAppFactory.makeFakeConnectionVoice(
             phoneTool: { _, _, _ in ("phone tool should not be called", true, nil) },
-            connection: { onEvent, onClosed in
-                let link = FakeConnection()
-                link.onEvent = onEvent
-                link.onClosed = onClosed
-                fakeLink = link
-                return link
-            },
-            time: time.clock,
+            transport: transport,
             storage: storage
         )
-        voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: transport))
 
         await voice.start(microphone: false)
         defer { voice.stop() }
-        fakeLink.play(["type": "session.created"])
+        fakeLink().play(["type": "session.created"])
         await time.settle()
 
         XCTAssertEqual(voice.macForward.sessionSnapshot.registeredToolNames, [MacForwardSessionSnapshot.fallbackToolName])
@@ -862,7 +707,7 @@ final class MacForwardTests: XCTestCase {
 
         stateLock.withLock { macReachable = true }
 
-        fakeLink.play([
+        fakeLink().play([
             "type": "response.output_item.done",
             "item": [
                 "type": "function_call",
@@ -885,7 +730,7 @@ final class MacForwardTests: XCTestCase {
         XCTAssertTrue(voice.macForward.handlesTool(MacForwardSessionSnapshot.fallbackToolName))
         XCTAssertEqual(stateLock.withLock { toolCallCount }, 0)
 
-        fakeLink.play([
+        fakeLink().play([
             "type": "response.output_item.done",
             "item": [
                 "type": "function_call",
@@ -904,7 +749,7 @@ final class MacForwardTests: XCTestCase {
         XCTAssertFalse(secondCall.output.contains(fixtureBearer))
 
         stateLock.withLock { macReachable = false }
-        fakeLink.play([
+        fakeLink().play([
             "type": "response.output_item.done",
             "item": [
                 "type": "function_call",
@@ -924,14 +769,14 @@ final class MacForwardTests: XCTestCase {
         stateLock.withLock { macReachable = true }
 
         await voice.start(microphone: false)
-        fakeLink.play(["type": "session.created"])
+        fakeLink().play(["type": "session.created"])
         await time.settle()
 
         XCTAssertEqual(voice.macForward.sessionSnapshot.registeredToolNames, ["transfer_latest_quote"])
         XCTAssertFalse(voice.macForward.handlesTool(MacForwardSessionSnapshot.fallbackToolName))
         XCTAssertTrue(voice.macForward.handlesTool("transfer_latest_quote"))
 
-        fakeLink.play([
+        fakeLink().play([
             "type": "response.output_item.done",
             "item": [
                 "type": "function_call",
@@ -949,7 +794,7 @@ final class MacForwardTests: XCTestCase {
 
         MacForwardStore.clear(in: storage)
         for callID in ["call-unpaired-1", "call-unpaired-2"] {
-            fakeLink.play([
+            fakeLink().play([
                 "type": "response.output_item.done",
                 "item": [
                     "type": "function_call",
@@ -990,12 +835,7 @@ final class MacForwardTests: XCTestCase {
             XCTFail("No HTTP request may be sent for invalid or incomplete pairing link: \(request.url)")
             return ScriptedMacTransport.jsonResponse(url: request.url, status: 500, object: [:])
         }
-        let voice = VoiceModel(
-            clearTap: { _, _, _ in .clear },
-            phoneTool: { _, _, _ in ("unused", false, nil) },
-            storage: storage
-        )
-        voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: transport))
+        let voice = TestAppFactory.makeVoice(transport: transport, storage: storage)
 
         for nonPairing in [
             "poki://voice",
@@ -1078,38 +918,25 @@ final class MacForwardTests: XCTestCase {
                     return false
                 }
                 if isFirst {
-                    return ScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                        "ok": true,
-                        "token": mintedFixture,
-                        "tokenId": "0000000000000007",
-                        "label": "iPhone",
-                        "macName": "Studio Mac",
-                        "mcpPath": "/mcp",
-                    ])
+                    return ScriptedMacTransport.pairExchangeSuccess(
+                        url: request.url, token: mintedFixture, tokenId: "0000000000000007", label: "iPhone", macName: "Studio Mac"
+                    )
                 }
-                return ScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                    "ok": false,
-                    "errorCode": "code_already_used",
-                    "errorMessage": "Pairing code rejected.",
-                ])
+                return ScriptedMacTransport.pairExchangeFailure(
+                    url: request.url, errorCode: "code_already_used", errorMessage: "Pairing code rejected."
+                )
             case "expired":
-                return ScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                    "ok": false,
-                    "errorCode": "expired_code",
-                    "errorMessage": "Pairing code rejected.",
-                ])
+                return ScriptedMacTransport.pairExchangeFailure(
+                    url: request.url, errorCode: "expired_code", errorMessage: "Pairing code rejected."
+                )
             case "invalid":
-                return ScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                    "ok": false,
-                    "errorCode": "invalid_code",
-                    "errorMessage": "Pairing code rejected.",
-                ])
+                return ScriptedMacTransport.pairExchangeFailure(
+                    url: request.url, errorCode: "invalid_code", errorMessage: "Pairing code rejected."
+                )
             case "rate_limited":
-                return ScriptedMacTransport.jsonResponse(url: request.url, status: 429, object: [
-                    "ok": false,
-                    "errorCode": "rate_limited",
-                    "errorMessage": "Too many failed pairing attempts.",
-                ])
+                return ScriptedMacTransport.pairExchangeFailure(
+                    url: request.url, status: 429, errorCode: "rate_limited", errorMessage: "Too many failed pairing attempts."
+                )
             case "unreachable":
                 throw URLError(.cannotConnectToHost)
             case "redirect":
@@ -1128,12 +955,7 @@ final class MacForwardTests: XCTestCase {
         let marker = UUID().uuidString
         AppLog.shared.add("test", marker)
 
-        let voiceFirst = VoiceModel(
-            clearTap: { _, _, _ in .clear },
-            phoneTool: { _, _, _ in ("unused", false, nil) },
-            storage: storageFirst
-        )
-        voiceFirst.macForward = MacForwardRuntime(client: MacForwardClient(transport: transport))
+        let voiceFirst = TestAppFactory.makeVoice(transport: transport, storage: storageFirst)
 
         let firstStatus = await voiceFirst.handleMacPairingLink(pairingURL, autoDismissAfter: nil)?.value
         XCTAssertEqual(firstStatus, .connected(macName: "Studio Mac"))
@@ -1144,12 +966,7 @@ final class MacForwardTests: XCTestCase {
         XCTAssertEqual(saved.label, "Studio Mac")
         XCTAssertFalse(isolated.defaults.dictionaryRepresentation().description.contains(mintedFixture))
 
-        let voiceSecond = VoiceModel(
-            clearTap: { _, _, _ in .clear },
-            phoneTool: { _, _, _ in ("unused", false, nil) },
-            storage: storageSecond
-        )
-        voiceSecond.macForward = MacForwardRuntime(client: MacForwardClient(transport: transport))
+        let voiceSecond = TestAppFactory.makeVoice(transport: transport, storage: storageSecond)
 
         let secondStatus = await voiceSecond.handleMacPairingLink(pairingURL, autoDismissAfter: nil)?.value
         XCTAssertEqual(secondStatus, .failed(.codeAlreadyUsed))

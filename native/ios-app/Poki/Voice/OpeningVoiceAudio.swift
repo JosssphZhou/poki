@@ -4,6 +4,34 @@ import Foundation
 import UIKit
 import WebRTC
 
+/// Common opening-capture lifecycle shared by WebRTC VPIO capture and WebSocket 16 kHz PCM capture.
+protocol OpeningAudioController: AnyObject, Sendable {
+    var bufferedDuration: Duration { get }
+    @MainActor func setBackgroundRecordingGrant(_ grant: BackgroundRecordingGrant?)
+    @MainActor func clearBackgroundRecordingGrant(token: UUID)
+    @MainActor func ensureRunning() -> Bool
+    @MainActor func waitForLiveInput(timeout: Duration) async -> LiveInputWaitResult
+    func allowSending(session: Int) -> Bool
+    func confirmRemoteAudio(session: Int, endMilliseconds: Int)
+    func markRemoteReplied(session: Int)
+    func markPhoneActionStarted(session: Int)
+    func prepareForOwnerDictation(session: Int) -> OpeningVoiceAudio.RecoveryOutcome?
+    @discardableResult func finishForDictation(session: Int, discard: Bool) -> Bool
+    @MainActor func stopCapture(session: Int, forDictation: Bool) -> AVAudioPCMBuffer?
+}
+
+extension OpeningAudioController {
+    @discardableResult
+    func finishForDictation(session: Int) -> Bool {
+        finishForDictation(session: session, discard: false)
+    }
+
+    @MainActor
+    func stopCapture(session: Int) -> AVAudioPCMBuffer? {
+        stopCapture(session: session, forDictation: false)
+    }
+}
+
 @MainActor
 struct OpeningVoiceCapture {
     let audio: OpeningVoiceAudio
@@ -17,7 +45,7 @@ struct OpeningVoiceCapture {
 
 /// Captures opening speech before WebRTC connects and feeds the same voice-processed engine
 /// into WebRTC once ready, keeping a bounded recovery timeline for disconnect fallback.
-final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
+final class OpeningVoiceAudio: NSObject, RTCAudioDevice, OpeningAudioController, @unchecked Sendable {
     enum RecoveryKind: Equatable {
         case fullOpening
         case unconfirmedTail
@@ -101,11 +129,7 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
 
     @MainActor private var audioUnit: AudioComponentInstance?
     @MainActor private var audioSessionActivations = 0
-    @MainActor private var interruptionObserver: NSObjectProtocol?
-    @MainActor private var resetObserver: NSObjectProtocol?
-    @MainActor private var spatialObserver: NSObjectProtocol?
-    @MainActor private var foregroundObserver: NSObjectProtocol?
-    @MainActor private var inputMuteObserver: NSObjectProtocol?
+    @MainActor private var lifecycleObservers: [NSObjectProtocol] = []
     private let notificationCenter: NotificationCenter
     private let uptime: @Sendable () -> TimeInterval
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -129,6 +153,8 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
         case waitingForOwner(AsyncStream<Void>.Continuation)
         case readyForDictation
         case stopped
+
+        var isStopped: Bool { if case .stopped = self { true } else { false } }
     }
 
     private enum PlayoutSource {
@@ -188,15 +214,9 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
     var bufferedFrameCount: Int {
         lock.withLock { queued.count - readIndex }
     }
-    var hasOverflowed: Bool {
-        lock.withLock { overflow }
-    }
-    var hasObservedNonZeroInput: Bool {
-        lock.withLock { observedLiveInput || recoveryPolicy.hasObservedNonZeroInput }
-    }
-    var activeAudioUnitGeneration: UInt64? {
-        lock.withLock { callbackAudioUnit?.generation }
-    }
+    var hasOverflowed: Bool { lock.withLock { overflow } }
+    var hasObservedNonZeroInput: Bool { lock.withLock { observedLiveInput || recoveryPolicy.hasObservedNonZeroInput } }
+    var activeAudioUnitGeneration: UInt64? { lock.withLock { callbackAudioUnit?.generation } }
 
     init(
         session: Int,
@@ -240,15 +260,24 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
             liveInputWaiters.removeAll()
             return (current, pending)
         }
+        Self.finishWaiters(waiters, with: .stopped)
+        if let unit { Self.disposeAudioUnit(unit, stop: true) }
+    }
+
+    private static func finishWaiters(
+        _ waiters: [AsyncStream<LiveInputWaitResult>.Continuation],
+        with result: LiveInputWaitResult
+    ) {
         for waiter in waiters {
-            waiter.yield(.stopped)
+            waiter.yield(result)
             waiter.finish()
         }
-        if let unit {
-            AudioOutputUnitStop(unit)
-            AudioUnitUninitialize(unit)
-            AudioComponentInstanceDispose(unit)
-        }
+    }
+
+    private static func disposeAudioUnit(_ unit: AudioComponentInstance, stop: Bool) {
+        if stop { AudioOutputUnitStop(unit) }
+        AudioUnitUninitialize(unit)
+        AudioComponentInstanceDispose(unit)
     }
 
     @MainActor func setBackgroundRecordingGrant(_ grant: BackgroundRecordingGrant?) {
@@ -333,8 +362,7 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
             Self.logVoice("opening audio unit started: gen=\(generation), 48000 Hz 1 ch Int16 VPIO, sessionRate=\(Int(session.sampleRate)), inputCh=\(session.inputNumberOfChannels), muted=\(AVAudioApplication.shared.isInputMuted)")
         } catch {
             lock.withLock { callbackAudioUnit = nil }
-            AudioUnitUninitialize(unit)
-            AudioComponentInstanceDispose(unit)
+            Self.disposeAudioUnit(unit, stop: false)
             Self.logVoice("opening audio unit start failed: \(error.localizedDescription)")
             throw error
         }
@@ -348,30 +376,26 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
                 ])
             }
         }
-        var enableIO: UInt32 = 1
-        try check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &enableIO, UInt32(MemoryLayout<UInt32>.size)), "enableInput")
-        try check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enableIO, UInt32(MemoryLayout<UInt32>.size)), "enableOutput")
-
-        var zero: UInt32 = 0
-        _ = AudioUnitSetProperty(unit, kAudioUnitProperty_ShouldAllocateBuffer, kAudioUnitScope_Output, 1, &zero, UInt32(MemoryLayout<UInt32>.size))
-        _ = AudioUnitSetProperty(unit, kAUVoiceIOProperty_BypassVoiceProcessing, kAudioUnitScope_Global, 0, &zero, UInt32(MemoryLayout<UInt32>.size))
-        _ = AudioUnitSetProperty(unit, kAUVoiceIOProperty_MuteOutput, kAudioUnitScope_Global, 0, &zero, UInt32(MemoryLayout<UInt32>.size))
-
-        var format = Self.pcm16StreamDescription
-        let formatSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        try check(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &format, formatSize), "inputStreamFormat")
-        try check(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format, formatSize), "outputStreamFormat")
-
-        var maxFrames = Self.maxFramesPerSlice
-        _ = AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maxFrames, UInt32(MemoryLayout<UInt32>.size))
+        func setProperty<T>(_ id: AudioUnitPropertyID, scope: AudioUnitScope, element: AudioUnitElement, value: T, step: String? = nil) throws {
+            let status = withUnsafeBytes(of: value) { raw in
+                AudioUnitSetProperty(unit, id, scope, element, raw.baseAddress!, UInt32(raw.count))
+            }
+            if let step { try check(status, step) }
+        }
+        try setProperty(kAudioOutputUnitProperty_EnableIO, scope: kAudioUnitScope_Input, element: 1, value: UInt32(1), step: "enableInput")
+        try setProperty(kAudioOutputUnitProperty_EnableIO, scope: kAudioUnitScope_Output, element: 0, value: UInt32(1), step: "enableOutput")
+        try setProperty(kAudioUnitProperty_ShouldAllocateBuffer, scope: kAudioUnitScope_Output, element: 1, value: UInt32(0))
+        try setProperty(kAUVoiceIOProperty_BypassVoiceProcessing, scope: kAudioUnitScope_Global, element: 0, value: UInt32(0))
+        try setProperty(kAUVoiceIOProperty_MuteOutput, scope: kAudioUnitScope_Global, element: 0, value: UInt32(0))
+        try setProperty(kAudioUnitProperty_StreamFormat, scope: kAudioUnitScope_Output, element: 1, value: Self.pcm16StreamDescription, step: "inputStreamFormat")
+        try setProperty(kAudioUnitProperty_StreamFormat, scope: kAudioUnitScope_Input, element: 0, value: Self.pcm16StreamDescription, step: "outputStreamFormat")
+        try setProperty(kAudioUnitProperty_MaximumFramesPerSlice, scope: kAudioUnitScope_Global, element: 0, value: Self.maxFramesPerSlice)
 
         let refCon = Unmanaged.passUnretained(self).toOpaque()
-        var inputCallback = AURenderCallbackStruct(inputProc: openingAudioInputCallback, inputProcRefCon: refCon)
-        try check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0, &inputCallback, UInt32(MemoryLayout<AURenderCallbackStruct>.size)), "setInputCallback")
-
-        var playoutCallback = AURenderCallbackStruct(inputProc: openingAudioPlayoutCallback, inputProcRefCon: refCon)
-        try check(AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &playoutCallback, UInt32(MemoryLayout<AURenderCallbackStruct>.size)), "setRenderCallback")
-
+        try setProperty(kAudioOutputUnitProperty_SetInputCallback, scope: kAudioUnitScope_Global, element: 0,
+                        value: AURenderCallbackStruct(inputProc: openingAudioInputCallback, inputProcRefCon: refCon), step: "setInputCallback")
+        try setProperty(kAudioUnitProperty_SetRenderCallback, scope: kAudioUnitScope_Input, element: 0,
+                        value: AURenderCallbackStruct(inputProc: openingAudioPlayoutCallback, inputProcRefCon: refCon), step: "setRenderCallback")
         try check(AudioUnitInitialize(unit), "initialize")
     }
 
@@ -381,55 +405,29 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
         guard let unit else { return }
         AudioOutputUnitStop(unit)
         lock.withLock { callbackAudioUnit = nil }
-        AudioUnitUninitialize(unit)
-        AudioComponentInstanceDispose(unit)
+        Self.disposeAudioUnit(unit, stop: false)
     }
 
     @MainActor private func observeAudioLifecycle() {
         removeAudioLifecycleObservers()
-        interruptionObserver = notificationCenter.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
+        func observe(_ name: Notification.Name, handler: @escaping @Sendable (Notification) -> Void) {
+            lifecycleObservers.append(notificationCenter.addObserver(forName: name, object: nil, queue: .main, using: handler))
+        }
+        observe(AVAudioSession.interruptionNotification) { [weak self] note in
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
-            Task { @MainActor [weak self] in
-                self?.handleLifecycleRestart(trigger: .interruptionEnded)
-            }
+            Task { @MainActor [weak self] in self?.handleLifecycleRestart(trigger: .interruptionEnded) }
         }
-        resetObserver = notificationCenter.addObserver(
-            forName: AVAudioSession.mediaServicesWereResetNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handleLifecycleRestart(trigger: .mediaServicesReset)
-            }
+        observe(AVAudioSession.mediaServicesWereResetNotification) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleLifecycleRestart(trigger: .mediaServicesReset) }
         }
-        spatialObserver = notificationCenter.addObserver(
-            forName: AVAudioSession.spatialPlaybackCapabilitiesChangedNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.recoverFromZeroInput(trigger: .spatialCapabilitiesChanged)
-            }
+        observe(AVAudioSession.spatialPlaybackCapabilitiesChangedNotification) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.recoverFromZeroInput(trigger: .spatialCapabilitiesChanged) }
         }
-        foregroundObserver = notificationCenter.addObserver(
-            forName: UIApplication.didBecomeActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handleAppBecameActive()
-            }
+        observe(UIApplication.didBecomeActiveNotification) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleAppBecameActive() }
         }
-        inputMuteObserver = notificationCenter.addObserver(
-            forName: AVAudioApplication.inputMuteStateChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
+        observe(AVAudioApplication.inputMuteStateChangeNotification) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let muted = self.isInputMuted()
@@ -449,16 +447,8 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
     }
 
     @MainActor private func removeAudioLifecycleObservers() {
-        if let interruptionObserver { notificationCenter.removeObserver(interruptionObserver) }
-        if let resetObserver { notificationCenter.removeObserver(resetObserver) }
-        if let spatialObserver { notificationCenter.removeObserver(spatialObserver) }
-        if let foregroundObserver { notificationCenter.removeObserver(foregroundObserver) }
-        if let inputMuteObserver { notificationCenter.removeObserver(inputMuteObserver) }
-        interruptionObserver = nil
-        resetObserver = nil
-        spatialObserver = nil
-        foregroundObserver = nil
-        inputMuteObserver = nil
+        for observer in lifecycleObservers { notificationCenter.removeObserver(observer) }
+        lifecycleObservers.removeAll()
     }
 
     struct LiveInputWait {
@@ -546,11 +536,9 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
         let inBackground = isInBackground()
         let now = uptime()
         let evaluated: (decision: OpeningAudioRecoveryPolicy.RestartDecision, taps: Int, zeroFrames: Int) = lock.withLock {
-            let isStopped: Bool
-            if case .stopped = state { isStopped = true } else { isStopped = false }
             let decision = recoveryPolicy.evaluateRestart(
                 trigger: trigger,
-                isStopped: isStopped,
+                isStopped: state.isStopped,
                 isInputMuted: muted,
                 inBackground: inBackground,
                 now: now
@@ -580,9 +568,7 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
         let inBackground = isInBackground()
         let now = uptime()
         let allowed: OpeningAudioRecoveryPolicy.RestartDecision = lock.withLock {
-            let isStopped: Bool
-            if case .stopped = state { isStopped = true } else { isStopped = false }
-            if isStopped { return .skip(.stopped) }
+            if state.isStopped { return .skip(.stopped) }
             let decision: OpeningAudioRecoveryPolicy.RestartDecision
             if alreadyAuthorized {
                 guard recoveryPolicy.canRestartInEnvironment(inBackground: inBackground, now: now) else {
@@ -760,10 +746,7 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
                 return (true, samples, waiters)
             }
         }
-        for waiter in stopped.waiters {
-            waiter.yield(.stopped)
-            waiter.finish()
-        }
+        Self.finishWaiters(stopped.waiters, with: .stopped)
         guard stopped.wasRunning else { return nil }
         removeAudioLifecycleObservers()
         stopAudioUnit()
@@ -796,13 +779,7 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
             )
             let status = renderAudioUnitInput(active.unit, active.generation, ioActionFlags, inTimeStamp, inBusNumber, inNumberFrames, &bufferList)
             guard status == noErr else {
-                let errCount = lock.withLock { () -> Int in
-                    renderErrors += 1
-                    return renderErrors
-                }
-                if errCount <= 3 || errCount % 100 == 0 {
-                    Self.logVoice("opening audio unit render error (#\(errCount)): OSStatus \(status)")
-                }
+                logThrottled("opening audio unit render error", status: status) { renderErrors += 1; return renderErrors }
                 return status
             }
             let samples = UnsafeBufferPointer(start: storage.baseAddress, count: count)
@@ -818,15 +795,18 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
         }
     }
 
+    private func logThrottled(_ label: String, status: OSStatus, increment: () -> Int) {
+        let count = lock.withLock(increment)
+        if count <= 3 || count % 100 == 0 {
+            Self.logVoice("\(label) (#\(count)): OSStatus \(status)")
+        }
+    }
+
     private func recordRawInputMetrics(frameCount: Int, maxSample: Int32, peak: Float) {
         let observation: OpeningAudioRecoveryPolicy.InputObservation = lock.withLock {
-            let isStopped: Bool
-            if case .stopped = state { isStopped = true } else { isStopped = false }
-            if maxSample > 0 {
-                nonZeroTapCallbacks += 1
-            }
+            if maxSample > 0 { nonZeroTapCallbacks += 1 }
             if peak > rawMaxPeak { rawMaxPeak = peak }
-            return recoveryPolicy.recordInput(frameCount: frameCount, maxSample: maxSample, isStopped: isStopped)
+            return recoveryPolicy.recordInput(frameCount: frameCount, maxSample: maxSample, isStopped: state.isStopped)
         }
         switch observation {
         case .none:
@@ -851,6 +831,10 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
             return kAudio_ParamError
         }
         let count = Int(inNumberFrames)
+        func fillSilence() {
+            ioActionFlags.pointee.insert(.unitRenderAction_OutputIsSilence)
+            destination.update(repeating: 0, count: count)
+        }
         switch selectPlayoutSource(count: count) {
         case .chime(let range):
             let chime = VoiceOpeningFeedback.readyChime
@@ -865,8 +849,7 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
             }
             return noErr
         case .silence:
-            ioActionFlags.pointee.insert(.unitRenderAction_OutputIsSilence)
-            destination.update(repeating: 0, count: count)
+            fillSilence()
             return noErr
         case .webrtc(let delegate):
             var flags: AudioUnitRenderActionFlags = []
@@ -877,14 +860,10 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
             ))
             let status = delegate.getPlayoutData(&flags, inTimeStamp, 0, inNumberFrames, &audio)
             guard status == noErr else {
-                ioActionFlags.pointee.insert(.unitRenderAction_OutputIsSilence)
-                destination.update(repeating: 0, count: count)
+                fillSilence()
                 return status
             }
-            if flags.contains(.unitRenderAction_OutputIsSilence) {
-                ioActionFlags.pointee.insert(.unitRenderAction_OutputIsSilence)
-                destination.update(repeating: 0, count: count)
-            }
+            if flags.contains(.unitRenderAction_OutputIsSilence) { fillSilence() }
             return noErr
         }
     }
@@ -973,10 +952,7 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
             }
             return waiters
         }
-        for waiter in liveWaiters {
-            waiter.yield(.live)
-            waiter.finish()
-        }
+        Self.finishWaiters(liveWaiters, with: .live)
     }
 
     private func evaluateOpeningConfirmedLocked() {
@@ -1032,13 +1008,7 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, @unchecked Sendable {
             ))
             let status = delegate.deliverRecordedData(&flags, &timestamp, 0, UInt32(chunkCount), &audio, nil, nil)
             if status != noErr {
-                let count = lock.withLock { () -> Int in
-                    deliveryErrors += 1
-                    return deliveryErrors
-                }
-                if count <= 3 || count % 100 == 0 {
-                    Self.logVoice("opening audio deliverRecordedData error (#\(count)): OSStatus \(status)")
-                }
+                logThrottled("opening audio deliverRecordedData error", status: status) { deliveryErrors += 1; return deliveryErrors }
             }
             deliveredSampleTime += Double(chunkCount)
             offset += chunkCount

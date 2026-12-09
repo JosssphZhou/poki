@@ -187,14 +187,117 @@ enum ChatContinuation {
     case resume(SavedSession)
     case clarify([SavedSession])
 
+    private struct ParsedLead {
+        let afterBase: String
+        let remainder: String
+        let hasCommandSeparator: Bool
+        let hasInternalClauseBreak: Bool
+    }
+
+    private static let basePrefixPattern =
+        #"^(继续|繼續|接着|接著|接上|恢复|恢復|(?:continue|resume|carry on|pick up|go on|keep going)(?=$|[\s\p{P}]))"#
+    private static let auxiliaryPattern =
+        #"^(?:(执行|執行|做完|做|操作|处理|處理|进行|進行|完成|运行|運行|来|來|弄|干|幹)(?:吧|呀|啊|呢|哦|一下)?|(?:吧|呀|啊|呢|哦|一下)|(executing|execution|running|working|where we left off|from where we left off)(?=$|[\s\p{P}]))"#
+    private static let commandSeparatorPattern = #"^[\s]*[:：,，、;；\-\—\n]"#
+    private static let clauseBreakPattern = #"[\n。！!？?；;，,：:、]|\.(?:\s|$)"#
+    private static let chinesePriorTaskPattern =
+        #"^(?:(?:那个|那個|那件|那件事|那件事情|那一项|那一項)|(?:早上|早晨|上午|中午|下午|晚上|今晚|昨晚|今天|昨天|前天|刚才|剛才|刚刚|剛剛|之前|以前|先前|上次|上一次|上回|那个|那個|那件|那项|那項|另一个|另一個|另外那个|另外那個|某个|某個|别的|別的|其他)[\p{Han}\s]{0,8}(?:任务|任務|那件事|那件事情|那一项|那一項|那个事|那個事|事项|事項|那个|那個))$"#
+
+    private static let genericRemainders: Set<String> = [
+        "",
+        "任务", "任務", "这个任务", "這個任務", "当前任务", "當前任務", "该任务", "該任務",
+        "刚才的任务", "剛才的任務", "刚才那个任务", "剛才那個任務", "刚才的", "剛才的", "刚才那个", "剛才那個",
+        "上次的任务", "上次的任務", "上次那个任务", "上次那個任務", "上次的", "上次那个", "上次那個",
+        "上一个任务", "上一個任務", "上一次的任务", "上一次的任務",
+        "未完成的任务", "未完成的任務", "没完成的任务", "沒完成的任務", "没做完的任务", "沒做完的任務",
+        "尚未完成的任务", "尚未完成的任務",
+        "把刚才的任务做完", "把剛才的任務做完", "把上次的任务做完", "把上次的任務做完", "把任务做完", "把任務做完",
+        "it", "that", "this", "now", "please", "it please", "that please",
+        "the task", "that task", "this task", "the last task", "the unfinished task",
+        "my task", "my last task", "with the task", "on the task",
+    ]
+
+    private static let englishPriorTaskDeterminers: Set<String> = [
+        "with", "on", "from", "the", "that", "this", "my", "our", "a", "an", "of",
+        "we", "i", "you", "was", "were", "had",
+    ]
+
+    private static let englishPriorTaskQualifiers: Set<String> = [
+        "morning", "morning's", "afternoon", "afternoon's", "evening", "evening's",
+        "night", "night's", "tonight", "tonight's", "today", "today's",
+        "yesterday", "yesterday's", "earlier", "earlier's", "before", "prior",
+        "previous", "last", "other", "another", "stopped", "interrupted", "paused",
+        "unfinished", "incomplete", "pending", "unrecorded", "unknown", "missing",
+        "old", "older", "saved", "first", "second", "third",
+    ]
+
+    private static let englishPriorTaskNouns: Set<String> = [
+        "task", "job", "work", "request", "session", "one", "thing",
+    ]
+
     private static func normalized(_ text: String) -> String {
         text.lowercased().replacingOccurrences(of: "’", with: "'")
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
     }
 
+    private static func parse(_ text: String) -> ParsedLead? {
+        let request = normalized(text)
+        guard let base = request.range(of: basePrefixPattern, options: .regularExpression) else { return nil }
+        let rawAfterBase = String(request[base.upperBound...])
+        let trimmedAfterBase = rawAfterBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tail: String
+        if let aux = trimmedAfterBase.range(of: auxiliaryPattern, options: .regularExpression) {
+            tail = String(trimmedAfterBase[aux.upperBound...])
+        } else {
+            tail = rawAfterBase
+        }
+        let hasCommandSeparator = tail.range(of: commandSeparatorPattern, options: .regularExpression) != nil
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        let remainder = tail.trimmingCharacters(in: trimSet)
+        let afterBase = rawAfterBase.trimmingCharacters(in: trimSet)
+        let hasInternalClauseBreak = remainder.range(of: clauseBreakPattern, options: .regularExpression) != nil
+        return ParsedLead(
+            afterBase: afterBase,
+            remainder: remainder,
+            hasCommandSeparator: hasCommandSeparator,
+            hasInternalClauseBreak: hasInternalClauseBreak
+        )
+    }
+
+    private static func isGeneric(_ parsed: ParsedLead) -> Bool {
+        genericRemainders.contains(parsed.remainder)
+    }
+
+    private static func isPriorTaskReference(_ parsed: ParsedLead) -> Bool {
+        guard !parsed.remainder.isEmpty, !parsed.hasInternalClauseBreak else { return false }
+        if parsed.remainder.range(of: chinesePriorTaskPattern, options: .regularExpression) != nil {
+            return true
+        }
+        let words = parsed.remainder.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty, words.count <= 8 else { return false }
+        var hasQualifier = false
+        var hasNoun = false
+        for word in words {
+            if englishPriorTaskQualifiers.contains(word) {
+                hasQualifier = true
+            } else if englishPriorTaskNouns.contains(word) {
+                hasNoun = true
+            } else if !englishPriorTaskDeterminers.contains(word) {
+                return false
+            }
+        }
+        return hasQualifier && hasNoun
+    }
+
     static func isRequest(_ text: String) -> Bool {
-        normalized(text).range(of: #"^(继续|繼續|接着|接著|接上|恢复|恢復|continue\b|resume\b|carry on\b|pick up\b|go on\b|keep going\b)"#,
-                               options: .regularExpression) != nil
+        guard let parsed = parse(text) else { return false }
+        return isGeneric(parsed) || isPriorTaskReference(parsed)
+    }
+
+    static func mayNeedSavedSessions(_ text: String) -> Bool {
+        guard let parsed = parse(text) else { return false }
+        return isGeneric(parsed) || isPriorTaskReference(parsed)
+            || (!parsed.hasCommandSeparator && !parsed.hasInternalClauseBreak)
     }
 
     static func resolve(_ text: String, current: String, choices: [String]?, sessions: [SavedSession]) -> Self {
@@ -214,14 +317,9 @@ enum ChatContinuation {
             let named = listed.filter { normalized($0.continuationTask ?? "") == request }
             if named.count == 1 { return .resume(named[0]) }
         }
-        guard isRequest(text) else { return .newTask }
+        guard let parsed = parse(text) else { return .newTask }
         let stopped = recent.filter { $0.outcome == .stopped || $0.outcome == .interrupted || $0.live }
-        let generic: Set<String> = [
-            "继续", "繼續", "接着做", "接著做", "继续任务", "繼續任務", "继续刚才的任务", "繼續剛才的任務",
-            "继续上次的任务",
-            "continue", "resume", "carry on", "go on", "keep going", "continue the task", "resume the task",
-        ]
-        if generic.contains(request) {
+        if isGeneric(parsed) {
             // An explicitly opened archive must not fall through to another task.
             // Keep archive eligibility unchanged and ask the owner to clarify instead.
             if sessions.contains(where: { $0.id == current && $0.kind == .poki && $0.archived != nil }) {
@@ -230,11 +328,21 @@ enum ChatContinuation {
             if let selected = stopped.first(where: { $0.id == current }) { return .resume(selected) }
             if recent.contains(where: { $0.id == current }) { return .newTask }
             if stopped.count == 1 { return .resume(stopped[0]) }
-        } else {
-            let named = recent.filter { request.contains(normalized($0.continuationTask ?? "")) }
-            if named.count == 1 { return .resume(named[0]) }
+            return .clarify(Array((stopped.isEmpty ? recent : stopped).prefix(5)))
         }
-        return .clarify(Array((stopped.isEmpty ? recent : stopped).prefix(5)))
+        if !parsed.hasCommandSeparator {
+            let targets = Set([parsed.remainder, parsed.afterBase].filter { !$0.isEmpty })
+            let named = recent.filter { session in
+                let task = normalized(session.continuationTask ?? "")
+                return !task.isEmpty && targets.contains(task)
+            }
+            if named.count == 1 { return .resume(named[0]) }
+            if named.count > 1 { return .clarify(Array(named.prefix(5))) }
+        }
+        if isPriorTaskReference(parsed) {
+            return .clarify(Array((stopped.isEmpty ? recent : stopped).prefix(5)))
+        }
+        return .newTask
     }
 }
 
@@ -269,8 +377,17 @@ final class SessionStore {
     /// conversation timestamps. Includes in-place edits and load/delete/trim paths.
     private(set) var searchRevision: UInt64 = 0
     private(set) var sessions: [SavedSession] = [] {
-        didSet { searchRevision &+= 1 }
+        didSet {
+            searchRevision &+= 1
+            cachedOrdered = nil
+            cachedListed = nil
+            cachedArchived = nil
+        }
     }
+    @ObservationIgnored private var cachedOrdered: [SavedSession]?
+    @ObservationIgnored private var cachedListed: [SavedSession]?
+    @ObservationIgnored private var cachedArchived: [SavedSession]?
+    @ObservationIgnored private var savedChatRevisions: [String: UInt64] = [:]
     private(set) var isInitialReady = false
     private(set) var isLoaded = false
     /// A conversation that just left the list, archived or deleted. The screen that still shows it
@@ -653,15 +770,29 @@ final class SessionStore {
 
     /// Live first, then newest.
     var ordered: [SavedSession] {
-        sessions.sorted { a, b in a.live != b.live ? a.live : a.updated != b.updated ? a.updated > b.updated : a.id < b.id }
+        _ = sessions
+        if let cachedOrdered { return cachedOrdered }
+        let sorted = sessions.sorted { a, b in a.live != b.live ? a.live : a.updated != b.updated ? a.updated > b.updated : a.id < b.id }
+        cachedOrdered = sorted
+        return sorted
     }
 
     /// The conversations list: every session not archived, live first, then newest.
-    var listed: [SavedSession] { ordered.filter { $0.archived == nil } }
+    var listed: [SavedSession] {
+        _ = sessions
+        if let cachedListed { return cachedListed }
+        let result = ordered.filter { $0.archived == nil }
+        cachedListed = result
+        return result
+    }
 
     /// Settings > Conversations: the archived ones, the last archived first.
     var archivedSessions: [SavedSession] {
-        sessions.filter { $0.archived != nil }.sorted { a, b in a.archived != b.archived ? a.archived! > b.archived! : a.updated > b.updated }
+        _ = sessions
+        if let cachedArchived { return cachedArchived }
+        let result = sessions.filter { $0.archived != nil }.sorted { a, b in a.archived != b.archived ? a.archived! > b.archived! : a.updated > b.updated }
+        cachedArchived = result
+        return result
     }
 
     var liveAgentCount: Int { sessions.filter { $0.live && ($0.kind == .agent || $0.kind == .handoff) }.count }
@@ -672,8 +803,11 @@ final class SessionStore {
         let saved = self.session(chat.sessionID)
         var session = saved ?? SavedSession(id: chat.sessionID, kind: chat.kind, client: chat.requester, title: chat.title,
                                             started: Date(), updated: Date(), live: false, outcome: nil, entries: [], calls: [])
-        let changed = saved == nil || session.entries != chat.entries
-        session.entries = chat.entries
+        let entriesUnchanged = saved != nil && savedChatRevisions[chat.sessionID] == chat.entriesRevision
+        let changed = saved == nil || (!entriesUnchanged && session.entries != chat.entries)
+        if !entriesUnchanged {
+            session.entries = chat.entries
+        }
         session.calls = chat.savedCalls
         session.title = chat.title
         if let name = pendingNames.removeValue(forKey: chat.sessionID) { session.autoName = name }
@@ -685,6 +819,7 @@ final class SessionStore {
             if !preservingArchive { session.archived = nil }
         }
         session.live = chat.running
+        savedChatRevisions[chat.sessionID] = chat.entriesRevision
         guard session != saved else { return }
         put(session)
     }

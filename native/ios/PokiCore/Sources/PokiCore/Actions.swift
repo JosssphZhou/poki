@@ -76,7 +76,8 @@ extension Computer {
 
     func onScreen(_ p: (x: Double, y: Double)) throws -> (x: Double, y: Double) {
         if let size, p.x < 0 || p.y < 0 || p.x > size.width || p.y > size.height {
-            throw ActionFailure(message: "not_hittable: [\(Int(p.x)), \(Int(p.y))] is off the screen (\(Int(size.width))x\(Int(size.height)) points); nothing was sent", delivery: .notSent)
+            let w = Int(size.width.rounded()), h = Int(size.height.rounded())
+            throw ActionFailure(message: "not_hittable: [\(Int(p.x)), \(Int(p.y))] is off the screen (\(w)x\(h) points); nothing was sent. Valid logical points: x 0..\(w), y 0..\(h) (never 0..1000 normalized); prefer element number {tap: n}", delivery: .notSent)
         }
         return p
     }
@@ -627,11 +628,13 @@ extension Computer {
     /// sessionless and bounded by the accessibility deadline.
     func waitForFocus(seconds: Double, target: Element?) async -> Bool {
         let deadline = now() + seconds
+        var pollWait = config.quickRead() ? 0.025 : 0.15
         while true {
             let seen = await fieldOnScreen(target: target, timeout: max(0.5, min(1.5, deadline - now() + 0.5)))
             if seen.keyboard { return true }
             if now() >= deadline || (!seen.came && runner.busyWith != nil) { return false }
-            await sleep(seconds: 0.15)
+            await sleep(seconds: min(pollWait, max(0, deadline - now())))
+            pollWait = min(0.15, pollWait * 1.6)
         }
     }
 

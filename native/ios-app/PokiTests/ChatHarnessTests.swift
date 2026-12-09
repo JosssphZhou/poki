@@ -4366,7 +4366,8 @@ final class ChatHarnessTests: XCTestCase {
                 XCTAssertTrue(prompt.contains("### 简体中文"), "\(request) must keep Chinese examples")
             }
         }
-        XCTAssertFalse(Harness.taskInstructions(for: "打开设置查看通用里的关于本机").text.contains("Automatic Unlock"))
+        XCTAssertTrue(Harness.taskInstructions(for: "打开设置查看通用里的关于本机").text.contains("Automatic Unlock"))
+        XCTAssertFalse(Harness.taskInstructions(for: "打开设置查看通用里的关于本机", includeAutomaticUnlock: false).text.contains("Automatic Unlock"))
     }
 
     func testScreenshotIDStrippedForNonCardTasksAndKeptAfterWideningToCardApp() async throws {
@@ -4830,6 +4831,36 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertEqual(transport.screenReads, counts[3], "Empty finish do must not trigger an extra screen read")
         XCTAssertFalse(taskLogs.contains { $0.contains("[agent] started: Look at the screen") }, "Empty finish do must not log a Look at the screen step: \(taskLogs)")
         XCTAssertFalse(taskLogs.contains { $0.contains("a tap hit the Live Activity") }, "Returning to Poki on empty finish must not misreport a Live Activity tap: \(taskLogs)")
+    }
+
+    func testStrippingScreenshotIDPreservesManualUnlockRequiredAndReplayedSkills() {
+        let answer = PokiCore.ToolAnswer(
+            text: "screenshot_id: 1234abcd-5678-90ef\nAutomatic unlock could not be confirmed. Nothing was sent.",
+            jpeg: nil,
+            isError: true,
+            manualUnlockRequired: true,
+            replayedSkills: ["open-settings"]
+        )
+        let stripped = Harness.strippingScreenshotID(from: answer)
+        XCTAssertFalse(stripped.text.contains("screenshot_id:"))
+        XCTAssertTrue(stripped.manualUnlockRequired, "Stripping screenshot_id must not drop manualUnlockRequired")
+        XCTAssertEqual(stripped.replayedSkills, ["open-settings"], "Stripping screenshot_id must not drop replayedSkills")
+    }
+
+    func testVoicePhoneResultMarksManualUnlockRequiredAsWaitingForOwner() async {
+        let host = AppCoreHost()
+        host.update(runner: .running)
+        host.onAutoUnlock { _ in .failed }
+        let automation = FakeAutomation()
+        _ = automation.prepare()
+        automation.lockScreen()
+        let transport = SessionScreenTransport(session: automation, reportsLockBeforeSession: true)
+        let core = LiveCore(host: host, transport: transport)
+        let result = await core.tool("look", arguments: "{}")
+        XCTAssertTrue(result.manualUnlockRequired, result.text)
+        let voiceResult = VoicePhoneResult(result)
+        XCTAssertTrue(voiceResult.failed)
+        XCTAssertTrue(voiceResult.waitingForOwner, "VoicePhoneResult must treat manualUnlockRequired as waitingForOwner")
     }
 }
 
@@ -5382,6 +5413,7 @@ private actor PasteReceiptTransport: HTTPTransport {
 
 final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
     private let session: FakeAutomation
+    let reportsLockBeforeSession: Bool
     private let beforeRequest: (@Sendable () async -> Void)?
     private let beforePathRequest: (@Sendable (String) async -> Void)?
     private let screenLabel: @Sendable () -> String
@@ -5401,8 +5433,10 @@ final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
          activeApp: @escaping @Sendable () -> (bundleID: String, name: String) = { ("com.apple.Preferences", "Settings") },
          unavailableApp: String? = nil,
          onRefusal: (@Sendable (String) -> Void)? = nil,
+         reportsLockBeforeSession: Bool = false,
          screenLabel: @escaping @Sendable () -> String = { "General" }) {
         self.session = session
+        self.reportsLockBeforeSession = reportsLockBeforeSession
         self.screenLabel = screenLabel
         self.beforeRequest = beforeRequest
         self.beforePathRequest = beforePathRequest
@@ -5416,6 +5450,9 @@ final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
         let path = url.path.replacingOccurrences(of: #"^/session/[^/]+"#, with: "", options: .regularExpression)
         await beforeRequest?()
         await beforePathRequest?(path)
+        if path == "/wda/locked", reportsLockBeforeSession {
+            return (200, (["value": .bool(session.isScreenLocked)] as JSON).data())
+        }
         guard session.isOpen else { throw URLError(.cannotConnectToHost) }
         let value: JSON
         switch path {

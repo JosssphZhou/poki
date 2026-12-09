@@ -5,20 +5,17 @@ import XCTest
 /// before it in the archive, once, and archiving keeps every line.
 @MainActor
 final class SessionArchiveTests: XCTestCase {
-    private var folder: URL!
-    private var defaults: UserDefaults!
-    private let suite = "SessionArchiveTests"
+    private var env: IsolatedDefaultsSuite!
+    private var folder: URL { env.folder! }
+    private var defaults: UserDefaults { env.defaults }
 
     override func setUp() async throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("SessionArchiveTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        UserDefaults().removePersistentDomain(forName: suite)
-        defaults = UserDefaults(suiteName: suite)
+        env = try IsolatedDefaultsSuite(prefix: "SessionArchiveTests", withFolder: true)
     }
 
     override func tearDown() async throws {
-        try? FileManager.default.removeItem(at: folder)
-        UserDefaults().removePersistentDomain(forName: suite)
+        env?.tearDown()
+        env = nil
     }
 
     /// A session as an earlier version wrote it: no archived field.
@@ -34,7 +31,7 @@ final class SessionArchiveTests: XCTestCase {
                                    entries: lines.enumerated().map { ChatEntry($0.offset.isMultiple(of: 2) ? .you($0.element, delivered: true) : .poki($0.element)) },
                                    calls: [])
         session.archived = archived
-        try JSONEncoder().encode(session).write(to: folder.appendingPathComponent("\(id).json"))
+        try TestJSON.writeEncoded(session, to: folder.appendingPathComponent("\(id).json"))
         return session
     }
 

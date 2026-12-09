@@ -227,16 +227,25 @@ struct AttachmentStrip: View {
 }
 
 /// One attachment's small picture, over the message field and in a sent message.
+/// Decodes and downsamples off the main thread with an in-memory `NSCache`.
 struct AttachmentThumb: View {
     var data: Data
     var side: CGFloat
     var pdf = false
     @ScaledMetric(relativeTo: .caption2) private var pdfLabelSize = 9.0
+    @Environment(\.displayScale) private var displayScale
+    @State private var decoded: UIImage?
+
+    private var cacheKey: String {
+        let maxPixel = Int((side * max(displayScale, 1)).rounded(.up))
+        return AttachmentThumbCache.key(for: data, maxPixel: maxPixel)
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: side * 16 / 72, style: .continuous)
+        let image = decoded ?? AttachmentThumbCache.cached(forKey: cacheKey)
         Group {
-            if let image = UIImage(data: data) {
+            if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Color(.secondarySystemFill)
@@ -254,6 +263,67 @@ struct AttachmentThumb: View {
                     .padding(6)
             }
         }
+        .task(id: cacheKey) {
+            let key = cacheKey
+            if let hit = AttachmentThumbCache.cached(forKey: key) {
+                decoded = hit
+                return
+            }
+            let maxPixel = max(32, Int((side * max(displayScale, 1)).rounded(.up)))
+            let payload = data
+            let image = await Task.detached(priority: .userInitiated) {
+                AttachmentThumbCache.decode(payload, maxPixel: maxPixel, key: key)
+            }.value
+            if !Task.isCancelled {
+                decoded = image
+            }
+        }
+    }
+}
+
+private enum AttachmentThumbCache {
+    nonisolated(unsafe) private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 128
+        return c
+    }()
+
+    static func key(for data: Data, maxPixel: Int) -> String {
+        var hasher = Hasher()
+        hasher.combine(data.count)
+        let head = data.prefix(32)
+        let tail = data.suffix(32)
+        hasher.combine(head)
+        hasher.combine(tail)
+        return "\(data.count)-\(hasher.finalize())-\(maxPixel)"
+    }
+
+    static func cached(forKey key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    static func decode(_ data: Data, maxPixel: Int, key: String) -> UIImage? {
+        if let hit = cache.object(forKey: key as NSString) { return hit }
+        let image: UIImage?
+        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                image = UIImage(cgImage: cg)
+            } else {
+                image = UIImage(data: data)
+            }
+        } else {
+            image = UIImage(data: data)
+        }
+        if let image {
+            cache.setObject(image, forKey: key as NSString)
+        }
+        return image
     }
 }
 

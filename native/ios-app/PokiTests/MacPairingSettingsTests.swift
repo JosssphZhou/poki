@@ -6,49 +6,6 @@ import Vision
 import XCTest
 @testable import Poki
 
-private final class SettingsScriptedMacTransport: MacForwardHTTPTransport, @unchecked Sendable {
-    struct RecordedRequest {
-        let method: String
-        let url: URL
-        let headers: [String: String]
-        let body: Data
-    }
-
-    private let lock = NSLock()
-    private var _requests: [RecordedRequest] = []
-    private let handler: (RecordedRequest) throws -> (Data, HTTPURLResponse)
-
-    var requests: [RecordedRequest] { lock.withLock { _requests } }
-
-    init(handler: @escaping (RecordedRequest) throws -> (Data, HTTPURLResponse)) {
-        self.handler = handler
-    }
-
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let recorded = RecordedRequest(
-            method: request.httpMethod ?? "GET",
-            url: request.url!,
-            headers: request.allHTTPHeaderFields ?? [:],
-            body: request.httpBody ?? Data()
-        )
-        lock.withLock { _requests.append(recorded) }
-        return try handler(recorded)
-    }
-
-    static func jsonResponse(
-        url: URL,
-        status: Int,
-        object: [String: Any],
-        headers: [String: String] = [:]
-    ) -> (Data, HTTPURLResponse) {
-        let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
-        var allHeaders = ["Content-Type": "application/json; charset=utf-8"]
-        for (key, value) in headers { allHeaders[key] = value }
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: allHeaders)!
-        return (data, response)
-    }
-}
-
 private final class LocalLoopbackMacServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "poki.tests.local-mac-server")
@@ -138,7 +95,7 @@ private final class LocalLoopbackMacServer: @unchecked Sendable {
             .split(separator: "\r\n")
             .first { $0.lowercased().hasPrefix("authorization:") }
             .map(String.init) ?? ""
-        let json = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] ?? [:]
+        let json = TestJSON.decodeObjectIfPresent(bodyData) ?? [:]
 
         let status: Int
         let payload: [String: Any]
@@ -199,7 +156,7 @@ private final class LocalLoopbackMacServer: @unchecked Sendable {
             payload = ["error": "not_found"]
         }
 
-        let responseBody = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+        let responseBody = (try? TestJSON.encodeObject(payload)) ?? Data()
         let statusText = status == 200 ? "OK" : (status == 401 ? "Unauthorized" : "Not Found")
         let headers = "HTTP/1.1 \(status) \(statusText)\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(responseBody.count)\r\nConnection: close\r\n\r\n"
         var raw = Data(headers.utf8)
@@ -239,7 +196,7 @@ private final class FakeBonjourBrowser: MacForwardServiceBrowsing {
 final class MacPairingSettingsTests: XCTestCase {
     private var isolated: IsolatedTestStorage!
     private var hostLocalization: HostLocalizationSnapshot!
-    private var window: UIWindow?
+    private let host = TestWindowHost()
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -248,8 +205,7 @@ final class MacPairingSettingsTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        window?.isHidden = true
-        window = nil
+        host.hide()
         hostLocalization?.restore()
         hostLocalization = nil
         try isolated?.tearDown()
@@ -339,48 +295,34 @@ final class MacPairingSettingsTests: XCTestCase {
         var behavior = "expired"
         var lastSubmittedCode: String?
 
-        let transport = SettingsScriptedMacTransport { request in
+        let transport = ScriptedMacTransport { request in
             if request.url.path() == "/pair/exchange" {
-                let json = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
-                lock.withLock { lastSubmittedCode = json?["code"] as? String }
-                let mode = lock.withLock { behavior }
-                switch mode {
+                lock.withLock { lastSubmittedCode = request.json?["code"] as? String }
+                switch lock.withLock({ behavior }) {
                 case "expired":
-                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                        "ok": false, "errorCode": "expired_code", "errorMessage": "Pairing code expired.",
-                    ])
+                    return ScriptedMacTransport.pairExchangeFailure(
+                        url: request.url, errorCode: "expired_code", errorMessage: "Pairing code expired."
+                    )
                 case "used":
-                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                        "ok": false, "errorCode": "code_already_used", "errorMessage": "Pairing code used.",
-                    ])
+                    return ScriptedMacTransport.pairExchangeFailure(
+                        url: request.url, errorCode: "code_already_used", errorMessage: "Pairing code used."
+                    )
                 case "ok":
-                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                        "ok": true,
-                        "token": "poki_0000000000000010.fixture-manual-token",
-                        "tokenId": "0000000000000010",
-                        "label": "iPhone",
-                        "macName": "Mac Studio",
-                        "mcpPath": "/mcp",
-                    ])
+                    return ScriptedMacTransport.pairExchangeSuccess(
+                        url: request.url,
+                        token: "poki_0000000000000010.fixture-manual-token",
+                        tokenId: "0000000000000010",
+                        label: "iPhone",
+                        macName: "Mac Studio"
+                    )
                 default:
                     throw URLError(.cannotConnectToHost)
                 }
             }
-            let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
-            let method = body?["method"] as? String ?? ""
-            let id = body?["id"] as? Int ?? 1
-            if method == "initialize" {
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                    "jsonrpc": "2.0", "id": id, "result": ["protocolVersion": "2025-06-18", "capabilities": ["tools": [:]]],
-                ])
-            }
-            return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                "jsonrpc": "2.0", "id": id, "result": ["tools": [["name": "list_mac_files"], ["name": "fetch_mac_file"]]],
-            ])
+            return ScriptedMacTransport.mcpProbeResponse(for: request, toolNames: ["list_mac_files", "fetch_mac_file"])
         }
 
-        let voice = VoiceModel(clearTap: { _, _, _ in .clear }, phoneTool: { _, _, _ in ("", false, nil) }, storage: storage)
-        voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: transport))
+        let voice = TestAppFactory.makeVoice(transport: transport, storage: storage)
 
         let existingA = try XCTUnwrap(MacForwardConfig(urlString: "http://192.168.1.50:47210", token: "poki_0000000000000009.fixture-mac-a", label: "Mac A"))
         try MacForwardStore.save(existingA, in: storage)
@@ -462,14 +404,13 @@ final class MacPairingSettingsTests: XCTestCase {
         XCTAssertEqual(createdBrowsers[0].stopCount, 1)
         XCTAssertEqual(discovery.state, .searching)
 
-        let deniedTransport = SettingsScriptedMacTransport { _ in
+        let deniedTransport = ScriptedMacTransport { _ in
             let underlying = NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))
             throw NSError(domain: NSURLErrorDomain, code: URLError.cannotConnectToHost.rawValue, userInfo: [
                 NSUnderlyingErrorKey: underlying,
             ])
         }
-        let voice = VoiceModel(clearTap: { _, _, _ in .clear }, phoneTool: { _, _, _ in ("", false, nil) }, storage: isolated.storage)
-        voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: deniedTransport))
+        let voice = TestAppFactory.makeVoice(transport: deniedTransport, storage: isolated.storage)
 
         let deniedOutcome = await manual.submit(using: voice)
         XCTAssertNil(deniedOutcome)
@@ -479,26 +420,15 @@ final class MacPairingSettingsTests: XCTestCase {
 
         // Local network permission allowed, Bonjour discovered 0 services, manual reachable address still succeeds.
         XCTAssertTrue(discovery.macs.isEmpty)
-        let okTransport = SettingsScriptedMacTransport { request in
+        let okTransport = ScriptedMacTransport { request in
             if request.url.path() == "/pair/exchange" {
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                    "ok": true,
-                    "token": "poki_0000000000000011.fixture-no-bonjour-token",
-                    "macName": "Direct LAN Mac",
-                    "mcpPath": "/mcp",
-                ])
+                return ScriptedMacTransport.pairExchangeSuccess(
+                    url: request.url,
+                    token: "poki_0000000000000011.fixture-no-bonjour-token",
+                    macName: "Direct LAN Mac"
+                )
             }
-            let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
-            let method = body?["method"] as? String ?? ""
-            let id = body?["id"] as? Int ?? 1
-            if method == "initialize" {
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                    "jsonrpc": "2.0", "id": id, "result": ["capabilities": [:]],
-                ])
-            }
-            return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                "jsonrpc": "2.0", "id": id, "result": ["tools": [["name": "list_mac_files"]]],
-            ])
+            return ScriptedMacTransport.mcpProbeResponse(for: request, toolNames: ["list_mac_files"])
         }
         voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: okTransport))
         let directPaired = await manual.submit(using: voice)
@@ -517,36 +447,21 @@ final class MacPairingSettingsTests: XCTestCase {
 
         let lock = NSLock()
         var mode = "connected"
-        let transport = SettingsScriptedMacTransport { request in
-            let current = lock.withLock { mode }
-            switch current {
+        let transport = ScriptedMacTransport { request in
+            switch lock.withLock({ mode }) {
             case "connected":
-                let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
-                let method = body?["method"] as? String ?? ""
-                let id = body?["id"] as? Int ?? 1
-                if method == "initialize" {
-                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                        "jsonrpc": "2.0", "id": id, "result": ["capabilities": [:]],
-                    ])
-                }
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                    "jsonrpc": "2.0", "id": id, "result": ["tools": [
-                        ["name": "list_mac_files"],
-                        ["name": "fetch_mac_file"],
-                        ["name": "transfer_latest_quote"],
-                    ]],
-                ])
+                return ScriptedMacTransport.mcpProbeResponse(
+                    for: request,
+                    toolNames: ["list_mac_files", "fetch_mac_file", "transfer_latest_quote"]
+                )
             case "unauthorized":
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                    "jsonrpc": "2.0", "error": ["code": -32001, "message": "Unauthorized"], "id": NSNull(),
-                ])
+                return ScriptedMacTransport.mcpUnauthorizedResponse(url: request.url)
             default:
                 throw URLError(.cannotConnectToHost)
             }
         }
 
-        let voice = VoiceModel(clearTap: { _, _, _ in .clear }, phoneTool: { _, _, _ in ("", false, nil) }, storage: storage)
-        voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: transport))
+        let voice = TestAppFactory.makeVoice(transport: transport, storage: storage)
 
         let activeTool = MacForwardTool(
             remoteName: "existing_live_tool",
@@ -595,32 +510,22 @@ final class MacPairingSettingsTests: XCTestCase {
         XCTAssertNil(MacForwardStore.load(in: storage), "Orphaned Keychain token without endpoint must be treated as unpaired")
         XCTAssertEqual(MacSettingsHomeRowState.resolve(config: MacForwardStore.load(in: storage), probeState: .idle), .unpaired)
 
-        let transport = SettingsScriptedMacTransport { request in
-            let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
-            let code = body?["code"] as? String ?? ""
+        let transport = ScriptedMacTransport { request in
+            let code = request.json?["code"] as? String ?? ""
             if code == "EXPIRED-CODE" {
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                    "ok": false, "errorCode": "expired_code",
-                ])
+                return ScriptedMacTransport.pairExchangeFailure(url: request.url, errorCode: "expired_code")
             }
             if request.url.host() == "192.168.1.20" {
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                    "ok": true,
-                    "token": "poki_0000000000000014.fixture-token-a",
-                    "macName": "Mac A",
-                    "mcpPath": "/mcp",
-                ])
+                return ScriptedMacTransport.pairExchangeSuccess(
+                    url: request.url, token: "poki_0000000000000014.fixture-token-a", macName: "Mac A"
+                )
             }
-            return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                "ok": true,
-                "token": "poki_0000000000000015.fixture-token-b",
-                "macName": "Mac B",
-                "mcpPath": "/mcp",
-            ])
+            return ScriptedMacTransport.pairExchangeSuccess(
+                url: request.url, token: "poki_0000000000000015.fixture-token-b", macName: "Mac B"
+            )
         }
 
-        let voice = VoiceModel(clearTap: { _, _, _ in .clear }, phoneTool: { _, _, _ in ("", false, nil) }, storage: storage)
-        voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: transport))
+        let voice = TestAppFactory.makeVoice(transport: transport, storage: storage)
 
         let linkA = try XCTUnwrap(URL(string: "poki://pair-mac?url=http%3A%2F%2F192.168.1.20%3A47210&code=AAAA-BBBB-CCCC&name=Mac%20A"))
         let statusA = await voice.handleMacPairingLink(linkA, autoDismissAfter: nil)?.value
@@ -639,7 +544,7 @@ final class MacPairingSettingsTests: XCTestCase {
         let statusB = await voice.handleMacPairingLink(linkB, autoDismissAfter: nil)?.value
         XCTAssertEqual(statusB, .connected(macName: "Mac B"))
 
-        let relaunchedVoice = VoiceModel(clearTap: { _, _, _ in .clear }, phoneTool: { _, _, _ in ("", false, nil) }, storage: storage)
+        let relaunchedVoice = TestAppFactory.makeVoice(storage: storage)
         XCTAssertEqual(relaunchedVoice.observedMacForwardConfig?.displayName, "Mac B")
         XCTAssertEqual(relaunchedVoice.observedMacForwardConfig?.endpoint.displayHost, "192.168.1.21:47210")
 
@@ -652,70 +557,57 @@ final class MacPairingSettingsTests: XCTestCase {
 
     func testSettingsHomeShowsMacRowInHowPokiWorksAndSyncsWithDeepLinkAndProbeStates() async throws {
         let storage = isolated.storage
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage)
+        let app = TestAppFactory.makeApp(storage: storage)
         let chat = ChatModel(app: app)
         defer { app.stopSession() }
 
         let lock = NSLock()
         var probeMode = "ok"
-        let transport = SettingsScriptedMacTransport { request in
+        let transport = ScriptedMacTransport { request in
             if request.url.path() == "/pair/exchange" {
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                    "ok": true,
-                    "token": "poki_0000000000000016.fixture-home-token",
-                    "macName": "mac-studio-home.local:47210",
-                    "mcpPath": "/mcp",
-                ])
+                return ScriptedMacTransport.pairExchangeSuccess(
+                    url: request.url,
+                    token: "poki_0000000000000016.fixture-home-token",
+                    macName: "mac-studio-home.local:47210"
+                )
             }
-            let current = lock.withLock { probeMode }
-            if current == "unauthorized" {
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                    "jsonrpc": "2.0", "error": ["code": -32001, "message": "Unauthorized"], "id": NSNull(),
-                ])
-            }
-            if current == "offline" {
+            switch lock.withLock({ probeMode }) {
+            case "unauthorized":
+                return ScriptedMacTransport.mcpUnauthorizedResponse(url: request.url)
+            case "offline":
                 throw URLError(.cannotConnectToHost)
+            default:
+                return ScriptedMacTransport.mcpProbeResponse(for: request, toolNames: ["list_mac_files"])
             }
-            let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
-            let method = body?["method"] as? String ?? ""
-            let id = body?["id"] as? Int ?? 1
-            if method == "initialize" {
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                    "jsonrpc": "2.0", "id": id, "result": ["capabilities": [:]],
-                ])
-            }
-            return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                "jsonrpc": "2.0", "id": id, "result": ["tools": [["name": "list_mac_files"]]],
-            ])
         }
         app.voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: transport))
 
         AppLocalization.shared.preference = "zh-Hans"
-        let rendered = try show(
+        let rendered = try host.show(
             PokiDetailsView(openSetup: {}, path: .constant(NavigationPath()))
                 .environment(app)
                 .environment(chat)
                 .environment(\.locale, AppLocalization.locale)
         )
-        settle {
-            self.accessibilityElement(identifier: "details.mac", in: rendered) != nil
-                && self.accessibilityElement(identifier: "details.hands", in: rendered) != nil
+        TestWindowHost.settle {
+            TestAccessibility.element(identifier: "details.mac", in: rendered) != nil
+                && TestAccessibility.element(identifier: "details.hands", in: rendered) != nil
         }
 
-        let setupRow = try XCTUnwrap(accessibilityElement(identifier: "details.hands", in: rendered))
-        let macRowUnpaired = try XCTUnwrap(accessibilityElement(identifier: "details.mac", in: rendered))
-        let unpairedTexts = visibleTexts(in: macRowUnpaired)
+        let setupRow = try XCTUnwrap(TestAccessibility.element(identifier: "details.hands", in: rendered))
+        let macRowUnpaired = try XCTUnwrap(TestAccessibility.element(identifier: "details.mac", in: rendered))
+        let unpairedTexts = TestAccessibility.visibleTexts(in: macRowUnpaired)
         XCTAssertTrue(unpairedTexts.contains { $0.contains("Mac") }, "Got: \(unpairedTexts)")
         XCTAssertTrue(unpairedTexts.contains { $0.contains("未配对") }, "Got: \(unpairedTexts)")
 
         // External deep link updates the live Settings Home row immediately without pushing/remounting.
         let link = try XCTUnwrap(URL(string: "poki://pair-mac?url=http%3A%2F%2F192.168.1.42%3A47210&code=K7P9-M2X4-N8Q3"))
         _ = await app.voice.handleMacPairingLink(link, autoDismissAfter: nil)?.value
-        settle {
-            guard let row = self.accessibilityElement(identifier: "details.mac", in: rendered) else { return false }
-            return self.visibleTexts(in: row).contains { $0.contains("mac-studio-home.local:47210") }
+        TestWindowHost.settle {
+            guard let row = TestAccessibility.element(identifier: "details.mac", in: rendered) else { return false }
+            return TestAccessibility.visibleTexts(in: row).contains { $0.contains("mac-studio-home.local:47210") }
         }
-        let macRowPaired = try XCTUnwrap(accessibilityElement(identifier: "details.mac", in: rendered))
+        let macRowPaired = try XCTUnwrap(TestAccessibility.element(identifier: "details.mac", in: rendered))
         XCTAssertLessThanOrEqual(
             macRowPaired.accessibilityFrame.height,
             setupRow.accessibilityFrame.height + 2,
@@ -724,21 +616,21 @@ final class MacPairingSettingsTests: XCTestCase {
 
         lock.withLock { probeMode = "offline" }
         _ = await app.voice.probeMacForwardConnection()
-        settle {
-            guard let row = self.accessibilityElement(identifier: "details.mac", in: rendered) else { return false }
-            return self.visibleTexts(in: row).contains { $0.contains("无法连接") }
+        TestWindowHost.settle {
+            guard let row = TestAccessibility.element(identifier: "details.mac", in: rendered) else { return false }
+            return TestAccessibility.visibleTexts(in: row).contains { $0.contains("无法连接") }
         }
-        let macRowOffline = try XCTUnwrap(accessibilityElement(identifier: "details.mac", in: rendered))
-        XCTAssertTrue(visibleTexts(in: macRowOffline).contains { $0.contains("无法连接") })
+        let macRowOffline = try XCTUnwrap(TestAccessibility.element(identifier: "details.mac", in: rendered))
+        XCTAssertTrue(TestAccessibility.visibleTexts(in: macRowOffline).contains { $0.contains("无法连接") })
 
         lock.withLock { probeMode = "unauthorized" }
         _ = await app.voice.probeMacForwardConnection()
-        settle {
-            guard let row = self.accessibilityElement(identifier: "details.mac", in: rendered) else { return false }
-            return self.visibleTexts(in: row).contains { $0.contains("凭证已失效") }
+        TestWindowHost.settle {
+            guard let row = TestAccessibility.element(identifier: "details.mac", in: rendered) else { return false }
+            return TestAccessibility.visibleTexts(in: row).contains { $0.contains("凭证已失效") }
         }
-        let macRowExpired = try XCTUnwrap(accessibilityElement(identifier: "details.mac", in: rendered))
-        XCTAssertTrue(visibleTexts(in: macRowExpired).contains { $0.contains("凭证已失效") })
+        let macRowExpired = try XCTUnwrap(TestAccessibility.element(identifier: "details.mac", in: rendered))
+        XCTAssertTrue(TestAccessibility.visibleTexts(in: macRowExpired).contains { $0.contains("凭证已失效") })
     }
 
     func testMacSettingsCopyFollowsAllThreeLanguages() {
@@ -806,7 +698,7 @@ final class MacPairingSettingsTests: XCTestCase {
 
     func testScanRePairFailureOnOfflineAndUnauthorizedPagesShowsScanErrorAllowsRescanAndPreservesOriginalMac() async throws {
         let storage = isolated.storage
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage)
+        let app = TestAppFactory.makeApp(storage: storage)
         let chat = ChatModel(app: app)
         defer { app.stopSession() }
 
@@ -814,44 +706,29 @@ final class MacPairingSettingsTests: XCTestCase {
         var probeMode = "offline"
         var exchangeMode = "expired_code"
 
-        let transport = SettingsScriptedMacTransport { request in
+        let transport = ScriptedMacTransport { request in
             if request.url.path() == "/pair/exchange" {
                 switch lock.withLock({ exchangeMode }) {
                 case "expired_code":
-                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                        "ok": false, "errorCode": "expired_code", "errorMessage": "Pairing code expired.",
-                    ])
+                    return ScriptedMacTransport.pairExchangeFailure(
+                        url: request.url, errorCode: "expired_code", errorMessage: "Pairing code expired."
+                    )
                 case "code_already_used":
-                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                        "ok": false, "errorCode": "code_already_used", "errorMessage": "Pairing code already used.",
-                    ])
+                    return ScriptedMacTransport.pairExchangeFailure(
+                        url: request.url, errorCode: "code_already_used", errorMessage: "Pairing code already used."
+                    )
                 default:
-                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                        "ok": true,
-                        "token": "poki_0000000000000021.fixture-mac-b-token",
-                        "macName": "Mac B",
-                        "mcpPath": "/mcp",
-                    ])
+                    return ScriptedMacTransport.pairExchangeSuccess(
+                        url: request.url, token: "poki_0000000000000021.fixture-mac-b-token", macName: "Mac B"
+                    )
                 }
             }
             if request.url.host() == "192.168.1.99" {
-                let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
-                let method = body?["method"] as? String ?? ""
-                let id = body?["id"] as? Int ?? 1
-                if method == "initialize" {
-                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                        "jsonrpc": "2.0", "id": id, "result": ["capabilities": [:]],
-                    ])
-                }
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                    "jsonrpc": "2.0", "id": id, "result": ["tools": [["name": "list_mac_files"]]],
-                ])
+                return ScriptedMacTransport.mcpProbeResponse(for: request, toolNames: ["list_mac_files"])
             }
             switch lock.withLock({ probeMode }) {
             case "unauthorized":
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                    "jsonrpc": "2.0", "error": ["code": -32001, "message": "Unauthorized"], "id": NSNull(),
-                ])
+                return ScriptedMacTransport.mcpUnauthorizedResponse(url: request.url)
             default:
                 throw URLError(.cannotConnectToHost)
             }
@@ -873,30 +750,30 @@ final class MacPairingSettingsTests: XCTestCase {
         // Case 1: State 4a (Unable to Connect / Offline) -> tap Scan QR -> expired code & used code
         _ = await app.voice.probeMacForwardConnection()
         let offlineScanState = MacPairingScanState()
-        let offlineWindow = try show(
+        let offlineWindow = try host.show(
             NavigationStack { MacPairingSettingsView(scanState: offlineScanState).settingsPage() }
                 .environment(app)
                 .environment(chat)
                 .environment(\.locale, AppLocalization.locale)
         )
-        settle {
-            self.accessibilityElement(identifier: "mac.settings.offlineBanner", in: offlineWindow) != nil
-                && self.accessibilityElement(identifier: "mac.settings.scan", in: offlineWindow) != nil
+        TestWindowHost.settle {
+            TestAccessibility.element(identifier: "mac.settings.offlineBanner", in: offlineWindow) != nil
+                && TestAccessibility.element(identifier: "mac.settings.scan", in: offlineWindow) != nil
         }
-        let offlineScanButton = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.scan", in: offlineWindow))
+        let offlineScanButton = try XCTUnwrap(TestAccessibility.element(identifier: "mac.settings.scan", in: offlineWindow))
         XCTAssertTrue(offlineScanButton.accessibilityActivate(), "Scan button on Offline page must activate")
-        settle { offlineScanState.isScannerPresented }
+        TestWindowHost.settle { offlineScanState.isScannerPresented }
         XCTAssertTrue(offlineScanState.isScannerPresented, "Tapping Scan QR on Offline page must open scanner sheet")
 
         offlineScanState.isScannerPresented = false
         await offlineScanState.handleScannedURL(acceptedScanURL, using: app.voice)
-        settle { self.accessibilityElement(identifier: "mac.settings.scanError", in: offlineWindow) != nil }
+        TestWindowHost.settle { TestAccessibility.element(identifier: "mac.settings.scanError", in: offlineWindow) != nil }
 
         let offlineExpiredBanner = try XCTUnwrap(
-            accessibilityElement(identifier: "mac.settings.scanError", in: offlineWindow),
+            TestAccessibility.element(identifier: "mac.settings.scanError", in: offlineWindow),
             "Offline page must display scan error banner when scanned code is expired"
         )
-        let offlineExpiredTexts = visibleTexts(in: offlineExpiredBanner)
+        let offlineExpiredTexts = TestAccessibility.visibleTexts(in: offlineExpiredBanner)
         XCTAssertTrue(offlineExpiredTexts.contains { $0.contains("此配对码已过期") }, "Got: \(offlineExpiredTexts)")
         captureWindow(offlineWindow, named: "r102_offline_scan_expired")
         XCTAssertEqual(MacForwardStore.load(in: storage), originalMacA, "Failed scan on Offline page must preserve Mac A")
@@ -907,80 +784,80 @@ final class MacPairingSettingsTests: XCTestCase {
         )
         XCTAssertFalse(offlineScanState.isPairingFromScan)
 
-        let offlineRescanButton = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.scan", in: offlineWindow))
+        let offlineRescanButton = try XCTUnwrap(TestAccessibility.element(identifier: "mac.settings.scan", in: offlineWindow))
         XCTAssertTrue(offlineRescanButton.accessibilityActivate(), "User must be able to re-scan from Offline page")
-        settle { offlineScanState.isScannerPresented }
+        TestWindowHost.settle { offlineScanState.isScannerPresented }
         XCTAssertTrue(offlineScanState.isScannerPresented)
         XCTAssertNil(offlineScanState.scanError, "Starting a re-scan must clear prior scan error")
 
         lock.withLock { exchangeMode = "code_already_used" }
         offlineScanState.isScannerPresented = false
         await offlineScanState.handleScannedURL(acceptedScanURL, using: app.voice)
-        settle {
-            guard let banner = self.accessibilityElement(identifier: "mac.settings.scanError", in: offlineWindow) else { return false }
-            return self.visibleTexts(in: banner).contains { $0.contains("此配对码已使用") }
+        TestWindowHost.settle {
+            guard let banner = TestAccessibility.element(identifier: "mac.settings.scanError", in: offlineWindow) else { return false }
+            return TestAccessibility.visibleTexts(in: banner).contains { $0.contains("此配对码已使用") }
         }
-        let offlineUsedBanner = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.scanError", in: offlineWindow))
-        XCTAssertTrue(visibleTexts(in: offlineUsedBanner).contains { $0.contains("此配对码已使用") })
+        let offlineUsedBanner = try XCTUnwrap(TestAccessibility.element(identifier: "mac.settings.scanError", in: offlineWindow))
+        XCTAssertTrue(TestAccessibility.visibleTexts(in: offlineUsedBanner).contains { $0.contains("此配对码已使用") })
         XCTAssertEqual(MacForwardStore.load(in: storage), originalMacA)
 
         // Case 2: State 4b (Credentials Expired / HTTP 401) -> tap Scan QR -> used code & expired code, then valid Mac B
         lock.withLock { probeMode = "unauthorized" }
         _ = await app.voice.probeMacForwardConnection()
         let unauthScanState = MacPairingScanState()
-        let unauthWindow = try show(
+        let unauthWindow = try host.show(
             NavigationStack { MacPairingSettingsView(scanState: unauthScanState).settingsPage() }
                 .environment(app)
                 .environment(chat)
                 .environment(\.locale, AppLocalization.locale)
         )
-        settle {
-            self.accessibilityElement(identifier: "mac.settings.unauthorizedBanner", in: unauthWindow) != nil
-                && self.accessibilityElement(identifier: "mac.settings.scan", in: unauthWindow) != nil
+        TestWindowHost.settle {
+            TestAccessibility.element(identifier: "mac.settings.unauthorizedBanner", in: unauthWindow) != nil
+                && TestAccessibility.element(identifier: "mac.settings.scan", in: unauthWindow) != nil
         }
-        let unauthScanButton = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.scan", in: unauthWindow))
+        let unauthScanButton = try XCTUnwrap(TestAccessibility.element(identifier: "mac.settings.scan", in: unauthWindow))
         XCTAssertTrue(unauthScanButton.accessibilityActivate(), "Scan button on Credentials Expired page must activate")
-        settle { unauthScanState.isScannerPresented }
+        TestWindowHost.settle { unauthScanState.isScannerPresented }
         XCTAssertTrue(unauthScanState.isScannerPresented, "Tapping Scan QR on Credentials Expired page must open scanner sheet")
 
         unauthScanState.isScannerPresented = false
         await unauthScanState.handleScannedURL(acceptedScanURL, using: app.voice)
-        settle { self.accessibilityElement(identifier: "mac.settings.scanError", in: unauthWindow) != nil }
+        TestWindowHost.settle { TestAccessibility.element(identifier: "mac.settings.scanError", in: unauthWindow) != nil }
 
         let unauthUsedBanner = try XCTUnwrap(
-            accessibilityElement(identifier: "mac.settings.scanError", in: unauthWindow),
+            TestAccessibility.element(identifier: "mac.settings.scanError", in: unauthWindow),
             "Credentials Expired page must display scan error banner distinct from revoked-token banner"
         )
-        let unauthUsedTexts = visibleTexts(in: unauthUsedBanner)
+        let unauthUsedTexts = TestAccessibility.visibleTexts(in: unauthUsedBanner)
         XCTAssertTrue(unauthUsedTexts.contains { $0.contains("此配对码已使用") }, "Got: \(unauthUsedTexts)")
-        let revokedBanner = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.unauthorizedBanner", in: unauthWindow))
-        XCTAssertTrue(visibleTexts(in: revokedBanner).contains { $0.contains("访问凭证") })
+        let revokedBanner = try XCTUnwrap(TestAccessibility.element(identifier: "mac.settings.unauthorizedBanner", in: unauthWindow))
+        XCTAssertTrue(TestAccessibility.visibleTexts(in: revokedBanner).contains { $0.contains("访问凭证") })
         captureWindow(unauthWindow, named: "r102_unauth_scan_used")
         XCTAssertEqual(MacForwardStore.load(in: storage), originalMacA)
         XCTAssertEqual(try Keychain.read("macForward.bearerToken", storage: storage), Data(originalMacA.token.utf8))
         XCTAssertFalse(unauthScanState.isPairingFromScan)
 
-        let unauthRescanButton = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.scan", in: unauthWindow))
+        let unauthRescanButton = try XCTUnwrap(TestAccessibility.element(identifier: "mac.settings.scan", in: unauthWindow))
         XCTAssertTrue(unauthRescanButton.accessibilityActivate(), "User must be able to re-scan from Credentials Expired page")
-        settle { unauthScanState.isScannerPresented }
+        TestWindowHost.settle { unauthScanState.isScannerPresented }
         XCTAssertTrue(unauthScanState.isScannerPresented)
         XCTAssertNil(unauthScanState.scanError)
 
         lock.withLock { exchangeMode = "expired_code" }
         unauthScanState.isScannerPresented = false
         await unauthScanState.handleScannedURL(acceptedScanURL, using: app.voice)
-        settle {
-            guard let banner = self.accessibilityElement(identifier: "mac.settings.scanError", in: unauthWindow) else { return false }
-            return self.visibleTexts(in: banner).contains { $0.contains("此配对码已过期") }
+        TestWindowHost.settle {
+            guard let banner = TestAccessibility.element(identifier: "mac.settings.scanError", in: unauthWindow) else { return false }
+            return TestAccessibility.visibleTexts(in: banner).contains { $0.contains("此配对码已过期") }
         }
-        let unauthExpiredBanner = try XCTUnwrap(accessibilityElement(identifier: "mac.settings.scanError", in: unauthWindow))
-        XCTAssertTrue(visibleTexts(in: unauthExpiredBanner).contains { $0.contains("此配对码已过期") })
+        let unauthExpiredBanner = try XCTUnwrap(TestAccessibility.element(identifier: "mac.settings.scanError", in: unauthWindow))
+        XCTAssertTrue(TestAccessibility.visibleTexts(in: unauthExpiredBanner).contains { $0.contains("此配对码已过期") })
         XCTAssertEqual(MacForwardStore.load(in: storage), originalMacA)
 
         // Follow-up valid re-scan succeeds, clears error, and switches to Mac B.
         lock.withLock { exchangeMode = "ok" }
         await unauthScanState.handleScannedURL(acceptedScanURL, using: app.voice)
-        settle { self.accessibilityElement(identifier: "mac.settings.toolsCount", in: unauthWindow) != nil }
+        TestWindowHost.settle { TestAccessibility.element(identifier: "mac.settings.toolsCount", in: unauthWindow) != nil }
         XCTAssertNil(unauthScanState.scanError)
         XCTAssertEqual(MacForwardStore.load(in: storage)?.displayName, "Mac B")
         XCTAssertEqual(MacForwardStore.load(in: storage)?.token, "poki_0000000000000021.fixture-mac-b-token")
@@ -1007,7 +884,7 @@ final class MacPairingSettingsTests: XCTestCase {
 
         AppLocalization.shared.preference = "zh-Hans"
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let hostWindow = try XCTUnwrap(scene.windows.first { $0.rootViewController != nil && $0 !== self.window })
+        let hostWindow = try XCTUnwrap(scene.windows.first { $0.rootViewController != nil && $0 !== self.host.window })
         hostWindow.makeKeyAndVisible()
         let rootVC = try XCTUnwrap(hostWindow.rootViewController)
 
@@ -1018,9 +895,7 @@ final class MacPairingSettingsTests: XCTestCase {
         }
 
         func renderHostImage() -> UIImage {
-            UIGraphicsImageRenderer(bounds: hostWindow.bounds).image { _ in
-                hostWindow.drawHierarchy(in: hostWindow.bounds, afterScreenUpdates: true)
-            }
+            TestWindowHost.renderImage(of: hostWindow)
         }
 
         func captureHost(_ name: String) -> UIImage {
@@ -1033,7 +908,7 @@ final class MacPairingSettingsTests: XCTestCase {
 
         // Open Settings via Poki's formal URL entry, then return to Settings Home.
         try await openExternalURL("poki://approvals")
-        await settleAsync(for: 4) {
+        await TestWindowHost.settleAsync(for: 4) {
             rootVC.presentedViewController?.viewIfLoaded?.window != nil
                 && rootVC.presentedViewController?.isBeingPresented == false
         }
@@ -1041,7 +916,7 @@ final class MacPairingSettingsTests: XCTestCase {
         if let nav = findNavigationController(in: settingsVC) {
             nav.popToRootViewController(animated: false)
         }
-        await settleAsync(for: 3) {
+        await TestWindowHost.settleAsync(for: 3) {
             self.recognizedStrings(in: renderHostImage()).contains { $0.text == "Mac" }
         }
         let initialTexts = recognizedStrings(in: renderHostImage())
@@ -1054,7 +929,7 @@ final class MacPairingSettingsTests: XCTestCase {
 
         // 1. Settings Home: pair Mac A via formal external link -> must STAY on Settings Home and show Mac A.
         try await openExternalURL(urlA)
-        await settleAsync(for: 4) {
+        await TestWindowHost.settleAsync(for: 4) {
             MacForwardStore.load(in: .live)?.displayName == "Mac A"
                 && self.recognizedStrings(in: renderHostImage()).contains { $0.text.contains("Mac A") }
         }
@@ -1069,7 +944,7 @@ final class MacPairingSettingsTests: XCTestCase {
 
         // 2. Settings Home: switch Mac A -> Mac B via formal external link -> stays on Settings Home and updates to Mac B.
         try await openExternalURL(urlB)
-        await settleAsync(for: 4) {
+        await TestWindowHost.settleAsync(for: 4) {
             MacForwardStore.load(in: .live)?.displayName == "Mac B"
                 && self.recognizedStrings(in: renderHostImage()).contains { $0.text.contains("Mac B") }
         }
@@ -1081,7 +956,7 @@ final class MacPairingSettingsTests: XCTestCase {
 
         // 3. Settings Home: invalid/expired external link -> stays on Settings Home, shows failure banner, preserves Mac B.
         try await openExternalURL(urlExpired)
-        await settleAsync(for: 4) {
+        await TestWindowHost.settleAsync(for: 4) {
             self.recognizedStrings(in: renderHostImage()).contains { $0.text.contains("已过期") }
         }
         XCTAssertTrue(rootVC.presentedViewController === settingsVC, "Invalid pairing link must keep Settings Home open")
@@ -1111,7 +986,7 @@ final class MacPairingSettingsTests: XCTestCase {
         )
         collectionView.selectItem(at: macIndexPath, animated: false, scrollPosition: [])
         collectionView.delegate?.collectionView?(collectionView, didSelectItemAt: macIndexPath)
-        await settleAsync(for: 4) {
+        await TestWindowHost.settleAsync(for: 4) {
             let texts = self.recognizedStrings(in: renderHostImage()).map(\.text)
             return texts.contains { $0.contains("连接管理") } && texts.contains { $0.contains("3个就绪") }
         }
@@ -1121,7 +996,7 @@ final class MacPairingSettingsTests: XCTestCase {
 
         // 5. Mac Detail Page: switch Mac B -> Mac A via formal external link -> stays on Mac Detail Page and updates to Mac A (2 tools).
         try await openExternalURL(urlA)
-        await settleAsync(for: 4) {
+        await TestWindowHost.settleAsync(for: 4) {
             guard MacForwardStore.load(in: .live)?.displayName == "Mac A" else { return false }
             let texts = self.recognizedStrings(in: renderHostImage()).map(\.text)
             return texts.contains { $0.contains("连接管理") }
@@ -1141,7 +1016,7 @@ final class MacPairingSettingsTests: XCTestCase {
 
         // 6. Mac Detail Page: invalid/expired external link -> stays on Mac Detail Page, shows failure banner, preserves Mac A.
         try await openExternalURL(urlExpired)
-        await settleAsync(for: 4) {
+        await TestWindowHost.settleAsync(for: 4) {
             self.recognizedStrings(in: renderHostImage()).contains { $0.text.contains("已过期") }
         }
         XCTAssertTrue(rootVC.presentedViewController === settingsVC, "Invalid pairing link must keep Mac Detail Page open")
@@ -1160,7 +1035,7 @@ final class MacPairingSettingsTests: XCTestCase {
 
         // 7. Ordinary non-pairing link (`poki://chat`) still closes Settings and returns to Chat.
         try await openExternalURL("poki://chat?text=r101-chat-check")
-        await settleAsync(for: 4) { rootVC.presentedViewController == nil }
+        await TestWindowHost.settleAsync(for: 4) { rootVC.presentedViewController == nil }
         XCTAssertNil(
             rootVC.presentedViewController,
             "Ordinary poki://chat link must retain existing behavior and dismiss Settings to Chat"
@@ -1172,9 +1047,7 @@ final class MacPairingSettingsTests: XCTestCase {
         guard let shotsDir = ProcessInfo.processInfo.environment["POKI_MAC_SHOTS_DIR"] else { return }
         try? FileManager.default.createDirectory(atPath: shotsDir, withIntermediateDirectories: true)
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        let image = UIGraphicsImageRenderer(bounds: target.bounds).image { _ in
-            target.drawHierarchy(in: target.bounds, afterScreenUpdates: true)
-        }
+        let image = TestWindowHost.renderImage(of: target)
         if let png = image.pngData() {
             try? png.write(to: URL(fileURLWithPath: shotsDir).appendingPathComponent("\(name).png"))
         }
@@ -1202,13 +1075,6 @@ final class MacPairingSettingsTests: XCTestCase {
         return nil
     }
 
-    private func settleAsync(for seconds: TimeInterval = 2, until done: () -> Bool) async {
-        let end = Date().addingTimeInterval(seconds)
-        while !done(), Date() < end {
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-    }
-
     private func findNavigationController(in controller: UIViewController) -> UINavigationController? {
         if let nav = controller as? UINavigationController { return nav }
         for child in controller.children {
@@ -1224,54 +1090,37 @@ final class MacPairingSettingsTests: XCTestCase {
         }
 
         let storage = isolated.storage
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage)
+        let app = TestAppFactory.makeApp(storage: storage)
         let chat = ChatModel(app: app)
         defer { app.stopSession() }
 
         let lock = NSLock()
         var mode = "online"
-        let transport = SettingsScriptedMacTransport { request in
+        let transport = ScriptedMacTransport { request in
             let current = lock.withLock { mode }
             if request.url.path() == "/pair/exchange" {
                 switch current {
                 case "expired_code":
-                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                        "ok": false, "errorCode": "expired_code",
-                    ])
+                    return ScriptedMacTransport.pairExchangeFailure(url: request.url, errorCode: "expired_code")
                 case "used_code":
-                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                        "ok": false, "errorCode": "code_already_used",
-                    ])
+                    return ScriptedMacTransport.pairExchangeFailure(url: request.url, errorCode: "code_already_used")
                 case "local_denied":
                     throw NSError(domain: NSURLErrorDomain, code: URLError.cannotConnectToHost.rawValue, userInfo: [
                         NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM)),
                     ])
                 default:
-                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                        "ok": true, "token": "poki_0000000000000017.fixture-ui-token", "macName": "Mac Studio", "mcpPath": "/mcp",
-                    ])
+                    return ScriptedMacTransport.pairExchangeSuccess(
+                        url: request.url, token: "poki_0000000000000017.fixture-ui-token", macName: "Mac Studio"
+                    )
                 }
             }
             switch current {
             case "offline":
                 throw URLError(.cannotConnectToHost)
             case "unauthorized":
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 401, object: [
-                    "jsonrpc": "2.0", "error": ["code": -32001, "message": "Unauthorized"], "id": NSNull(),
-                ])
+                return ScriptedMacTransport.mcpUnauthorizedResponse(url: request.url)
             default:
-                let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
-                let method = body?["method"] as? String ?? ""
-                let id = body?["id"] as? Int ?? 1
-                if method == "initialize" {
-                    return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                        "jsonrpc": "2.0", "id": id, "result": ["capabilities": [:]],
-                    ])
-                }
-                let tools = (1...6).map { ["name": "mac_tool_\($0)"] }
-                return SettingsScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
-                    "jsonrpc": "2.0", "id": id, "result": ["tools": tools],
-                ])
+                return ScriptedMacTransport.mcpProbeResponse(for: request, toolNames: (1...6).map { "mac_tool_\($0)" })
             }
         }
         app.voice.macForward = MacForwardRuntime(client: MacForwardClient(transport: transport))
@@ -1284,27 +1133,22 @@ final class MacPairingSettingsTests: XCTestCase {
             waitFor identifier: String
         ) throws {
             AppLocalization.shared.preference = language
-            let rendered = try show(
+            let rendered = try host.show(
                 view
                     .environment(app)
                     .environment(chat)
                     .environment(\.locale, AppLocalization.locale),
                 style: style
             )
-            settle { self.accessibilityElement(identifier: identifier, in: rendered) != nil }
+            TestWindowHost.settle { TestAccessibility.element(identifier: identifier, in: rendered) != nil }
             XCTAssertNotNil(
-                accessibilityElement(identifier: identifier, in: rendered),
+                TestAccessibility.element(identifier: identifier, in: rendered),
                 "Expected element \(identifier) in \(name)"
             )
             RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-            if let shotsDir {
-                let image = UIGraphicsImageRenderer(bounds: rendered.bounds).image { _ in
-                    rendered.drawHierarchy(in: rendered.bounds, afterScreenUpdates: true)
-                }
-                if let png = image.pngData() {
-                    let out = URL(fileURLWithPath: shotsDir).appendingPathComponent("\(name).png")
-                    try png.write(to: out)
-                }
+            if let shotsDir, let png = TestWindowHost.renderImage(of: rendered).pngData() {
+                let out = URL(fileURLWithPath: shotsDir).appendingPathComponent("\(name).png")
+                try png.write(to: out)
             }
         }
 
@@ -1367,9 +1211,9 @@ final class MacPairingSettingsTests: XCTestCase {
             pushedDetail { MacPairingSettingsView(discovery: deniedDiscovery) },
             style: .light, language: "zh-Hans", name: "detail_localnet_denied_light", waitFor: "mac.settings.localNetworkDenied"
         )
-        if let rootWindow = window {
+        if let rootWindow = host.window {
             XCTAssertFalse(
-                visibleTexts(in: rootWindow).contains("附近Mac"),
+                TestAccessibility.visibleTexts(in: rootWindow).contains("附近Mac"),
                 "Empty Nearby Macs header must be hidden when Local Network permission is denied"
             )
         }
@@ -1451,9 +1295,9 @@ final class MacPairingSettingsTests: XCTestCase {
             pushedDetail { MacPairingSettingsView() },
             style: .dark, language: "zh-Hans", name: "detail_expired_dark", waitFor: "mac.settings.unauthorizedBanner"
         )
-        if let rootWindow = window,
-           let scanButton = accessibilityElement(identifier: "mac.settings.scan", in: rootWindow),
-           let manualButton = accessibilityElement(identifier: "mac.settings.manual", in: rootWindow) {
+        if let rootWindow = host.window,
+           let scanButton = TestAccessibility.element(identifier: "mac.settings.scan", in: rootWindow),
+           let manualButton = TestAccessibility.element(identifier: "mac.settings.manual", in: rootWindow) {
             XCTAssertEqual(
                 scanButton.accessibilityFrame.width,
                 manualButton.accessibilityFrame.width,
@@ -1461,70 +1305,5 @@ final class MacPairingSettingsTests: XCTestCase {
                 "Manual entry button in credentials-expired state must match full primary button width without a disclosure chevron"
             )
         }
-    }
-
-    private func show(_ view: some View, style: UIUserInterfaceStyle = .unspecified) throws -> UIWindow {
-        window?.isHidden = true
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let next = UIWindow(windowScene: scene)
-        next.frame = scene.screen.bounds
-        next.overrideUserInterfaceStyle = style
-        next.rootViewController = UIHostingController(rootView: view.environment(\.accessibilityEnabled, true))
-        next.makeKeyAndVisible()
-        next.layoutIfNeeded()
-        UIAccessibility.post(notification: .screenChanged, argument: next.rootViewController?.view)
-        self.window = next
-        return next
-    }
-
-    private func settle(for seconds: TimeInterval = 2, until done: () -> Bool) {
-        let end = Date().addingTimeInterval(seconds)
-        while !done(), Date() < end {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-    }
-
-    private func accessibilityElement(identifier: String, in root: NSObject) -> NSObject? {
-        var pending = [root]
-        var visited = Set<ObjectIdentifier>()
-        let selector = NSSelectorFromString("accessibilityIdentifier")
-        while let item = pending.popLast() {
-            guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
-            let id = item.responds(to: selector) ? item.perform(selector)?.takeUnretainedValue() as? String : nil
-            if id == identifier { return item }
-            if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
-            if let children = item.accessibilityElements {
-                pending.append(contentsOf: children.compactMap { $0 as? NSObject })
-            }
-            let count = item.accessibilityElementCount()
-            if count > 0 && count < 1000 {
-                for index in 0..<count {
-                    if let child = item.accessibilityElement(at: index) as? NSObject { pending.append(child) }
-                }
-            }
-        }
-        return nil
-    }
-
-    private func visibleTexts(in root: NSObject) -> [String] {
-        var pending = [root]
-        var visited = Set<ObjectIdentifier>()
-        var result: [String] = []
-        while let item = pending.popLast() {
-            guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
-            if let label = item.accessibilityLabel, !label.isEmpty { result.append(label) }
-            if let uiLabel = item as? UILabel, let text = uiLabel.text, !text.isEmpty { result.append(text) }
-            if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
-            if let children = item.accessibilityElements {
-                pending.append(contentsOf: children.compactMap { $0 as? NSObject })
-            }
-            let count = item.accessibilityElementCount()
-            if count > 0 && count < 1000 {
-                for index in 0..<count {
-                    if let child = item.accessibilityElement(at: index) as? NSObject { pending.append(child) }
-                }
-            }
-        }
-        return result
     }
 }
