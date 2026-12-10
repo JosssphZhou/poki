@@ -109,8 +109,10 @@ enum ModelProvider: String, CaseIterable, Identifiable, Sendable {
             ChatModelChoice(id: "deepseek-flash", name: "DeepSeek V4.1 Flash"),
             ChatModelChoice(id: "deepseek-v4-pro", name: AppLocalization.text(LocalizedStringResource("DeepSeek V4 Pro (no screenshots)"))),
         ]
-        // pi's google provider (Gemini API), both reading screenshots.
+        // pi's google provider (Gemini API), all reading screenshots.
         case .gemini: [
+            ChatModelChoice(id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen"),
+            ChatModelChoice(id: "gemini-4-carbon", name: "Gemini 4 Carbon"),
             ChatModelChoice(id: "gemini-3.8-flash", name: "Gemini 3.8 Flash"),
             ChatModelChoice(id: "gemini-4-argon", name: "Gemini 4 Argon"),
         ]
@@ -119,6 +121,7 @@ enum ModelProvider: String, CaseIterable, Identifiable, Sendable {
             ChatModelChoice(id: "anthropic/claude-sonnet-5.5", name: "Claude Sonnet 5.5 (OpenRouter)"),
             ChatModelChoice(id: "anthropic/claude-opus-5.5", name: "Claude Opus 5.5 (OpenRouter)"),
             ChatModelChoice(id: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol (OpenRouter)"),
+            ChatModelChoice(id: "openai/gpt-6.2-astra", name: "GPT-6.2 Astra (OpenRouter)"),
             ChatModelChoice(id: "openai/gpt-6.1-sol", name: "GPT-6.1 Sol (OpenRouter)"),
             ChatModelChoice(id: "google/gemini-3.8-flash", name: "Gemini 3.8 Flash (OpenRouter)"),
         ]
@@ -136,7 +139,7 @@ enum ModelProvider: String, CaseIterable, Identifiable, Sendable {
         case .anthropic: AppLocalization.text(LocalizedStringResource("Create a key at console.anthropic.com, then paste it here. On a Claude Max or Team plan, first claim your plan’s monthly API credits in claude.ai › Settings › Billing, so the key uses them."))
         case .openai: AppLocalization.text(LocalizedStringResource("Create a key at platform.openai.com, then paste it here."))
         case .deepseek: AppLocalization.text(LocalizedStringResource("Create a key at platform.deepseek.com, then paste it here."))
-        case .gemini: AppLocalization.text(LocalizedStringResource("Create a key at aistudio.google.com, then paste it here."))
+        case .gemini: AppLocalization.text(LocalizedStringResource("Create a key at aistudio.google.com, then paste it here. The free tier works right away (65k TPM; data may be used to improve Google products). Google AI Pro and Ultra plans include $10 to $100 in monthly API credits in AI Studio (activate billing with a $5 prepayment; paid-tier data is not used to train models)."))
         case .openrouter: AppLocalization.text(LocalizedStringResource("Create a key at openrouter.ai/keys, then paste it here."))
         case .custom: AppLocalization.text(LocalizedStringResource("Any server that speaks the OpenAI Responses API or chat completions API. Poki sends the key, if any, only to this service’s addresses."))
         default: ""
@@ -145,11 +148,14 @@ enum ModelProvider: String, CaseIterable, Identifiable, Sendable {
 
     /// Each custom provider's own model, as the chat names it.
     static func customChoices(_ providers: [CustomProvider]) -> [ChatModelChoice] {
-        providers.compactMap { provider in
-            let model = provider.model.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !model.isEmpty, provider.primary != nil else { return nil }
-            return ChatModelChoice(id: CustomProviders.choiceID(provider.id, model),
-                                   name: CustomProviders.choiceName(provider, model, among: providers.count))
+        providers.flatMap { provider -> [ChatModelChoice] in
+            guard provider.primary != nil else { return [] }
+            let models = ([provider.model] + (provider.added ?? [])).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return models.map {
+                ChatModelChoice(id: CustomProviders.choiceID(provider.id, $0),
+                                name: CustomProviders.choiceName(provider, $0, among: providers.count),
+                                shortName: ChatModelChoice.stripProviderPrefix(from: $0))
+            }
         }
     }
 
@@ -259,6 +265,63 @@ enum ModelProvider: String, CaseIterable, Identifiable, Sendable {
 struct ChatModelChoice: Hashable, Identifiable, Sendable {
     var id: String
     var name: String
+    var shortName: String
+
+    init(id: String, name: String, shortName: String? = nil) {
+        self.id = id
+        self.name = name
+        self.shortName = shortName ?? Self.stripProviderPrefix(from: name)
+    }
+
+    static func stripProviderPrefix(from rawName: String) -> String {
+        var value = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return rawName }
+
+        let openRouterSuffix = " (OpenRouter)"
+        if value.hasSuffix(openRouterSuffix) {
+            let stripped = String(value.dropLast(openRouterSuffix.count)).trimmingCharacters(in: .whitespaces)
+            if !stripped.isEmpty { value = stripped }
+        }
+
+        if let slash = value.lastIndex(of: "/") {
+            let prefix = value[..<slash]
+            let tail = value[value.index(after: slash)...].trimmingCharacters(in: .whitespaces)
+            if !prefix.isEmpty, !prefix.contains(where: \.isWhitespace), !tail.isEmpty {
+                value = tail
+            }
+        }
+
+        let prefixes = [
+            "chatgpt ",
+            "openai ",
+            "anthropic ",
+            "google ",
+            "gpt-",
+            "gpt ",
+            "claude ",
+            "claude-",
+            "gemini ",
+            "gemini-",
+            "deepseek ",
+            "deepseek-",
+        ]
+        var changed = true
+        while changed {
+            changed = false
+            let lower = value.lowercased()
+            for prefix in prefixes {
+                if lower.hasPrefix(prefix) {
+                    let stripped = String(value.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                    if !stripped.isEmpty {
+                        value = stripped
+                        changed = true
+                        break
+                    }
+                }
+            }
+        }
+        return value
+    }
 }
 
 /// The owner's keys and the ChatGPT sign-in, in this iPhone's keychain (the relay key's service, one
@@ -409,13 +472,24 @@ enum ModelKeys {
     static var hasUsableKey: Bool { hasUsableKey(in: .live) }
 
     static func hasUsableKey(in storage: PokiStorage = .live) -> Bool {
+        let cacheKey = SnapshotCache.key(for: storage)
+        if let hit = SnapshotCache.hasUsableKey(for: cacheKey) { return hit }
         let provider = selectedProvider(in: storage)
+        let result: Bool
         if provider == .custom {
-            guard let chosen = CustomProviders.parse(selectedModel(in: storage)), let custom = CustomProviders.provider(chosen.provider, storage: storage) else { return false }
-            return custom.primary != nil
+            if let chosen = CustomProviders.parse(selectedModel(in: storage)),
+               let custom = CustomProviders.provider(chosen.provider, storage: storage) {
+                result = custom.primary != nil
+            } else {
+                result = false
+            }
+        } else if provider == .chatgpt {
+            result = ChatGPTAccount.isSignedIn(storage: storage)
+        } else {
+            result = provider.wired && hasKey(provider, storage: storage)
         }
-        if provider == .chatgpt { return ChatGPTAccount.isSignedIn(storage: storage) }
-        return provider.wired && hasKey(provider, storage: storage)
+        SnapshotCache.setHasUsableKey(result, for: cacheKey)
+        return result
     }
 
     static var selectedProvider: ModelProvider {
@@ -457,6 +531,7 @@ enum ModelKeys {
         if provider == .custom, let chosen = CustomProviders.parse(value) {
             storage.defaults.set(chosen.provider.uuidString, forKey: CustomProviders.selectedKey)
         }
+        SnapshotCache.invalidate()
     }
 
     static func choose(_ provider: ModelProvider, model id: String, in storage: PokiStorage) {
@@ -470,7 +545,12 @@ enum ModelKeys {
 
     static func selectedAccountName(in storage: PokiStorage = .live) -> String {
         let provider = selectedProvider(in: storage)
-        return provider == .custom ? (CustomProviders.current(in: storage)?.displayName ?? provider.name) : provider.name
+        guard provider == .custom else { return provider.name }
+        if let parsed = CustomProviders.parse(selectedModel(in: storage)),
+           let custom = CustomProviders.provider(parsed.provider, storage: storage) {
+            return custom.displayName
+        }
+        return CustomProviders.current(in: storage)?.displayName ?? provider.name
     }
 
     static var selectedModelName: String { selectedModelName(in: .live) }
@@ -481,10 +561,148 @@ enum ModelKeys {
         return ModelCatalog.all(provider, storage: storage).first { $0.id == model }?.name ?? model
     }
 
+    static var selectedShortModelName: String { selectedShortModelName(in: .live) }
+
+    static func selectedShortModelName(in storage: PokiStorage = .live) -> String {
+        let cacheKey = SnapshotCache.key(for: storage)
+        if let hit = SnapshotCache.shortModelName(for: cacheKey) { return hit }
+        let provider = selectedProvider(in: storage)
+        let model = selectedModel(in: storage)
+        let shortName = bareShortModelName(provider: provider, model: model, in: storage)
+        let resolved: String
+        if hasAmbiguousShortModelName(shortName, for: provider, model: model, in: storage) {
+            let account = selectedAccountName(in: storage)
+            resolved = account.isEmpty ? shortName : "\(shortName) (\(account))"
+        } else {
+            resolved = shortName
+        }
+        SnapshotCache.setShortModelName(resolved, for: cacheKey)
+        return resolved
+    }
+
+    private static func bareShortModelName(provider: ModelProvider, model: String, in storage: PokiStorage) -> String {
+        if let choice = ModelCatalog.all(provider, storage: storage).first(where: { $0.id == model }) {
+            return choice.shortName
+        }
+        if provider == .custom, let parsed = CustomProviders.parse(model) {
+            return ChatModelChoice.stripProviderPrefix(from: parsed.model)
+        }
+        return ChatModelChoice.stripProviderPrefix(from: model)
+    }
+
+    private static func hasAmbiguousShortModelName(
+        _ shortName: String,
+        for provider: ModelProvider,
+        model: String,
+        in storage: PokiStorage
+    ) -> Bool {
+        let needle = shortName.lowercased()
+        let selectedCustomID = provider == .custom ? CustomProviders.parse(model)?.provider : nil
+        let validCustomIDs = Set(CustomProviders.all(in: storage).filter { $0.primary != nil }.map(\.id))
+        for other in ModelProvider.allCases where ModelAccounts.canChat(other) {
+            if other == .custom {
+                guard !validCustomIDs.isEmpty else { continue }
+                for choice in ModelCatalog.available(.custom, storage: storage) {
+                    guard let parsed = CustomProviders.parse(choice.id),
+                          validCustomIDs.contains(parsed.provider),
+                          parsed.provider != selectedCustomID else { continue }
+                    if choice.shortName.lowercased() == needle { return true }
+                }
+            } else if other != provider,
+                      ModelCatalog.available(other, storage: storage).contains(where: { $0.shortName.lowercased() == needle }),
+                      ModelAccounts.isSetUp(other, storage: storage) {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Bumped on every change, so views that read keys can redraw; `changed` is posted too (ask_poki is
     /// listed for outside agents only while a model is set up).
-    nonisolated(unsafe) static var saved = 0 { didSet { NotificationCenter.default.post(name: changed, object: nil) } }
+    private static let savedLock = NSLock()
+    nonisolated(unsafe) private static var _saved = 0
+    static var saved: Int {
+        get { savedLock.withLock { _saved } }
+        set {
+            savedLock.withLock { _saved = newValue }
+            SnapshotCache.invalidate()
+            if Thread.isMainThread {
+                NotificationCenter.default.post(name: changed, object: nil)
+            } else {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: changed, object: nil)
+                }
+            }
+        }
+    }
     static let changed = Notification.Name("PokiModelKeysChanged")
+
+    private enum SnapshotCache {
+        struct Key: Hashable {
+            let service: String
+            let defaultsID: ObjectIdentifier
+            let saved: Int
+            let providerRaw: String?
+            let modelRaw: String?
+            let customSelected: String?
+            let customData: Data?
+        }
+
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var usableKeys: [Key: Bool] = [:]
+        nonisolated(unsafe) private static var shortNames: [Key: String] = [:]
+        private static let observer: NSObjectProtocol = NotificationCenter.default.addObserver(
+            forName: ModelKeys.changed,
+            object: nil,
+            queue: nil
+        ) { _ in
+            invalidate()
+        }
+
+        static func key(for storage: PokiStorage) -> Key {
+            _ = observer
+            let providerRaw = storage.defaults.string(forKey: "chat.provider")
+            let providerKey = providerRaw ?? ModelProvider.anthropic.rawValue
+            return Key(
+                service: storage.keychainService,
+                defaultsID: ObjectIdentifier(storage.defaults),
+                saved: ModelKeys.saved,
+                providerRaw: providerRaw,
+                modelRaw: storage.defaults.string(forKey: "chat.model.\(providerKey)"),
+                customSelected: storage.defaults.string(forKey: CustomProviders.selectedKey),
+                customData: storage.defaults.data(forKey: CustomProviders.storeKey)
+            )
+        }
+
+        static func hasUsableKey(for key: Key) -> Bool? {
+            lock.withLock { usableKeys[key] }
+        }
+
+        static func setHasUsableKey(_ value: Bool, for key: Key) {
+            lock.withLock {
+                if usableKeys.count > 16 { usableKeys.removeAll(keepingCapacity: true) }
+                usableKeys[key] = value
+            }
+        }
+
+        static func shortModelName(for key: Key) -> String? {
+            lock.withLock { shortNames[key] }
+        }
+
+        static func setShortModelName(_ value: String, for key: Key) {
+            lock.withLock {
+                if shortNames.count > 16 { shortNames.removeAll(keepingCapacity: true) }
+                shortNames[key] = value
+            }
+        }
+
+        static func invalidate() {
+            lock.withLock {
+                usableKeys.removeAll(keepingCapacity: true)
+                shortNames.removeAll(keepingCapacity: true)
+            }
+        }
+    }
 }
 
 /// The credential pi sends for a provider: the key, or for ChatGPT the signed-in access token, refreshed

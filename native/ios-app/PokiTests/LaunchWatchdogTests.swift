@@ -7,44 +7,37 @@ import XCTest
 
 @MainActor
 final class LaunchWatchdogTests: XCTestCase {
-    private var folder: URL!
+    private var env: IsolatedDefaultsSuite!
     private var routineFolder: URL!
     private var ddiBackup: URL?
-    private var defaults: UserDefaults!
-    private var savedModelSettings: [String: Any?] = [:]
-    private var savedModelSetup: (relay: String?, enabled: Any?, setup: SetupState)?
-    private let suite = "LaunchWatchdogTests"
-    private static let modelSettingKeys = ["chat.provider", "chat.customURL", "chat.customModel", "custom.providers", "chat.customProvider", "chat.model.custom"]
+    private var seededDDI: URL?
+    private var defaultsSnapshot: DefaultsSnapshot?
+    private var savedSetup: SetupState?
+    private var folder: URL { env.folder! }
+    private var defaults: UserDefaults { env.defaults }
+    private static let modelSettingKeys = [
+        "chat.provider", "chat.customURL", "chat.customModel",
+        "custom.providers", "chat.customProvider", "chat.model.custom",
+        "relayAddress", "relayEnabled",
+    ]
 
     override func setUp() async throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("LaunchWatchdogTests-\(UUID().uuidString)", isDirectory: true)
+        env = try IsolatedDefaultsSuite(prefix: "LaunchWatchdogTests", withFolder: true)
         routineFolder = FileManager.default.temporaryDirectory.appendingPathComponent("LaunchWatchdogRoutines-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: routineFolder, withIntermediateDirectories: true)
-        UserDefaults().removePersistentDomain(forName: suite)
-        defaults = UserDefaults(suiteName: suite)
-        for key in Self.modelSettingKeys { savedModelSettings[key] = UserDefaults.standard.object(forKey: key) }
-        savedModelSetup = (UserDefaults.standard.string(forKey: "relayAddress"),
-                           UserDefaults.standard.object(forKey: "relayEnabled"),
-                           SetupState.load())
+        defaultsSnapshot = DefaultsSnapshot(keys: Self.modelSettingKeys)
+        savedSetup = SetupState.load()
     }
 
     override func tearDown() async throws {
-        try? FileManager.default.removeItem(at: folder)
+        env?.tearDown()
+        env = nil
         try? FileManager.default.removeItem(at: routineFolder)
-        UserDefaults().removePersistentDomain(forName: suite)
-        for key in Self.modelSettingKeys { UserDefaults.standard.set(savedModelSettings[key] ?? nil, forKey: key) }
-        if let savedModelSetup {
-            UserDefaults.standard.set(savedModelSetup.relay, forKey: "relayAddress")
-            UserDefaults.standard.set(savedModelSetup.enabled, forKey: "relayEnabled")
-            savedModelSetup.setup.save()
-        }
-        if let ddiBackup {
-            let ddi = AppFiles.ddiDirectory
-            try? FileManager.default.removeItem(at: ddi)
-            try? FileManager.default.moveItem(at: ddiBackup, to: ddi)
-            self.ddiBackup = nil
-        }
+        defaultsSnapshot?.restore()
+        defaultsSnapshot = nil
+        savedSetup?.save()
+        savedSetup = nil
+        try restoreDiskImageFixture()
     }
 
     private func seedLargeHistory(count: Int, archivedCount: Int, entriesPerSession: Int, callsPerSession: Int) throws {
@@ -124,18 +117,51 @@ final class LaunchWatchdogTests: XCTestCase {
             "notes": [Any](),
             "runs": [Any](),
         ]
-        let data = try JSONSerialization.data(withJSONObject: payload)
+        let data = try TestJSON.encodeObject(payload)
         try data.write(to: backupDir.appendingPathComponent(RoutineStore.backupName))
         return RoutineStore(url: routineFolder.appendingPathComponent("memory.json"), backupDirectory: backupDir)
     }
 
-    private func seedDiskImageFixture(imageBytesCount: Int = 80 * 1024 * 1024) throws {
-        let ddi = AppFiles.ddiDirectory
+    private func restoreDiskImageFixture() throws {
+        if let ddi = seededDDI {
+            if FileManager.default.fileExists(atPath: ddi.path) {
+                try FileManager.default.removeItem(at: ddi)
+            }
+            if let ddiBackup {
+                try FileManager.default.moveItem(at: ddiBackup, to: ddi)
+                self.ddiBackup = nil
+            }
+            seededDDI = nil
+        }
+    }
+
+    func testDiskImageFixtureRestoresBothAbsentAndExistingDirectories() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ddi = root.appendingPathComponent("ddi")
+        defer { try? restoreDiskImageFixture() }
+
+        try seedDiskImageFixture(imageBytesCount: 16, at: ddi)
+        try restoreDiskImageFixture()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ddi.path), "A previously absent directory must stay absent")
+
+        try FileManager.default.createDirectory(at: ddi, withIntermediateDirectories: true)
+        let original = Data("original disk image fixture".utf8)
+        try original.write(to: ddi.appendingPathComponent("sentinel"))
+        try seedDiskImageFixture(imageBytesCount: 16, at: ddi)
+        try restoreDiskImageFixture()
+        XCTAssertEqual(try Data(contentsOf: ddi.appendingPathComponent("sentinel")), original)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: ddi.path), ["sentinel"])
+    }
+
+    private func seedDiskImageFixture(imageBytesCount: Int = 80 * 1024 * 1024, at ddi: URL = AppFiles.ddiDirectory) throws {
         if FileManager.default.fileExists(atPath: ddi.path) {
             let backup = FileManager.default.temporaryDirectory.appendingPathComponent("ddi-backup-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.moveItem(at: ddi, to: backup)
             ddiBackup = backup
         }
+        seededDDI = ddi
         try FileManager.default.createDirectory(at: ddi, withIntermediateDirectories: true)
 
         let payloads: [(key: String, path: String, data: Data)] = [
@@ -176,7 +202,7 @@ final class LaunchWatchdogTests: XCTestCase {
         let store = SessionStore.launchStore(folder: folder, defaults: defaults)
         let shortcutStore = HomeShortcutStore()
         shortcutStore.refreshInBackground(sessions: store.sessions, routines: { routineStore.routines })
-        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: FakeAutomation())
+        let model = TestAppFactory.makeApp(automation: FakeAutomation())
         let chat = ChatModel(app: model, store: store)
         let tStartupInit = ContinuousClock.now - t0
 
@@ -246,7 +272,7 @@ final class LaunchWatchdogTests: XCTestCase {
     func testStartSessionWhileDiskImageCheckIsRunningDoesNotMisreportOrOverwriteDDI() async throws {
         try seedDiskImageFixture()
 
-        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: FakeAutomation(), requiresDiskImageCheck: true)
+        let model = TestAppFactory.makeApp(automation: FakeAutomation(), requiresDiskImageCheck: true)
         defer { model.stopSession() }
         model.setup.loopback = .proxy
         XCTAssertTrue(model.setRelay("https://relay.invalid"))
@@ -355,7 +381,7 @@ final class LaunchWatchdogTests: XCTestCase {
 
         // 1. Typing a draft before initial load finishes must not be clobbered by restoreLatestIfUntouched().
         let draftStore = SessionStore.launchStore(folder: folder, defaults: defaults)
-        let draftModel = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: FakeAutomation())
+        let draftModel = TestAppFactory.makeApp(automation: FakeAutomation())
         defer { draftModel.stopSession() }
         let draftChat = ChatModel(app: draftModel, store: draftStore)
         let initialDraftSessionID = draftChat.sessionID
@@ -366,7 +392,7 @@ final class LaunchWatchdogTests: XCTestCase {
         // 2. Sending a normal message before initial batch loads must restore the <12h chat rather than fork a new session.
         let sendStore = SessionStore.launchStore(folder: folder, defaults: defaults)
         XCTAssertFalse(sendStore.isInitialReady)
-        let sendModel = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: FakeAutomation())
+        let sendModel = TestAppFactory.makeApp(automation: FakeAutomation())
         defer { sendModel.stopSession() }
         let sendChat = ChatModel(app: sendModel, store: sendStore)
         sendChat.send("And check storage")
@@ -376,7 +402,7 @@ final class LaunchWatchdogTests: XCTestCase {
         // 3. Sending a continuation request before full load completes must wait for all sessions and resume the older stopped task.
         let contStore = SessionStore.launchStore(folder: folder, defaults: defaults)
         XCTAssertFalse(contStore.isLoaded)
-        let contModel = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: FakeAutomation())
+        let contModel = TestAppFactory.makeApp(automation: FakeAutomation())
         defer { contModel.stopSession() }
         let contChat = ChatModel(app: contModel, store: contStore)
         contChat.send("继续 Inspect Safari preferences")
@@ -387,7 +413,7 @@ final class LaunchWatchdogTests: XCTestCase {
         try? FileManager.default.removeItem(at: recentURL)
         let genericStore = SessionStore.launchStore(folder: folder, defaults: defaults)
         XCTAssertFalse(genericStore.isLoaded)
-        let genericModel = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: FakeAutomation())
+        let genericModel = TestAppFactory.makeApp(automation: FakeAutomation())
         defer { genericModel.stopSession() }
         let genericChat = ChatModel(app: genericModel, store: genericStore)
         genericChat.send("继续")

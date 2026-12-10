@@ -19,10 +19,96 @@ final class SetupSettingsTests: XCTestCase {
         XCTAssertEqual(settingsURL(for: nil)?.absoluteString, UIApplication.openSettingsURLString)
     }
 
-    /// R1: Settings › Setup must not repeat the six entries that already live on the Settings home page.
     @MainActor
-    func testSetupSettingsPageOmitsSettingsHomeDuplicateEntries() async throws {
-        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+    func testPairingDoesNotHandOffToSettingsWithoutAWorkingConnection() async {
+        let model = TestAppFactory.makeApp()
+        model.loopback.simulate(.noAnswer)
+
+        let started = await model.startPairing()
+
+        XCTAssertFalse(started)
+        XCTAssertFalse(model.pairingUnderWay)
+        XCTAssertNil(model.guiding)
+        guard case .failed(let advice)? = model.pairing else { return XCTFail("Expected inline pairing guidance") }
+        XCTAssertEqual(advice, AppLocalization.text(LocalizedStringResource("Enable a local connection in Setup and wait for the connection check to pass, then try pairing again.")))
+    }
+
+    @MainActor
+    func testImportAfterFailedPairingShowsSavedFileWithoutRetryOrVerification() async throws {
+        let isolated = try IsolatedTestStorage(prefix: "SetupSettingsTests")
+        let storage = isolated.storage
+        let path = isolated.pairingFileURL
+        defer {
+            SetupVault.forget(storage: storage)
+            try? isolated.tearDown()
+        }
+
+        let model = TestAppFactory.makeApp(storage: storage)
+        model.loopback.simulate(.noAnswer)
+        _ = await model.startPairing()
+        guard case .failed? = model.pairing else { return XCTFail("Expected a failed pairing attempt") }
+
+        XCTAssertThrowsError(try model.importPairingFile(Data(), how: "fixture"))
+        guard case .failed? = model.pairing else { return XCTFail("Invalid imports must not clear the failure") }
+
+        let record: [String: Any] = ["identifier": "fixture", "public_key": Data(repeating: 1, count: 32),
+                                     "private_key": Data(repeating: 2, count: 32)]
+        let data = try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
+        try model.importPairingFile(data, how: "fixture")
+
+        XCTAssertNil(model.pairing)
+        XCTAssertEqual(try Data(contentsOf: path), data)
+        XCTAssertNil(model.pairingVerifiedAt, "Saving a valid file format does not verify it with the phone")
+
+        let elements = try await renderElements(
+            NavigationStack { SetupStepPage(step: .pairing).settingsPage() }
+                .environment(model),
+            waitForLabelContaining: "Pairing File Saved"
+        )
+        let labels = elements.compactMap(\.accessibilityLabel)
+        XCTAssertTrue(labels.contains { $0.contains("Not Verified Yet") })
+        XCTAssertFalse(labels.contains { $0.contains("Try Again") })
+    }
+
+    @MainActor
+    func testSetupAndPairingCompletionNeverShowTaskStandby() {
+        let controller = ActivityController()
+        controller.canStart = { false }
+        controller.update { $0.phase = .setup; $0.headline = "Setting up Poki" }
+        XCTAssertEqual(controller.state.face.content, String(activity: "Setting up Poki"))
+        XCTAssertNil(controller.state.face.subtitle)
+
+        controller.update { $0.phase = .pairing; $0.headline = "Pair in Settings" }
+        controller.update { $0.phase = .idle; $0.headline = "Paired" }
+        let finished = controller.state.face
+        XCTAssertEqual(finished.content, String(activity: "Pairing complete"))
+        XCTAssertEqual(finished.subtitle, String(activity: "Return to Poki to continue."))
+        XCTAssertNil(finished.event)
+
+        controller.update { $0.headline = "Waiting for agent" }
+        XCTAssertEqual(controller.state.face.subtitle, String(activity: "Runner on. Waiting for the agent."))
+    }
+
+    @MainActor
+    func testPairingCodeIsShownOnceWhenNoLiveActivityCanStart() {
+        let activity = ActivityController()
+        activity.canStart = { false }
+        activity.start(deviceName: "Test iPhone")
+        var notices: [String] = []
+
+        activity.showPairingCode("123456") { notices.append($0) }
+        activity.showPairingCode("123456") { notices.append($0) }
+
+        XCTAssertEqual(activity.state.pin, "123456")
+        XCTAssertEqual(notices, ["123456"])
+    }
+
+    /// Settings › Setup is the whole setup list on purpose (build 72 parity, the owner's choice on
+    /// Nov 24 2026): the required steps and Guide Me, then the features with their state, even where
+    /// the Settings home has a row for the same page.
+    @MainActor
+    func testSetupSettingsPageListsTheWholeSetup() async throws {
+        let model = TestAppFactory.makeApp()
         let chat = ChatModel(app: model)
         let elements = try await renderElements(
             NavigationStack { SetupSettingsPage(path: .constant(NavigationPath())) }
@@ -33,11 +119,8 @@ final class SetupSettingsTests: XCTestCase {
         let labels = elements.compactMap(\.accessibilityLabel)
         XCTAssertTrue(labels.contains { $0.contains("Required Steps") }, "Required Steps card must stay on Setup; saw \(labels)")
         XCTAssertTrue(labels.contains { $0.contains("Guide Me") }, "Guide Me must stay on Setup; saw \(labels)")
-        for duplicate in ["Accounts", "Screen History", "Memory", "Dictation", "Notifications", "External Connections"] {
-            XCTAssertFalse(
-                labels.contains { $0.contains(duplicate) },
-                "Settings › Setup must not duplicate Settings home entry '\(duplicate)'; saw \(labels)"
-            )
+        for feature in ["Screen History", "Memory"] {
+            XCTAssertTrue(labels.contains { $0.contains(feature) }, "Setup must list \(feature); saw \(labels)")
         }
         // Settings home's Notifications row requests system authorization first while undetermined,
         // and opens iOS Settings once already decided.
@@ -46,23 +129,10 @@ final class SetupSettingsTests: XCTestCase {
         XCTAssertEqual(NotificationPermissionAction.forStatus(.authorized, openSettingsWhenAuthorized: true), .openSystemSettings)
     }
 
-    /// R2: The loopback shortcut section lives inside the loopback step page and is not repeated on Settings › Setup.
+    /// The loopback step page keeps its Loopback Shortcut section, whichever way it is opened.
     @MainActor
-    func testLoopbackShortcutAppearsOnlyInsideLoopbackStepPage() async throws {
-        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
-        let chat = ChatModel(app: model)
-        let setupElements = try await renderElements(
-            NavigationStack { SetupSettingsPage(path: .constant(NavigationPath())) }
-                .environment(model)
-                .environment(chat),
-            waitForLabelContaining: "Guide Me"
-        )
-        let setupLabels = setupElements.compactMap(\.accessibilityLabel)
-        XCTAssertFalse(
-            setupLabels.contains { $0.contains("Set It Up Step by Step") || $0.contains("How It Is Set Up") || $0.contains("Poki Loopback Shortcut") },
-            "Settings › Setup must not repeat the loopback shortcut section; saw \(setupLabels)"
-        )
-
+    func testLoopbackStepPageKeepsTheLoopbackShortcut() async throws {
+        let model = TestAppFactory.makeApp()
         let loopbackElements = try await renderElements(
             NavigationStack { SetupStepPage(step: .loopback, hero: false).settingsPage() }
                 .environment(model),
@@ -78,7 +148,7 @@ final class SetupSettingsTests: XCTestCase {
     /// R3: Guided manual steps keep only the bottom primary Open Settings button; settings subpages keep the in-card row.
     @MainActor
     func testGuidedManualStepsHideDuplicateOpenSettingsRow() async throws {
-        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        let model = TestAppFactory.makeApp()
         for step: SetupStep in [.developerMode, .automation] {
             let guided = try await renderElements(
                 NavigationStack { SetupStepPage(step: step, hero: true).settingsPage() }
@@ -112,47 +182,22 @@ final class SetupSettingsTests: XCTestCase {
         _ view: V,
         waitForLabelContaining: String
     ) async throws -> [NSObject] {
-        let accessibility = try XCTUnwrap(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW))
-        defer { dlclose(accessibility) }
-        let isEnabled = unsafeBitCast(try XCTUnwrap(dlsym(accessibility, "_AXSAutomationEnabled")), to: (@convention(c) () -> Int32).self)
-        let setEnabled = unsafeBitCast(try XCTUnwrap(dlsym(accessibility, "_AXSSetAutomationEnabled")), to: (@convention(c) (Int32) -> Void).self)
-        let previous = isEnabled()
-        setEnabled(1)
-        defer { setEnabled(previous) }
+        let accessibility = try AutomationAccessibilityScope()
+        defer { accessibility.restore() }
 
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
+        let host = TestWindowHost()
+        defer { host.hide() }
         // Tall frame ensures every List section is materialized in the viewport.
-        window.frame = CGRect(x: 0, y: 0, width: scene.screen.bounds.width, height: 2400)
-        window.rootViewController = UIHostingController(rootView: view.environment(\.accessibilityEnabled, true))
-        window.makeKeyAndVisible()
-        window.layoutIfNeeded()
-        defer { window.isHidden = true }
-        UIAccessibility.post(notification: .screenChanged, argument: window.rootViewController?.view)
+        let window = try host.show(
+            view,
+            frame: CGRect(x: 0, y: 0, width: scene.screen.bounds.width, height: 2400)
+        )
 
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            Self.all(in: window).contains { $0.accessibilityLabel?.contains(waitForLabelContaining) == true }
+            TestAccessibility.allElements(in: window).contains { $0.accessibilityLabel?.contains(waitForLabelContaining) == true }
         }, object: nil)
         await fulfillment(of: [ready], timeout: 5)
-        return Self.all(in: window)
-    }
-
-    @MainActor
-    private static func all(in root: NSObject) -> [NSObject] {
-        var pending = [root], found: [NSObject] = []
-        var visited = Set<ObjectIdentifier>()
-        while let item = pending.popLast() {
-            guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
-            found.append(item)
-            if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
-            if let children = item.accessibilityElements { pending.append(contentsOf: children.compactMap { $0 as? NSObject }) }
-            let count = item.accessibilityElementCount()
-            if count > 0 && count < 1000 {
-                for index in 0..<count {
-                    if let child = item.accessibilityElement(at: index) as? NSObject { pending.append(child) }
-                }
-            }
-        }
-        return found
+        return TestAccessibility.allElements(in: window)
     }
 }

@@ -109,6 +109,83 @@
       "source": "app-0.5.0-alpha.2500",
       "sha": "31b7915c5b958326a7b6e4b9c39f5f8491b96f70",
       "version_bump": "0.5.0 -> 0.5.1"
+    },
+    {
+      "channel": "beta",
+      "proposed": "2026-11-26T17:17:56Z",
+      "version": "0.5.1-beta.1",
+      "tag": "app-0.5.1-beta.1",
+      "base_version": "0.5.1",
+      "build": "2912",
+      "source": "app-0.5.1-alpha.2912",
+      "sha": "72f47a2d02b2529fe0ddf2dadbd4e7bad50e5417",
+      "version_bump": "0.5.1 -> 0.5.2"
+    },
+    {
+      "channel": "stable",
+      "proposed": "2026-11-27T05:30:40Z",
+      "version": "0.5.1",
+      "tag": "app-0.5.1",
+      "base_version": "0.5.1",
+      "build": "2912",
+      "source": "app-0.5.1-beta.1",
+      "sha": "72f47a2d02b2529fe0ddf2dadbd4e7bad50e5417",
+      "soak_override": "Owner-approved 2026-11-27: promote now"
+    },
+    {
+      "channel": "beta",
+      "proposed": "2026-11-29T11:25:42Z",
+      "version": "0.5.2-beta.1",
+      "tag": "app-0.5.2-beta.1",
+      "base_version": "0.5.2",
+      "build": "2927",
+      "source": "app-0.5.2-alpha.2927",
+      "sha": "7bef863197f53e3a9b5eaef5ecf1d36a4749d84e",
+      "version_bump": "0.5.2 -> 0.5.3"
+    },
+    {
+      "channel": "stable",
+      "proposed": "2026-11-29T11:48:31Z",
+      "version": "0.5.2",
+      "tag": "app-0.5.2",
+      "base_version": "0.5.2",
+      "build": "2927",
+      "source": "app-0.5.2-beta.1",
+      "sha": "7bef863197f53e3a9b5eaef5ecf1d36a4749d84e",
+      "soak_override": "Owner approved immediate Stable promotion of the verified Poki 0.5.2 build 2927."
+    },
+    {
+      "channel": "beta",
+      "proposed": "2026-12-07T08:22:47Z",
+      "version": "0.5.3-beta.1",
+      "tag": "app-0.5.3-beta.1",
+      "base_version": "0.5.3",
+      "build": "2994",
+      "source": "app-0.5.3-alpha.2994",
+      "sha": "99977e66148c5620f63b163eb128dc03434dd4a7",
+      "version_bump": "0.5.3 -> 0.5.4"
+    },
+    {
+      "channel": "stable",
+      "proposed": "2026-12-07T09:08:10Z",
+      "version": "0.5.3",
+      "tag": "app-0.5.3",
+      "base_version": "0.5.3",
+      "build": "2994",
+      "source": "app-0.5.3-beta.1",
+      "sha": "99977e66148c5620f63b163eb128dc03434dd4a7",
+      "soak_override": "Owner approved immediate Stable promotion on 2026-12-07: \u201c\u76f4\u63a5\u53d10.5.3\u6b63\u5f0f\u7248\uff0csetup 0.2.11\u4e00\u8d77\u53d1\u201d."
+    },
+    {
+      "channel": "beta",
+      "proposed": "2026-12-09T14:32:17Z",
+      "version": "0.5.4-beta.1",
+      "tag": "app-0.5.4-beta.1",
+      "base_version": "0.5.4",
+      "build": "3043",
+      "source": "app-0.5.4-alpha.3043",
+      "sha": "794f2325079e43cf5602d40ab9d2987803773634",
+      "version_bump": "0.5.4 -> 0.5.5"
     }
   ]
 }

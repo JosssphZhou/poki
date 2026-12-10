@@ -73,18 +73,47 @@ static NSString *PKTypeName(long long type) {
     return type >= 0 && type < (long long)names.count ? names[type] : @"Other";
 }
 
+@implementation PKElementNode
+@end
+
 static NSString *PKEscape(NSString *s) {
-    NSMutableString *out = [NSMutableString stringWithCapacity:s.length];
-    [s enumerateSubstringsInRange:NSMakeRange(0, s.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *c, NSRange r, NSRange e, BOOL *stop) {
-        if ([c isEqualToString:@"&"]) [out appendString:@"&amp;"];
-        else if ([c isEqualToString:@"<"]) [out appendString:@"&lt;"];
-        else if ([c isEqualToString:@">"]) [out appendString:@"&gt;"];
-        else if ([c isEqualToString:@"\""]) [out appendString:@"&quot;"];
-        else if ([c isEqualToString:@"\n"]) [out appendString:@"&#10;"];
-        else if (c.length == 1 && [c characterAtIndex:0] < 0x20) {}
-        else [out appendString:c];
-    }];
-    return out;
+    NSUInteger len = s.length;
+    if (len == 0) return @"";
+    unichar stackBuf[256];
+    unichar *chars = len <= 256 ? stackBuf : (unichar *)malloc(len * sizeof(unichar));
+    if (!chars) return @"";
+    [s getCharacters:chars range:NSMakeRange(0, len)];
+    NSMutableString *out = nil;
+    NSUInteger chunkStart = 0;
+    for (NSUInteger i = 0; i < len; i++) {
+        unichar c = chars[i];
+        NSString *rep = nil;
+        BOOL drop = NO;
+        if (c == '&') rep = @"&amp;";
+        else if (c == '<') rep = @"&lt;";
+        else if (c == '>') rep = @"&gt;";
+        else if (c == '"') rep = @"&quot;";
+        else if (c == '\n') rep = @"&#10;";
+        else if (c < 0x20) drop = YES;
+        else continue;
+        if (!out) out = [NSMutableString stringWithCapacity:len + 16];
+        if (i > chunkStart) {
+            [out appendString:[NSString stringWithCharacters:chars + chunkStart length:i - chunkStart]];
+        }
+        if (!drop) [out appendString:rep];
+        chunkStart = i + 1;
+    }
+    NSString *result;
+    if (!out) {
+        result = s;
+    } else {
+        if (chunkStart < len) {
+            [out appendString:[NSString stringWithCharacters:chars + chunkStart length:len - chunkStart]];
+        }
+        result = out;
+    }
+    if (chars != stackBuf) free(chars);
+    return result;
 }
 
 static NSString *PKText(id value) {
@@ -132,7 +161,14 @@ static id PKBounded(int pid, NSTimeInterval seconds, NSString **code, id (^work)
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     @synchronized (lock) {
         NSNumber *since = PKHungSince()[@(pid)];
-        if (since) { if (code) *code = PKUnresponsive(pid, now - since.doubleValue); return nil; }
+        if (since) {
+            NSTimeInterval age = now - since.doubleValue;
+            if (age < 60.0) {
+                if (code) *code = PKUnresponsive(pid, age);
+                return nil;
+            }
+            [PKHungSince() removeObjectForKey:@(pid)];
+        }
     }
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block id result = nil;
@@ -434,6 +470,15 @@ static id PKForegroundElementTimed(id ax, PKDisplayGeometry geometry, CGRect *pa
     return candidates.firstObject;
 }
 
+/// A BOOL property of an element snapshot, or `fallback` when the snapshot does not have it.
+static BOOL PKSnapshotFlag(id node, NSString *key, BOOL fallback) {
+    @try {
+        id value = [node valueForKey:key];
+        if ([value respondsToSelector:@selector(boolValue)]) return [value boolValue];
+    } @catch (__unused NSException *e) {}
+    return fallback;
+}
+
 /// The attributes the XML needs and no more: each extra one (visibility, hittability) costs the AX
 /// server more round trips per element.
 static NSArray *PKSnapshotAttributes(void) {
@@ -464,10 +509,11 @@ static NSArray *PKSnapshotAttributes(void) {
     return attributes;
 }
 
-/// A full tree is given 6 s (PokiCore gives up on the read at 4.5 s and asks for a smaller one once
-/// the queue is free; a slow but answering app is through by then). A one-element frame gets 3 s.
+/// A bounded snapshot is given 4 s; an unbounded full tree gets 4.5 s (PokiCore gives up on a full
+/// tree at ~2 s and degrades to a smaller tree, so a stalled AX call stops holding the pid sooner).
 static id PKRequestSnapshot(id ax, id element, NSInteger maxDepth, NSInteger maxNodes, NSString **code) {
-    return PKRequestSnapshotWithin(6, ax, element, maxDepth, maxNodes, code);
+    NSTimeInterval seconds = (maxNodes > 0 && maxNodes <= 300) ? 4.0 : 4.5;
+    return PKRequestSnapshotWithin(seconds, ax, element, maxDepth, maxNodes, code);
 }
 
 static id PKRequestSnapshotWithin(NSTimeInterval seconds, id ax, id element, NSInteger maxDepth, NSInteger maxNodes, NSString **code) {
@@ -518,8 +564,14 @@ static id PKSnapshotTreeBounded(id ax, id element, NSInteger maxDepth, NSInteger
         [depths addObject:depth];
     }
     for (NSNumber *depth in depths) {
-        id root = PKRequestSnapshot(ax, element, depth.integerValue, nodes, code);
+        NSString *attemptCode = nil;
+        id root = PKRequestSnapshot(ax, element, depth.integerValue, nodes, &attemptCode);
         if (root) { if (code) *code = nil; return root; }
+        if (code) *code = attemptCode;
+        // Stop retrying shallower depths once the target app or AX server is unresponsive.
+        if ([attemptCode hasPrefix:@"app_unresponsive"] || [attemptCode hasPrefix:@"accessibility_unresponsive"] || [attemptCode hasPrefix:@"front_app_unresponsive"]) {
+            break;
+        }
     }
     return nil;
 }
@@ -834,6 +886,12 @@ static NSData *PKCropped(NSData *data, CGRect viewport, PKDisplayGeometry geomet
                                             (viewport.origin.y - screen.origin.y) * sy,
                                             viewport.size.width * sx, viewport.size.height * sy));
     if (!CGRectContainsRect(CGRectMake(0, 0, w, h), rect) || CGRectIsEmpty(rect)) return nil;
+    // Fast passthrough when the input image is already upright and covers the exact full viewport:
+    // skip redundant CGImage cropping and JPEG re-encoding.
+    if (image == source && source.imageOrientation == UIImageOrientationUp &&
+        rect.origin.x == 0 && rect.origin.y == 0 && rect.size.width == w && rect.size.height == h) {
+        return data;
+    }
     CGImageRef part = CGImageCreateWithImageInRect(image.CGImage, rect);
     if (!part) return nil;
     NSData *out = UIImageJPEGRepresentation([UIImage imageWithCGImage:part], 0.85);
@@ -1041,6 +1099,8 @@ static NSInteger PKWorkspaceAppearanceOrder(NSArray<NSData *> *current, NSArray<
     /// made for that session. nil while the first session lasts, and whenever the device was rebuilt.
     id _freshAX;
     CGRect _viewport;
+    BOOL _viewportNoted;
+    uint64_t _viewportInputs;
     PKDisplayGeometry _capturedGeometry;
     CGRect _capturedViewport;
     NSNumber *_capturedDisplay;
@@ -1949,20 +2009,30 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
                 if (!workspaceFront[@"pane"]) { if (code) *code = @"target_pane_unconfirmed"; return nil; }
                 viewport = [self noteViewport:CGRectNull confirmedPane:workspaceFront[@"pane"] geometry:geometry];
             } else if (refreshViewport) {
-                NSDictionary *info = nil; id ax;
-                id element = [self sharedFront:&info ax:&ax code:NULL];
-                if (PKIsDuo() && !CGRectIsNull(geometry.peer) && !info[@"pane"]) {
-                    if (code) *code = @"target_pane_unconfirmed";
-                    return nil;
+                BOOL reuseViewport = NO;
+                if (!PKIsDuo() && CGRectIsNull(geometry.peer)) {
+                    @synchronized (self) {
+                        if (_viewportNoted && _viewportInputs == inputs) {
+                            viewport = _viewport;
+                            reuseViewport = YES;
+                        }
+                    }
                 }
-                id root = element && !info[@"pane"] ? PKRequestSnapshotWithin(1, ax, element, 1, 3, NULL) : nil;
-                CGRect target = PKTargetFrame(root, geometry.bounds);
-                viewport = [self noteViewport:target confirmedPane:info[@"pane"] geometry:geometry];
-                if (!CGRectIsNull(geometry.peer) && CGRectIsNull(viewport)) {
-                    if (code) *code = @"target_pane_unconfirmed";
-                    return nil;
+                if (!reuseViewport) {
+                    NSDictionary *info = nil; id ax;
+                    id element = [self sharedFront:&info ax:&ax code:NULL];
+                    if (PKIsDuo() && !CGRectIsNull(geometry.peer) && !info[@"pane"]) {
+                        if (code) *code = @"target_pane_unconfirmed";
+                        return nil;
+                    }
+                    id root = element && !info[@"pane"] ? PKRequestSnapshotWithin(1, ax, element, 1, 3, NULL) : nil;
+                    CGRect target = PKTargetFrame(root, geometry.bounds);
+                    viewport = [self noteViewport:target confirmedPane:info[@"pane"] geometry:geometry];
+                    if (!CGRectIsNull(geometry.peer) && CGRectIsNull(viewport)) {
+                        if (code) *code = @"target_pane_unconfirmed";
+                        return nil;
+                    }
                 }
-
             } else {
                 if (!CGRectIsNull(geometry.peer)) { if (code) *code = @"target_pane_unconfirmed"; return nil; }
                 viewport = self.viewport;
@@ -2051,9 +2121,19 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
     }
 }
 
+/// Peek the cached front bundle id without consuming `_lastFront`.
+- (nullable NSString *)peekRecentFrontBundleID {
+    @synchronized (self) {
+        if (!_lastFront || _lastFrontGeneration != _sessions.generation) return nil;
+        if (NSProcessInfo.processInfo.systemUptime - _lastFrontAt > 1.0) return nil;
+        NSString *bundle = _lastFront[@"bundleId"];
+        return bundle.length ? bundle : nil;
+    }
+}
+
 /// Any touch, key, button or app change can change the front app: the tree read's no longer stands.
 - (void)forgetFront {
-    @synchronized (self) { _lastFront = nil; _inputs++; }
+    @synchronized (self) { _lastFront = nil; _viewportNoted = NO; _inputs++; }
 }
 
 static const NSTimeInterval PKWorkspaceFrontSeconds = 4.0;
@@ -2659,6 +2739,8 @@ static const int PKFrontKey = -1;
     }
     @synchronized (self) {
         _viewport = next;
+        _viewportNoted = YES;
+        _viewportInputs = _inputs;
         if (!geometry.routesDisplay) _capturedDisplay = nil;
     }
     return next;
@@ -2670,6 +2752,19 @@ static const int PKFrontKey = -1;
         id element = [self front:&info ax:NULL];
         return element ? info[@"bundleId"] : nil;
     } @catch (NSException *e) { return nil; }
+}
+
+- (BOOL)isPokiFrontApp {
+    if (self.hasDuoCompanionTask) return NO;
+    // When Poki has no active or inactive foreground window scene, another app or SpringBoard is
+    // in front; skip the AX active-application and root-snapshot round trips completely.
+    if (![self isPokiSceneVisible]) return NO;
+    NSString *own = NSBundle.mainBundle.bundleIdentifier;
+    if (!own.length) return NO;
+    NSString *recent = [self peekRecentFrontBundleID];
+    if (recent.length) return [recent isEqualToString:own];
+    NSString *front = [self frontBundleID];
+    return front.length && [front isEqualToString:own];
 }
 
 - (NSDictionary<NSString *, id> *)frontApp {
@@ -2853,6 +2948,10 @@ CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSArray<NSValue *> *> 
                 f = CGRectIsNull(f) ? CGRectZero : CGRectOffset(f, -shift.x, -shift.y);
             }
             [xml appendFormat:@" x=\"%d\" y=\"%d\" width=\"%d\" height=\"%d\"", (int)lround(f.origin.x), (int)lround(f.origin.y), (int)lround(f.size.width), (int)lround(f.size.height)];
+            // The snapshot already carries enabled and selected (PKSnapshotAttributes asks for both);
+            // only the exceptions are written, so an ordinary tree grows by nothing (issue #609).
+            if (!PKSnapshotFlag(node, @"enabled", YES)) [xml appendString:@" enabled=\"false\""];
+            if (PKSnapshotFlag(node, @"selected", NO)) [xml appendString:@" selected=\"true\""];
             BOOL keyboard = [node respondsToSelector:@selector(hasKeyboardFocus)] ? [node hasKeyboardFocus]
                 : [node respondsToSelector:@selector(hasFocus)] && [node hasFocus];
             if (!focus && keyboard && (!paneRead || !CGRectIsEmpty(f)) && ([type hasSuffix:@"Field"] || [type hasSuffix:@"TextView"])) {
@@ -2876,6 +2975,126 @@ CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSArray<NSValue *> *> 
               (int)lround((end - started) * 1000), (int)lround((frontAt - started) * 1000), (int)lround((snapshotAt - frontAt) * 1000),
               (int)lround((end - snapshotAt) * 1000), (unsigned long)count, (unsigned long)xml.length);
         return xml;
+    } @catch (NSException *e) {
+        if (code) *code = [NSString stringWithFormat:@"%@: %@", e.name, e.reason];
+        return nil;
+    }
+}
+
+- (nullable NSArray<PKElementNode *> *)sourceSnapshot:(NSDictionary **)frontInfo
+                                              focused:(NSDictionary **)focused
+                                             maxDepth:(NSInteger)maxDepth
+                                          maxChildren:(NSInteger)maxChildren
+                                                 code:(NSString **)code {
+    @try {
+        NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+        id ax;
+        NSDictionary *info;
+        NSString *why = nil;
+        id app = [self sharedFront:&info ax:&ax code:&why];
+        if (!app) { if (code) *code = why ?: @"no_front_app"; return nil; }
+        NSTimeInterval frontAt = NSProcessInfo.processInfo.systemUptime;
+        id root = PKSnapshotTreeBounded(ax, app, maxDepth, maxChildren, code);
+        if (!root) {
+            if ([info[@"bundleId"] length]) {
+                NSMutableDictionary *front = [info mutableCopy];
+                front[@"name"] = @"";
+                [self rememberFront:front];
+                if (frontInfo) *frontInfo = front;
+            }
+            if (code && !*code) *code = @"no_snapshot";
+            return nil;
+        }
+        PKDisplayGeometry geometry = self.displayGeometry;
+        CGRect viewport = [self noteViewport:PKTargetFrame(root, geometry.bounds) confirmedPane:info[@"pane"] geometry:geometry];
+        BOOL paneRead = !CGRectIsNull(geometry.peer) || self.selectedWorkspace != nil;
+        BOOL paneLocal = [info[@"paneLocal"] boolValue];
+        if (paneRead && CGRectIsNull(viewport)) {
+            if (code) *code = @"target_pane_unconfirmed";
+            return nil;
+        }
+        CGPoint shift = CGRectIsNull(viewport) || paneLocal ? CGPointZero : viewport.origin;
+        CGRect clip = paneLocal ? (CGRect){CGPointZero, viewport.size} : viewport;
+        CGFloat treeOffset = PKCompanionTreeOffset(root, geometry, viewport);
+        NSTimeInterval snapshotAt = NSProcessInfo.processInfo.systemUptime;
+        NSString *rootLabel = PKText([root label]);
+        NSMutableDictionary *front = [info mutableCopy];
+        front[@"name"] = rootLabel ?: @"";
+        [self rememberFront:front];
+        if (frontInfo) {
+            if (!rootLabel.length) {
+                NSString *rootIdentifier = PKText([root identifier]);
+                if (rootIdentifier.length) {
+                    NSMutableDictionary *copy = [front mutableCopy];
+                    copy[@"name"] = rootIdentifier;
+                    *frontInfo = copy;
+                } else {
+                    *frontInfo = front;
+                }
+            } else {
+                *frontInfo = front;
+            }
+        }
+
+        NSMutableArray<PKElementNode *> *out = [NSMutableArray arrayWithCapacity:128];
+        __block NSInteger counter = 0;
+        __block NSDictionary *focus = nil;
+        __block void (^walk)(id, NSInteger);
+        __weak __block void (^weakWalk)(id, NSInteger);
+        weakWalk = walk = ^(id node, NSInteger depth) {
+            counter++;
+            NSInteger place = counter;
+            NSString *type = PKTypeName([node elementType]);
+            CGRect f = [node frame];
+            if (CGRectIsNull(f) || CGRectIsInfinite(f)) f = CGRectZero;
+            else {
+                if (paneRead) f = CGRectIntersection(CGRectOffset(f, treeOffset, 0), clip);
+                f = CGRectIsNull(f) ? CGRectZero : CGRectOffset(f, -shift.x, -shift.y);
+            }
+            f = CGRectMake(lround(f.origin.x), lround(f.origin.y), lround(f.size.width), lround(f.size.height));
+            NSString *identifier = PKText([node identifier]);
+            NSString *label = PKText([node label]);
+            NSString *value = PKText([(NSObject *)node value]);
+            BOOL isField = [type hasSuffix:@"Field"] || [type isEqualToString:@"TextView"];
+            if (!value.length && isField && [node respondsToSelector:@selector(placeholderValue)]) {
+                value = PKText([node placeholderValue]);
+            }
+            BOOL enabled = !([node respondsToSelector:@selector(isEnabled)] && ![node isEnabled]) && PKSnapshotFlag(node, @"enabled", YES);
+            BOOL selected = PKSnapshotFlag(node, @"selected", NO);
+            BOOL keyboard = [node respondsToSelector:@selector(hasKeyboardFocus)] ? [node hasKeyboardFocus]
+                : [node respondsToSelector:@selector(hasFocus)] && [node hasFocus];
+            if (!focus && keyboard && (!paneRead || !CGRectIsEmpty(f)) && isField) {
+                NSMutableDictionary *field = [@{@"value": value ?: @"", @"x": @(f.origin.x), @"y": @(f.origin.y), @"width": @(f.size.width), @"height": @(f.size.height)} mutableCopy];
+                if ([node respondsToSelector:@selector(placeholderValue)]) field[@"placeholderValue"] = PKText([node placeholderValue]) ?: (id)NSNull.null;
+                focus = field;
+            }
+            PKElementNode *emitted = nil;
+            if (depth > 0 && f.size.width > 0 && f.size.height > 0) {
+                emitted = [PKElementNode new];
+                emitted.type = type;
+                NSString *name = identifier.length ? identifier : label;
+                emitted.label = label.length ? label : (name.length ? name : nil);
+                emitted.value = value.length ? value : nil;
+                emitted.identifier = name.length ? name : nil;
+                emitted.frame = f;
+                emitted.depth = depth;
+                emitted.node = place;
+                emitted.end = place;
+                emitted.enabled = enabled;
+                emitted.selected = selected;
+                [out addObject:emitted];
+            }
+            NSArray *children = [node children];
+            for (id child in children) weakWalk(child, depth + 1);
+            if (emitted) emitted.end = counter;
+        };
+        walk(root, 0);
+        if (focused) *focused = focus;
+        NSTimeInterval end = NSProcessInfo.processInfo.systemUptime;
+        NSLog(@"PokiInProcess timing: sourceSnapshot %d ms (front %d, snapshot %d, walk %d), %ld elements",
+              (int)lround((end - started) * 1000), (int)lround((frontAt - started) * 1000), (int)lround((snapshotAt - frontAt) * 1000),
+              (int)lround((end - snapshotAt) * 1000), (long)out.count);
+        return out;
     } @catch (NSException *e) {
         if (code) *code = [NSString stringWithFormat:@"%@: %@", e.name, e.reason];
         return nil;
@@ -2961,13 +3180,15 @@ static NSString *PKDaemonReply(NSTimeInterval seconds, void (^send)(void (^)(NSE
     }
 
     NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 3;
+    NSTimeInterval pollWait = 0.05;
     do {
         if (task != self.duoCompanionTask || self.screenLocked || !self.isPokiSceneVisible ||
             !PKSameDisplay(display, self.displayGeometry)) break;
         NSDictionary *front = nil;
         [self front:&front ax:NULL code:NULL timeout:1];
         if ([front[@"pokiPane"] isEqualToString:pokiPane] && [front[@"bundleId"] isEqualToString:bundle]) return nil;
-        [NSThread sleepForTimeInterval:0.25];
+        [NSThread sleepForTimeInterval:pollWait];
+        pollWait = MIN(0.25, pollWait * 1.6);
     } while (NSProcessInfo.processInfo.systemUptime < deadline);
     return @"sent, no confirmation: the requested app was not verified beside Poki";
 }
@@ -3009,9 +3230,11 @@ static NSString *PKDaemonReply(NSTimeInterval seconds, void (^send)(void (^)(NSE
         }
         BOOL (^inFront)(NSTimeInterval) = ^BOOL(NSTimeInterval seconds) {
             NSDate *by = [NSDate dateWithTimeIntervalSinceNow:seconds];
+            NSTimeInterval pollWait = 0.05;
             do {
                 if ([[self frontBundleID] isEqualToString:bundle]) return YES;
-                [NSThread sleepForTimeInterval:0.25];
+                [NSThread sleepForTimeInterval:pollWait];
+                pollWait = MIN(0.25, pollWait * 1.6);
             } while ([by timeIntervalSinceNow] > 0);
             return NO;
         };
@@ -3019,8 +3242,12 @@ static NSString *PKDaemonReply(NSTimeInterval seconds, void (^send)(void (^)(NSE
         if (sent) {
             // A launch sent while the old process is still exiting is answered but starts nothing.
             NSDate *by = [NSDate dateWithTimeIntervalSinceNow:5];
-            while ([by timeIntervalSinceNow] > 0 && [[self frontBundleID] isEqualToString:bundle]) [NSThread sleepForTimeInterval:0.25];
-            [NSThread sleepForTimeInterval:0.5];
+            NSTimeInterval exitPoll = 0.05;
+            while ([by timeIntervalSinceNow] > 0 && [[self frontBundleID] isEqualToString:bundle]) {
+                [NSThread sleepForTimeInterval:exitPoll];
+                exitPoll = MIN(0.25, exitPoll * 1.6);
+            }
+            [NSThread sleepForTimeInterval:0.2];
         }
         for (int attempt = 0; attempt < 2; attempt++) {
             NSString *code = PKDaemonReply(30, ^(void (^reply)(NSError *)) {
@@ -3139,6 +3366,55 @@ static NSString *PKDaemonReply(NSTimeInterval seconds, void (^send)(void (^)(NSE
     return title && digits.count == 10 ? digits : @{};
 }
 
+/// The lock screen's passcode field, for a passcode that is not 4 or 6 digits: a custom numeric code
+/// or an alphanumeric one (the owner, Nov 21 2026). `empty`: the field holds nothing the owner typed.
+- (BOOL)passcodeFieldForSession:(id)session generation:(uint64_t)generation display:(PKDisplayGeometry)display
+                         before:(double)deadline empty:(BOOL *)empty {
+    id root = [self lockedSpringBoardForSession:session generation:generation depth:16 count:160 before:deadline];
+    if (!root) return NO;
+    NSMutableArray *nodes = [NSMutableArray arrayWithObject:root];
+    while (nodes.count) {
+        id node = nodes.lastObject;
+        [nodes removeLastObject];
+        if ([PKTypeName([node elementType]) isEqualToString:@"SecureTextField"]) {
+            CGRect frame = [node frame];
+            if (!CGRectIsEmpty(frame) && CGRectContainsRect(display.bounds, frame)) {
+                NSString *value = [node respondsToSelector:@selector(value)] ? PKText([(NSObject *)node valueForKey:@"value"]) : nil;
+                NSString *placeholder = [node respondsToSelector:@selector(placeholderValue)] ? PKText([node placeholderValue]) : nil;
+                if (empty) *empty = value.length == 0 || [value isEqualToString:placeholder];
+                return YES;
+            }
+        }
+        NSArray *children = [node children];
+        if (children.count) [nodes addObjectsFromArray:children];
+    }
+    return NO;
+}
+
+/// The key that submits a custom numeric code on the lock screen's keypad (OK), where there is one.
+- (NSValue *)passcodeSubmitKeyForSession:(id)session generation:(uint64_t)generation display:(PKDisplayGeometry)display
+                                  before:(double)deadline {
+    id root = [self lockedSpringBoardForSession:session generation:generation depth:16 count:160 before:deadline];
+    if (!root) return nil;
+    NSSet *names = [NSSet setWithArray:@[@"OK", @"Done", @"Enter", @"好", @"完成", @"确定", @"確定", @"好的"]];
+    NSMutableArray *nodes = [NSMutableArray arrayWithObject:root];
+    while (nodes.count) {
+        id node = nodes.lastObject;
+        [nodes removeLastObject];
+        NSString *type = PKTypeName([node elementType]);
+        NSString *label = [PKText([node label]) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        BOOL key = [type isEqualToString:@"Button"] || [type isEqualToString:@"Key"];
+        if (key && label && [names containsObject:label] && [node respondsToSelector:@selector(isEnabled)] && [node isEnabled]) {
+            CGRect frame = [node frame];
+            if (!CGRectIsEmpty(frame) && CGRectContainsRect(display.bounds, frame))
+                return [NSValue valueWithCGPoint:CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame))];
+        }
+        NSArray *children = [node children];
+        if (children.count) [nodes addObjectsFromArray:children];
+    }
+    return nil;
+}
+
 - (PKUnlockResult)unlockPhoneWithPasscode:(NSString *)passcode timeout:(double)timeout allowed:(BOOL (^)(void))allowed {
     if (!allowed() || !PKPhoneLocked()) return PKUnlockResultUnavailable;
     uint64_t generation = 0;
@@ -3184,6 +3460,17 @@ static NSString *PKDaemonReply(NSTimeInterval seconds, void (^send)(void (^)(NSE
         }
         // A keypad that was already visible may contain a passcode the owner started entering.
         if (!keys || keys.count || !canSend()) return PKUnlockResultKeypadUnavailable;
+        // So may a passcode field (custom and alphanumeric codes) that is already up.
+        BOOL fieldEmpty = YES;
+        if ([self passcodeFieldForSession:session generation:generation display:display before:deadline empty:&fieldEmpty] && !fieldEmpty)
+            return PKUnlockResultKeypadUnavailable;
+        // Digits only: the keypad (4 or 6 digits submit themselves, a custom numeric code takes OK).
+        // Anything else is typed into the passcode field with the keyboard, then Return.
+        BOOL numeric = passcode.length > 0;
+        for (NSUInteger i = 0; i < passcode.length && numeric; i++) {
+            unichar c = [passcode characterAtIndex:i];
+            numeric = c >= '0' && c <= '9';
+        }
         CGFloat x = CGRectGetMidX(display.bounds);
         NSArray *swipe = @[[PKTouchPoint at:CGPointMake(x, CGRectGetMaxY(display.bounds) - 2) offset:0],
                            [PKTouchPoint at:CGPointMake(x, CGRectGetMidY(display.bounds)) offset:0.3],
@@ -3192,12 +3479,34 @@ static NSString *PKDaemonReply(NSTimeInterval seconds, void (^send)(void (^)(NSE
                 lockDisplay:lockDisplay check:canSend].delivery != PKDeliverySent)
             return PKUnlockResultTouchRejected;
         const double keypadDeadline = MIN(deadline, NSProcessInfo.processInfo.systemUptime + 3);
+        BOOL field = NO;
         do {
             keys = [self passcodeKeysForSession:session generation:generation display:display before:keypadDeadline];
-            if (keys.count) break;
+            if (numeric && keys.count) break;
+            fieldEmpty = YES;
+            field = [self passcodeFieldForSession:session generation:generation display:display before:keypadDeadline empty:&fieldEmpty];
+            if (!numeric && field) break;
             if (!canSend()) break;
             [NSThread sleepForTimeInterval:0.15];
         } while (NSProcessInfo.processInfo.systemUptime < keypadDeadline);
+        if (!numeric) {
+            // An alphanumeric passcode: the lock screen shows a field and the keyboard, focused.
+            if (!field || !fieldEmpty || !canSend()) return PKUnlockResultKeypadUnavailable;
+            SRActionContext *context = [self contextFor:session generation:generation];
+            NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+            NSError *error;
+            if (!SRInsertTextAtSpeed(session, [passcode stringByAppendingString:@"\n"], 60, context, &error))
+                return PKUnlockResultTouchRejected;
+            PKOutcome *typed = [self await:context timeout:MIN(4, remaining()) started:started generation:generation];
+            const double typedDeadline = MIN(deadline, NSProcessInfo.processInfo.systemUptime + 4);
+            do {
+                uint64_t state;
+                if (PKReadPhoneLock(&state) && state == 0) return PKUnlockResultUnlocked;
+                if (!canSend()) break;
+                [NSThread sleepForTimeInterval:0.15];
+            } while (NSProcessInfo.processInfo.systemUptime < typedDeadline);
+            return typed.delivery == PKDeliverySent ? PKUnlockResultSubmissionUnconfirmed : PKUnlockResultSubmissionIncomplete;
+        }
         if (!keys.count) return PKUnlockResultKeypadUnavailable;
         BOOL touchRejected = NO;
         NSUInteger delivered = 0;
@@ -3217,7 +3526,25 @@ static NSString *PKDaemonReply(NSTimeInterval seconds, void (^send)(void (^)(NSE
             }
             delivered++;
         }
-        const BOOL submitted = delivered == passcode.length;
+        BOOL submitted = delivered == passcode.length;
+        // A custom numeric code (not 4 or 6 digits) waits for OK after its last digit.
+        if (submitted && passcode.length != 4 && passcode.length != 6) {
+            [NSThread sleepForTimeInterval:0.4];
+            uint64_t state;
+            if (!(PKReadPhoneLock(&state) && state == 0) && canSend()) {
+                NSValue *ok = [self passcodeSubmitKeyForSession:session generation:generation display:display
+                                                         before:MIN(deadline, NSProcessInfo.processInfo.systemUptime + 1.5)];
+                if (ok) {
+                    CGPoint point = ok.CGPointValue;
+                    NSArray *finger = @[[PKTouchPoint at:point offset:0], [PKTouchPoint at:point offset:0.04]];
+                    PKOutcome *outcome = [self touch:@[finger] timeout:MIN(1, remaining()) geometry:display
+                                             session:session generation:generation lockDisplay:lockDisplay check:canSend];
+                    submitted = outcome.delivery == PKDeliverySent;
+                } else {
+                    submitted = NO;
+                }
+            }
+        }
         const double resultDeadline = MIN(deadline, NSProcessInfo.processInfo.systemUptime + (submitted ? 4 : 0.5));
         do {
             uint64_t state;
@@ -3276,6 +3603,53 @@ static NSString *PKDaemonReply(NSTimeInterval seconds, void (^send)(void (^)(NSE
         out[@"picture_error"] = [NSString stringWithFormat:@"%@: %@", e.name, e.reason];
     }
     out[@"picture_seconds"] = @(NSProcessInfo.processInfo.systemUptime - t);
+    return out;
+}
+
+- (NSDictionary<NSString *, id> *)quietReadTrial {
+    NSMutableDictionary *out = [NSMutableDictionary new];
+    NSError *error = nil;
+    id session = nil;
+    NSTimeInterval t = NSProcessInfo.processInfo.systemUptime;
+    @try {
+        session = [_sessions openWithoutAutomation:&error];
+    } @catch (NSException *e) {
+        out[@"code"] = @"exception"; out[@"detail"] = e.reason ?: @""; return out;
+    }
+    out[@"open_seconds"] = @(NSProcessInfo.processInfo.systemUptime - t);
+    if (!session) { out[@"code"] = error.localizedDescription ?: @"no_session"; return out; }
+    uint64_t generation = _sessions.generation;
+    out[@"generation"] = @(generation);
+    out[@"automation_on"] = @([_sessions automationOn]);
+    t = NSProcessInfo.processInfo.systemUptime;
+    id app = nil, ax = nil;
+    @try {
+        ax = [self accessibilityFor:generation];
+        @synchronized (self) { out[@"accessibility_loaded"] = @(_accessibilityGeneration == generation); }
+        __weak PKInProcess *weakSelf = self;
+        app = PKForegroundElement(ax, self.displayGeometry, NULL, ^NSString *(int pid) { return [weakSelf bundleForPID:pid session:session]; });
+        int pid = PKAXPid(app);
+        out[@"front_pid"] = @(pid);
+        if (pid) out[@"front_bundle"] = [self bundleForPID:pid session:session] ?: @"?";
+        out[@"front_ok"] = @(app != nil);
+    } @catch (NSException *e) {
+        out[@"front_error"] = [NSString stringWithFormat:@"%@: %@", e.name, e.reason];
+    }
+    out[@"front_seconds"] = @(NSProcessInfo.processInfo.systemUptime - t);
+    t = NSProcessInfo.processInfo.systemUptime;
+    @try {
+        NSString *code = nil;
+        id root = app ? PKSnapshotTree(ax, app, &code) : nil;
+        out[@"tree_ok"] = @(root != nil);
+        out[@"tree_elements"] = @(root ? PKCount(root) : 0);
+        if (code && !root) out[@"tree_error"] = code;
+    } @catch (NSException *e) {
+        out[@"tree_error"] = [NSString stringWithFormat:@"%@: %@", e.name, e.reason];
+    }
+    out[@"tree_seconds"] = @(NSProcessInfo.processInfo.systemUptime - t);
+    // A read must not have turned Automation Mode on by itself.
+    out[@"automation_on_after"] = @([_sessions automationOn]);
+    out[@"code"] = @"done";
     return out;
 }
 

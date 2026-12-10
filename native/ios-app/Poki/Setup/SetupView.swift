@@ -1,149 +1,10 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Setup, one step per page (ESP-139 board 03). Steps the phone can check by itself (the loopback,
-/// pairing, location and Live Activities) move on when they pass; steps it can't (Poki Runner,
-/// Developer Mode, UI Automation) keep a switch the person turns on, and Continue lights up after it.
-/// Steps that send the person to Settings put the step and what to tap in the Live Activity.
-struct SetupView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-    @State private var index: Int
-    private let steps = SetupStep.shown
-
-    init(start: Int) { _index = State(initialValue: start) }
-
+enum SetupView {
     /// The first step not done, where setup opens.
     @MainActor static func firstOpen(_ model: AppModel) -> Int {
         SetupStep.shown.firstIndex { !model.isDone($0) } ?? 0
-    }
-
-    private var step: SetupStep { steps[index] }
-
-    var body: some View {
-        SitePage {
-            VStack(spacing: 0) {
-                header
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(step.pageTitle).site(30, .heavy, line: 36, tracking: -0.02).fixedSize(horizontal: false, vertical: true)
-                            Text(step.pageSummary).site(15, line: 21).foregroundStyle(Site.c3).fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.horizontal, 24).padding(.top, 28)
-                        VStack(alignment: .leading, spacing: 0) { content }.padding(.bottom, 24)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .id(step)
-                    .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
-                }
-                .scrollBounceBehavior(.basedOnSize)
-            }
-        }
-        // The button sits in its own bar in the page colour, so a long page (an open proxy app at a
-        // larger text size) scrolls up out from under it instead of showing through around it.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            mainButton.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 8)
-                .frame(maxWidth: .infinity)
-                .background(Site.page(scheme).ignoresSafeArea(edges: .bottom))
-        }
-        .onChange(of: checkedByPhone) { was, now in
-            if !was, now, step != .loopback { advanceSoon() }
-        }
-        // The loopback moves on when it comes on while this page is open, when the first check after
-        // opening finds it already on (a proxy app set up before Poki: the page opened on `checking`),
-        // and when Poki's own session opens without it (ESP-448).
-        .onChange(of: model.isDone(.loopback)) { was, now in
-            if step == .loopback, !was, now { advanceSoon() }
-        }
-        .onAppear { model.loopback.resume(); reconnectBuiltIn() }
-        .onChange(of: step) { _, now in if now == .loopback { reconnectBuiltIn() } }
-        // Leaving the pairing step in Poki (another step, or closing setup) stops the pairing and its
-        // background keep-alive. Going to Settings is not leaving.
-        .onChange(of: index) { old, _ in if steps[old] == .pairing { model.leftPairing() } }
-        .onDisappear { model.leftPairing() }
-    }
-
-    /// The current step's own check passed: the pairing took, location and Live Activities are on.
-    private var checkedByPhone: Bool { step == .pairing || step == .background ? model.isDone(step) : false }
-
-    private var header: some View {
-        HStack(spacing: 12) {
-            Button { index == 0 ? dismiss() : withAnimation(.snappy) { index -= 1 } } label: {
-                Text(verbatim: "‹").site(17, line: 22).frame(minWidth: 20, minHeight: 32, alignment: .leading).contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(index == 0 ? Text("Close") : Text("Back"))
-            HStack(spacing: 4) {
-                ForEach(steps.indices, id: \.self) { i in
-                    Capsule().fill(i <= index ? Color.white : Color.white.opacity(0.28)).frame(height: 4)
-                }
-            }
-            .accessibilityHidden(true)
-            Text("\(index + 1) of \(steps.count)").site(13, line: 16).foregroundStyle(Site.c4).monospacedDigit()
-        }
-        .padding(.horizontal, 20).padding(.top, 8)
-    }
-
-    @ViewBuilder private var content: some View {
-        switch step {
-        case .runner:
-            InstructionsCard(lines: [
-                "Install **Poki Runner** (poki-runner-unsigned.ipa) with the same tool and Apple ID you used for Poki.",
-                "Open **Settings › General › VPN & Device Management**, tap your Apple ID, then tap **Trust**.",
-                "Don’t open Poki Runner yourself. Poki starts it when an agent needs this iPhone.",
-            ])
-            SetupFootnote(text: "With a free Apple ID, self-signed apps expire after 7 days and are limited to 3 at a time; Poki and Poki Runner use 2. For free Apple ID signing, install the external-connection build and use LocalDevVPN or a compatible VPN app.")
-            ConfirmCard(step: .runner, title: "Poki Runner is installed and trusted", isOn: binding(\.runnerInstalled))
-        case .developerMode:
-            InstructionsCard(lines: [
-                SetupStep.inProcess ? "Open **Settings › Privacy & Security › Developer Mode**." : "Open **Settings › Privacy & Security › Developer Mode**. It appears once Poki Runner is installed.",
-                "Turn on Developer Mode, then tap **Restart**.",
-                "After restarting, unlock this iPhone and tap **Turn On**.",
-            ])
-            ConfirmCard(step: .developerMode, title: "Developer Mode is on", isOn: binding(\.developerMode))
-        case .loopback: LoopbackPage()
-        case .pairing: PairingPage()
-        case .automation:
-            InstructionsCard(lines: [
-                "Open **Settings › Developer**. It appears once Developer Mode is on.",
-                "Turn on **Enable UI Automation**.",
-            ])
-            ConfirmCard(step: .automation, title: "UI Automation is on", isOn: binding(\.uiAutomation))
-        case .background: BackgroundPage()
-        }
-    }
-
-    private func binding(_ key: WritableKeyPath<SetupState, Bool>) -> Binding<Bool> {
-        Binding(get: { model.setup[keyPath: key] }, set: { model.setup[keyPath: key] = $0 })
-    }
-
-    @ViewBuilder private var mainButton: some View {
-        if step == .pairing, let action = PairingPage.mainAction(model) {
-            CapsuleButton(title: action.title, height: 54) { action.run(model) }
-        } else if index == steps.count - 1 {
-            CapsuleButton(title: "Done", height: 54) { dismiss() }
-        } else {
-            CapsuleButton(title: "Continue", height: 54, enabled: model.isDone(step)) { advance() }
-        }
-    }
-
-    /// The built-in connection was chosen and set up before, but it goes down whenever Poki is off, so
-    /// the step opened on "Not on yet" with nothing to tap in view: it is dialled again here, and the
-    /// check that follows moves the page on.
-    private func reconnectBuiltIn() {
-        reconnectBuiltInIfNeeded(model, for: step)
-    }
-
-    private func advanceSoon() {
-        let from = index
-        Task { try? await Task.sleep(for: .milliseconds(600)); if index == from { advance() } }
-    }
-
-    private func advance() {
-        guard index < steps.count - 1 else { return }
-        withAnimation(.snappy) { index += 1 }
     }
 }
 
@@ -153,7 +14,7 @@ extension SetupStep {
         switch self {
         case .runner: AppLocalization.text("Install Poki Runner")
         case .developerMode: AppLocalization.text("Turn On Developer Mode")
-        case .loopback: AppLocalization.text("Turn On Loopback")
+        case .loopback: AppLocalization.text("Turn On Local Connection")
         case .pairing: AppLocalization.text("Pair This iPhone")
         case .automation: AppLocalization.text("Allow UI Automation")
         case .background: AppLocalization.text("Keep Poki Running")
@@ -164,17 +25,17 @@ extension SetupStep {
         switch self {
         case .runner: "The helper app that taps and types for your agent. Poki starts it; you never open it."
         case .developerMode: SetupStep.inProcess ? "Allows Poki to use this iPhone’s developer services." : "Allows this iPhone to run Poki Runner."
-        case .loopback: "Allows Poki to reach this iPhone’s developer services through your proxy app."
+        case .loopback: "Poki needs one helper app to reach this iPhone. Pick one, do its steps, and watch it turn green."
         case .pairing: "Gives Poki its own key to this iPhone. The key stays on this device."
         case .automation: SetupStep.inProcess ? "Allows Poki to control other apps." : "Allows Poki Runner to control other apps."
-        case .background: "Keeps Poki connected in the background and shows its activity on the Lock Screen."
+        case .background: "Keeps Poki running in the background."
         }
     }
 }
 
 /// Opens Settings with the step in the Live Activity.
 @MainActor func openSettings(_ model: AppModel, for step: SetupStep?) {
-    if let step { model.guide(step) }
+    if let step, step != .pairing { model.guide(step) }
     if let url = settingsURL(for: step) { UIApplication.shared.open(url) }
 }
 
@@ -196,102 +57,12 @@ func settingsURL(for step: SetupStep?) -> URL? {
     }
 }
 
-private struct InstructionsCard: View {
-    var lines: [String]
-    var body: some View {
-        NumberedLines(lines: lines).padding(16).glassCard()
-            .padding(.horizontal, 20).padding(.top, 24)
-    }
-}
-
-private struct SetupFootnote: View {
-    var text: LocalizedStringKey
-    var body: some View {
-        Text(text).site(13, line: 18).foregroundStyle(Site.c4).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 36).padding(.top, 10)
-    }
-}
-
-/// Open Settings and the switch for a step the phone can't check.
-private struct ConfirmCard: View {
-    @Environment(AppModel.self) private var model
-    var step: SetupStep
-    var title: LocalizedStringKey
-    @Binding var isOn: Bool
-    var body: some View {
-        VStack(spacing: 0) {
-            OpenSettingsRow(step: step)
-            Toggle(isOn: $isOn) { Text(title).site(17, line: 22).frame(maxWidth: .infinity, alignment: .leading) }
-                .toggleStyle(SiteToggleStyle())
-                .padding(.vertical, 10).padding(.horizontal, 16)
-        }
-        .glassCard()
-        .padding(.horizontal, 20).padding(.top, 20)
-    }
-}
-
-private struct OpenSettingsRow: View {
-    @Environment(AppModel.self) private var model
-    var step: SetupStep
-    var divider = true
-    var body: some View {
-        Button { openSettings(model, for: step) } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "gear").font(.system(size: 17)).frame(width: 18)
-                Text("Open Settings").site(17, line: 22).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.vertical, 13).padding(.horizontal, 16).contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .overlay(alignment: .bottom) { if divider { Site.edge.frame(height: 1) } }
-    }
-}
-
-/// A row of plain text actions inside a glass card: "Import Pairing File ›", "Cancel Pairing".
-private struct GlassActionRow: View {
-    var title: LocalizedStringKey
-    var color: Color = Site.text
-    var chevron = false
-    var divider = true
-    var action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            HStack {
-                Text(title).site(17, line: 22).foregroundStyle(color)
-                Spacer()
-                if chevron { Text(verbatim: "›").site(17, line: 22).foregroundStyle(Site.c4) }
-            }
-            .padding(.vertical, 13).padding(.horizontal, 16).contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .overlay(alignment: .bottom) { if divider { Site.edge.frame(height: 1) } }
-    }
-}
-
-private struct SectionCaption: View {
-    var text: LocalizedStringKey
-    var body: some View {
-        Text(text).site(13, line: 16).foregroundStyle(Site.c4)
-            .padding(.leading, 36).padding(.trailing, 20).padding(.top, 24).padding(.bottom, 8)
-    }
-}
-
-/// An icon and a sentence on the blue: a problem, a state.
-private struct NoteLine: View {
-    var symbol: String
-    var color: Color = Site.text
-    var text: String
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(color)
-            Text(text).site(15, line: 20).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
 // MARK: 3, loopback
 
-/// The loopback, checked live, and the proxy apps that can provide it. Sections of the step's Form.
+/// The loopback in three parts a child can follow (the owner, Nov 21 2026: "pick just ONE proxy app and
+/// follow its guidance"): pick one app, do what it says, see it turn green. Installed apps come first;
+/// LocalDevVPN is the free one for people with none. The chosen app's steps and its button sit right
+/// under the list, so nobody opens two apps' pages and mixes them up. Sections of the step's Form.
 private struct LoopbackPage: View {
     @Environment(AppModel.self) private var model
     /// In the start flow the Poki Loopback Shortcut has a page of its own after this one.
@@ -333,7 +104,7 @@ private struct LoopbackPage: View {
             Section {
                 ForEach(Array(chosen.steps.enumerated()), id: \.offset) { i, line in
                     Label { Text(LocalizedStringKey(line)) } icon: { Image(systemName: "\(i + 1).circle") }
-                        .font(.subheadline)
+                        .font(.allo(.subheadline))
                 }
                 actions(chosen)
             } header: {
@@ -453,8 +224,16 @@ private struct LoopbackPage: View {
     private func choiceRow(_ choice: LoopbackChoice, chosen: Bool) -> some View {
         HStack(spacing: 12) {
             // The app's own icon, the size and corners of Settings' app rows.
-            Image("Proxy-\(choice.id)")
-                .resizable()
+            Group {
+                if choice.id == "clash-ios" {
+                    Image(systemName: "network")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color(.tertiarySystemFill))
+                } else {
+                    Image("Proxy-\(choice.id)").resizable()
+                }
+            }
                 .frame(width: 29, height: 29)
                 .clipShape(.rect(cornerRadius: 6.5, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 6.5, style: .continuous).strokeBorder(Color(.separator), lineWidth: 0.5))
@@ -462,13 +241,13 @@ private struct LoopbackPage: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: choice.name).foregroundStyle(Color(.label))
                 if choice.isInstalled {
-                    Text("On This iPhone").font(.footnote).foregroundStyle(Color(.secondaryLabel))
+                    Text("On This iPhone").font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel))
                 } else if choice.id == LoopbackChoice.free.id {
-                    Text("Free on the App Store").font(.footnote).foregroundStyle(Color(.secondaryLabel))
+                    Text("Free on the App Store").font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel))
                 }
             }
             Spacer()
-            if chosen { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint) }
+            if chosen { Image(systemName: "checkmark").font(.allo(.body, .semibold)).foregroundStyle(.tint) }
         }
         .contentShape(.rect)
         .accessibilityAddTraits(chosen ? .isSelected : [])
@@ -487,7 +266,10 @@ private struct LoopbackPage: View {
             Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
                 start(); UIPasteboard.general.string = line; copied = true
             }
-            Button("Open \(choice.name)") { open(choice) }
+            .accessibilityIdentifier("loopback.copySnippet")
+            if !choice.scheme.isEmpty {
+                Button("Open \(choice.name)") { open(choice) }
+            }
         }
     }
 
@@ -520,19 +302,6 @@ private struct LoopbackPage: View {
     }
 }
 
-/// The live loopback check, one row.
-private struct LoopbackStatusRow: View {
-    @Environment(AppModel.self) private var model
-    var body: some View {
-        let working = model.loopback.isWorking
-        LabeledContent("Loopback") {
-            Text(model.loopback.text)
-                .foregroundStyle(working ? Color.green : Color.secondary)
-        }
-        .onAppear { model.loopback.resume() }
-    }
-}
-
 // MARK: 4, pairing
 
 private struct PairingPage: View {
@@ -561,8 +330,7 @@ private struct PairingPage: View {
     }
 
     @MainActor static func pair(_ model: AppModel) {
-        model.startPairing()
-        openSettings(model, for: .pairing)
+        Task { if await model.startPairing() { openSettings(model, for: .pairing) } }
     }
 
     var body: some View {
@@ -570,21 +338,27 @@ private struct PairingPage: View {
         case .pin(let pin)?:
             Section {
                 Text(verbatim: pin.count == 6 ? "\(pin.prefix(3)) \(pin.suffix(3))" : pin)
-                    .font(.system(.largeTitle, design: .rounded).weight(.bold)).monospacedDigit()
+                    .font(.alloRounded(.largeTitle, .bold)).monospacedDigit()
                     .frame(maxWidth: .infinity).padding(.vertical, 8)
                     .accessibilityLabel(Text(verbatim: pin.map(String.init).joined(separator: " ")))
             } header: {
-                Text("Pairing Code")
+                Group {
+                    Text("Pairing Code")
+                }
+                .settingsHeader()
             } footer: {
-                Text("Enter this code in Settings. It also appears on the Lock Screen.")
+                Group {
+                    Text("Enter this code in Settings.")
+                }
+                .settingsFooter()
             }
             Section { Button("Cancel Pairing", role: .destructive) { model.cancelPairing() } }
         case .advertising?:
             Section {
                 Label("Waiting for Settings. Tap Pair with Poki there.", systemImage: "dot.radiowaves.left.and.right")
                     .symbolEffect(.pulse, options: .repeating)
-                Label("Open **Settings › Privacy & Security › Developer Mode**.", systemImage: "1.circle")
-                Label("Tap **Pair with Poki** and enter the code shown here and on the Lock Screen.", systemImage: "2.circle")
+                Label("Open **Settings › Privacy & Security › Developer Mode**.", systemImage: "1.circle").font(.allo(.subheadline))
+                Label("Tap **Pair with Poki** and enter the code from Poki.", systemImage: "2.circle").font(.allo(.subheadline))
             }
             Section {
                 Button("Open Settings", systemImage: "gear") { openSettings(model, for: .pairing) }
@@ -597,28 +371,46 @@ private struct PairingPage: View {
                 Section {
                     Label(AppLocalization.text(LocalizedStringResource("The phone no longer accepts this pairing: \(trouble)")), systemImage: "exclamationmark.triangle")
                 } footer: {
-                    Text(SetupStep.onDevicePairing ? "This happens after a restore, a reset of Location & Privacy, or when the phone forgot Poki. Pair again; the old key is replaced." : "This happens after a restore, a reset of Location & Privacy, or when the phone forgot Poki. Pair again from Poki Setup on your computer and send the new file here; the old key is replaced.")
+                    Group {
+                        Text(SetupStep.onDevicePairing ? "This happens after a restore, a reset of Location & Privacy, or when the phone forgot Poki. Pair again; the old key is replaced." : "This happens after a restore, a reset of Location & Privacy, or when the phone forgot Poki. Pair again from Poki Setup on your computer and send the new file here; the old key is replaced.")
+                    }
+                    .settingsFooter()
                 }
             } else if model.pairingPath != nil {
                 Section {
-                    Label(model.pairingVerifiedAt.map { AppLocalization.text(LocalizedStringResource("Paired. The phone accepted it at \($0.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(AppLocalization.locale))).")) }
-                            ?? AppLocalization.text(LocalizedStringResource("Paired. Checked the next time the runner starts.")), systemImage: "checkmark.seal.fill")
+                    Label("Pairing File Saved", systemImage: "link")
+                    if let verifiedAt = model.pairingVerifiedAt {
+                        Label(AppLocalization.text(LocalizedStringResource("Paired. The phone accepted it at \(verifiedAt.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(AppLocalization.locale))).")), systemImage: "checkmark.seal.fill")
+                    } else {
+                        Label("Not Verified Yet", systemImage: "clock").foregroundStyle(.secondary)
+                    }
                 }
             } else if SetupStep.onDevicePairing {
-                Section("How To") {
-                    Label("Connect to Wi‑Fi and tap **Start Pairing**. Allow local network access when prompted.", systemImage: "1.circle")
-                    Label("Poki opens the main Settings page. Go to **Privacy & Security › Developer Mode** and tap **Pair with Poki**.", systemImage: "2.circle")
-                    Label("Enter the code shown here and on the Lock Screen.", systemImage: "3.circle")
+                Section {
+                    Label("Connect to Wi‑Fi and tap **Start Pairing**. Allow local network access when prompted.", systemImage: "1.circle").font(.allo(.subheadline))
+                    Label("Poki opens the main Settings page. Go to **Privacy & Security › Developer Mode** and tap **Pair with Poki**.", systemImage: "2.circle").font(.allo(.subheadline))
+                    Label("Enter the code from Poki. If you don’t see it in Settings, return here to read it.", systemImage: "3.circle").font(.allo(.subheadline))
+                } header: {
+                    Group {
+     Text("How To") 
+                    }
+                    .settingsHeader()
                 }
             } else {
                 Section {
-                    Label("Pairing on the phone itself needs iOS 27; this iPhone runs iOS \(UIDevice.current.systemVersion). Pair it from a computer instead.", systemImage: "1.circle")
+                    Label("Pairing on the phone itself needs iOS 27; this iPhone runs iOS \(UIDevice.current.systemVersion). Pair it from a computer instead.", systemImage: "1.circle").font(.allo(.subheadline))
                     Label("Open **Poki Setup** on your Mac or PC, connect this iPhone by cable, and tap **Pair**. Tap **Trust** on the iPhone when asked.", systemImage: "2.circle")
                     Label("Send the pairing file here: tap **Scan Pairing Code** below (or scan Poki Setup's code with the Camera), AirDrop the file to this iPhone and open it with Poki, or tap **Import Pairing File** below.", systemImage: "3.circle")
                 } header: {
-                    Text("How To")
+                    Group {
+                        Text("How To")
+                    }
+                    .settingsHeader()
                 } footer: {
-                    Text("No Poki Setup yet? Any lockdown pairing file works: pymobiledevice3, jitterbugpair or StikPair make one.")
+                    Group {
+                        Text("No Poki Setup yet? Any lockdown pairing file works: pymobiledevice3, jitterbugpair or StikPair make one.")
+                    }
+                    .settingsFooter()
                 }
             }
         }
@@ -626,7 +418,7 @@ private struct PairingPage: View {
             Section { Button(action.title) { action.run(model) }.bold() }
         }
         if let note = model.pairingNote {
-            Section { Text(note).font(.footnote) }
+            Section { Text(note).font(.allo(.footnote)) }
         }
         Section {
             if PairingScanner.available {
@@ -637,11 +429,17 @@ private struct PairingPage: View {
                 Button("Pair Again", systemImage: "arrow.triangle.2.circlepath") { Self.pair(model) }
             }
         } header: {
-            Text("Other Ways")
+            Group {
+                Text("Other Ways")
+            }
+            .settingsHeader()
         } footer: {
-            if let importError { Text(importError).foregroundStyle(.red) }
+            Group {
+                if let importError { Text(importError).foregroundStyle(.red) }
+            }
+            .settingsFooter()
         }
-        .sheet(isPresented: $scanning) { PairingScannerSheet() }
+        .sheet(isPresented: $scanning) { PairingScannerSheet().outsideStartFlow() }
         // Poki Setup on a computer may be writing the file into Poki right now.
         .task { while !Task.isCancelled { model.lookForHandedPairing(); try? await Task.sleep(for: .seconds(3)) } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.propertyList, .xml, .data]) { result in
@@ -651,7 +449,10 @@ private struct PairingPage: View {
         Section {
             diskImage
         } header: {
-            Text("Developer Disk Image")
+            Group {
+                Text("Developer Disk Image")
+            }
+            .settingsHeader()
         }
     }
 
@@ -660,12 +461,7 @@ private struct PairingPage: View {
         case .ready:
             LabeledContent("Status", value: AppLocalization.text(LocalizedStringResource("Ready")))
         case .downloaded:
-            if model.isDone(.pairing) {
-                LabeledContent("Status", value: AppLocalization.text(LocalizedStringResource("Downloaded, not available")))
-                Text(DiskImageStore.unavailableMessage).font(.footnote).foregroundStyle(.orange)
-            } else {
-                LabeledContent("Status", value: AppLocalization.text(LocalizedStringResource("Downloaded")))
-            }
+            LabeledContent("Status", value: AppLocalization.text(LocalizedStringResource("Downloaded")))
         case .downloading(let step):
             LabeledContent("Downloading") { HStack { Text(verbatim: "\(step)"); ProgressView() } }
         case .missing:
@@ -683,9 +479,9 @@ private struct PairingPage: View {
 
 // MARK: 6, background
 
-private struct BackgroundPage: View {
+/// Stay On in Background, one section: location set to Always, and Live Activities.
+struct BackgroundPage: View {
     @Environment(AppModel.self) private var model
-    @State private var choosingAlways = false
 
     var body: some View {
         let background = model.background
@@ -709,18 +505,13 @@ private struct BackgroundPage: View {
             .accessibilityIdentifier("background.activities")
         } footer: {
             Group {
-                Text("Poki never records your location.")
+                if background.authorization != .notDetermined, !background.always {
+                    Text("Set Location to Always in Settings to finish this step. Poki never records your location.")
+                } else {
+                    Text("Poki never records your location.")
+                }
             }
             .settingsFooter()
-        }
-        .onChange(of: background.authorization) { _, _ in
-            if !background.always { choosingAlways = true }
-        }
-        .alert("Choose Always", isPresented: $choosingAlways) {
-            Button("Open Settings") { openSettings(model, for: .background) }
-            Button("Not Now", role: .cancel) {}
-        } message: {
-            Text("Poki counts this as set up only with Always, and never records your location.")
         }
     }
 
@@ -732,11 +523,10 @@ private struct BackgroundPage: View {
         return AppLocalization.text(LocalizedStringResource("While Using"))
     }
 
-    /// Before iOS asked, the request; after, the popup that sends the owner to Settings.
     private func location() {
         let background = model.background
         if background.always { return }
-        if background.authorization == .notDetermined { background.requestPermission() } else { choosingAlways = true }
+        if background.authorization == .notDetermined { background.requestPermission() } else { openSettings(model, for: .background) }
     }
 }
 
@@ -747,7 +537,6 @@ private struct BackgroundPage: View {
 struct SetupChecklist: View {
     @Environment(AppModel.self) private var model
     @Environment(\.pokiDetailsOpen) private var detailsOpen
-    @State private var guiding = false
 
     var body: some View {
         List {
@@ -756,19 +545,24 @@ struct SetupChecklist: View {
                     NavigationLink(value: step) { SetupStepRow(step: step) }
                 }
             } footer: {
-                Text(model.setupReadyForUse ? "Everything Poki needs is in place." : "Poki needs every item ticked before an agent or the chat can use this iPhone. Items tick themselves when the phone can check them.")
+                Group {
+                    Text(model.setupReadyForUse ? "Everything Poki needs is in place." : "Poki needs every item ticked before an agent or the chat can use this iPhone. Items tick themselves when the phone can check them.")
+                }
+                .settingsFooter()
             }
             SigningSection()
             Section {
-                Button { guiding = true } label: { Label("Setup Guide", systemImage: "list.number") }
+                SetupGuideMe()
             } footer: {
-                Text("Walks through every item in order. You can close it at any time and pick up from this list.")
+                Group {
+                    Text("Walks through every item in order. You can close it at any time and pick up from this list.")
+                }
+                .settingsFooter()
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle(AppLocalization.text("Setup"))
         .onAppear { model.loopback.resume() }
-        .sheet(isPresented: $guiding) { SetupGuide(start: SetupStep.shown.first { !model.isDone($0) }) }
         .background(EmptyView().sheet(isPresented: Binding(get: { model.signer.needsCodeSheet && !detailsOpen }, set: { model.signer.needsCodeSheet = $0 })) { VerificationCodeSheet() })
     }
 }
@@ -814,6 +608,8 @@ struct SetupStepRow: View {
 struct SetupStepPage: View {
     @Environment(AppModel.self) private var model
     var step: SetupStep
+    /// A page of the start flow (`StartRoute`): the step's symbol, name and one line on top in place of
+    /// the status row, and the flow's buttons at the bottom doing what Open Settings did.
     var hero = false
 
     var body: some View {
@@ -829,31 +625,43 @@ struct SetupStepPage: View {
             if hero {
                 StartHero(symbol: step.symbol, title: step.rowTitle, line: step.pageSummary, done: model.stepReadyForUse(step))
             } else {
-                Section {
-                    LabeledContent {
-                        Text(model.isDone(step) ? "Done" : "Needed").foregroundStyle(model.isDone(step) ? Color.green : Color.orange)
-                    } label: {
-                        Label(step.pageTitle, systemImage: step.symbol)
-                    }
-                } footer: {
+            Section {
+                LabeledContent {
+                    Text(model.isDone(step) ? "Done" : "Needed").foregroundStyle(model.isDone(step) ? Color.green : Color.orange)
+                } label: {
+                    // "Status", not the step's name: the page's title already says it (the owner,
+                    // Nov 20 2026: say each thing once).
+                    Label("Status", systemImage: step.symbol)
+                }
+            } footer: {
+                Group {
                     Text(step.pageSummary)
                 }
+                .settingsFooter()
             }
-            Section("How To") {
-                ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
-                    Label { Text(LocalizedStringKey(line)) } icon: { Image(systemName: "\(i + 1).circle") }
-                }
             }
             Section {
-                if !hero {
-                    Button("Open Settings", systemImage: "gear") { openSettings(model, for: step) }
+                ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
+                    Label { Text(LocalizedStringKey(line)) } icon: { Image(systemName: "\(i + 1).circle") }.font(.allo(.subheadline))
                 }
+            } header: {
+                Group {
+     Text("How To") 
+                }
+                .settingsHeader()
+            }
+            Section {
+                if !hero { Button("Open Settings", systemImage: "gear") { openSettings(model, for: step) } }
                 Toggle(confirmTitle, isOn: confirmBinding)
             } footer: {
-                Text("iOS doesn’t let Poki check this one, so turn the switch on once it’s done.")
+                Group {
+                    Text("iOS doesn’t let Poki check this one, so turn the switch on once it’s done.")
+                }
+                .settingsFooter()
             }
         }
-        .navigationTitle(hero ? "" : step.pageTitle)
+        // The step's name as Connection and the welcome list it (the owner, Nov 20 2026: one name each).
+        .navigationTitle(hero ? Text(verbatim: "") : Text(step.rowTitle))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { model.loopback.resume() }
     }
@@ -897,25 +705,33 @@ struct SetupStepPage: View {
     private var cardPage: some View {
         Form {
             if hero {
-                StartHero(symbol: step.symbol, title: step.rowTitle, line: step.pageSummary, done: model.stepReadyForUse(step))
+                StartHero(symbol: step.symbol, title: step.rowTitle, line: step.pageSummary,
+                          done: model.stepReadyForUse(step))
             } else {
-                Section {
-                    LabeledContent {
-                        if step == .loopback && model.loopback.state == .checking && model.setup.loopback != .none {
-                            Text("Checking…").foregroundStyle(.secondary)
-                        } else {
-                            Text(model.stepReadyForUse(step) ? "Done" : "Needed").foregroundStyle(model.stepReadyForUse(step) ? Color.green : Color.orange)
-                        }
-                    } label: {
-                        Label(step.pageTitle, systemImage: step.symbol)
+            Section {
+                LabeledContent {
+                    if step == .loopback && model.loopback.state == .checking && model.setup.loopback != .none {
+                        Text("Checking…").foregroundStyle(.secondary)
+                    } else {
+                        Text(model.stepReadyForUse(step) ? "Done" : "Needed").foregroundStyle(model.stepReadyForUse(step) ? Color.green : Color.orange)
                     }
-                } footer: {
+                } label: {
+                    // "Status", not the step's name: the page's title already says it (the owner,
+                    // Nov 20 2026: say each thing once).
+                    Label("Status", systemImage: step.symbol)
+                }
+            } footer: {
+                Group {
                     Text(step.pageSummary)
                 }
+                .settingsFooter()
             }
+            }
+            // The loopback's page offers the cellular shortcut itself (LoopbackPage, the owner's rule).
             content
         }
-        .navigationTitle(hero ? "" : step.pageTitle)
+        // The step's name as Connection and the welcome list it (the owner, Nov 20 2026: one name each).
+        .navigationTitle(hero ? Text(verbatim: "") : Text(step.rowTitle))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             model.loopback.resume()
@@ -930,64 +746,10 @@ struct SetupStepPage: View {
 
     @ViewBuilder private var content: some View {
         switch step {
-        case .runner:
-            InstructionsCard(lines: [
-                "Install **Poki Runner** (poki-runner-unsigned.ipa) with the same tool and Apple ID you used for Poki.",
-                "Open **Settings › General › VPN & Device Management**, tap your Apple ID, then tap **Trust**.",
-                "Don’t open Poki Runner yourself. Poki starts it when an agent needs this iPhone.",
-            ])
-            ConfirmCard(step: .runner, title: "Poki Runner is installed and trusted", isOn: binding(\.runnerInstalled))
-        case .developerMode:
-            InstructionsCard(lines: [
-                SetupStep.inProcess ? "Open **Settings › Privacy & Security › Developer Mode**." : "Open **Settings › Privacy & Security › Developer Mode**. It appears once Poki Runner is installed.",
-                "Turn on Developer Mode, then tap **Restart**.",
-                "After restarting, unlock this iPhone and tap **Turn On**.",
-            ])
-            ConfirmCard(step: .developerMode, title: "Developer Mode is on", isOn: binding(\.developerMode))
         case .loopback: LoopbackPage(hero: hero)
         case .pairing: PairingPage()
-        case .automation:
-            InstructionsCard(lines: [
-                "Open **Settings › Developer**. It appears once Developer Mode is on.",
-                "Turn on **Enable UI Automation**.",
-            ])
-            ConfirmCard(step: .automation, title: "UI Automation is on", isOn: binding(\.uiAutomation))
         case .background: BackgroundPage()
-        }
-    }
-}
-
-/// The setup guidance as a walk through every item, from the first one still open. Close leaves it at
-/// any time; the checklist keeps what is done.
-struct SetupGuide: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(AppModel.self) private var model
-    @State private var index: Int
-
-    init(start: SetupStep?) {
-        _index = State(initialValue: start.flatMap { SetupStep.shown.firstIndex(of: $0) } ?? 0)
-    }
-
-    private var steps: [SetupStep] { SetupStep.shown }
-
-    var body: some View {
-        NavigationStack {
-            SetupStepPage(step: steps[index])
-                .id(steps[index])
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
-                    ToolbarItemGroup(placement: .bottomBar) {
-                        Button("Back", systemImage: "chevron.left") { index -= 1 }.disabled(index == 0)
-                        Spacer()
-                        Text("\(index + 1) of \(steps.count)").font(.footnote).foregroundStyle(Color(.secondaryLabel))
-                        Spacer()
-                        if index + 1 < steps.count {
-                            Button("Next", systemImage: "chevron.right") { index += 1 }
-                        } else {
-                            Button("Done") { dismiss() }.bold()
-                        }
-                    }
-                }
+        case .runner, .developerMode, .automation: EmptyView()
         }
     }
 }

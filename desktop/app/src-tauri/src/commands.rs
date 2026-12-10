@@ -1,21 +1,10 @@
 use crate::Shared;
 use poki_setup_core::apple::anisette::Source;
+use poki_setup_core::error::Failure;
 use poki_setup_core::{Progress, Reporter, devbuilds, device, keeper, mcp, pairshare, relay, release, setup, support};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
-/// Errors cross to the page as `{kind, message}`.
-#[derive(Serialize)]
-pub struct Failure {
-    kind: &'static str,
-    message: String,
-}
-impl From<poki_setup_core::Error> for Failure {
-    fn from(e: poki_setup_core::Error) -> Self { Failure { kind: e.kind(), message: e.to_string() } }
-}
-impl From<String> for Failure {
-    fn from(s: String) -> Self { Failure { kind: "message", message: s } }
-}
 type R<T> = Result<T, Failure>;
 
 #[derive(Serialize, Clone)]
@@ -47,7 +36,7 @@ async fn with_signer<T>(state: &Shared, f: impl AsyncFnOnce(&mut setup::Signer) 
         Err(poki_setup_core::Error::NeedsCode(pending)) => {
             let msg = poki_setup_core::Error::NeedsCode(pending.clone()).to_string();
             *state.pending.lock().await = Some(*pending);
-            Err(Failure { kind: "needs_code", message: msg })
+            Err(Failure::new("needs_code", msg))
         }
         Err(e) => Err(e.into()),
     }
@@ -224,7 +213,7 @@ pub async fn install(app: AppHandle, state: State<'_, Shared>, udid: Option<Stri
     }
     let r = reporter(&app, "install");
     let opts = setup::Options { udid, ipa: ipa.map(Into::into), signing_zip: None, wait: None, hand_off, seed_ddi: true, test_build, close_poki: close_poki.unwrap_or(false) };
-    let result = with_signer(&state, async |s| setup::run(s, opts, &r).await).await;
+    let result = with_signer(&state, async |s| Box::pin(setup::run(s, opts, &r)).await).await;
     *state.busy.lock().await = false;
     let done = result?;
     let handoff = done.handoff.as_ref().map(|s| s.handoff.clone());
@@ -244,7 +233,7 @@ pub fn records() -> R<Vec<keeper::Record>> { Ok(keeper::all()?) }
 #[tauri::command]
 pub async fn renew(app: AppHandle, state: State<'_, Shared>, udid: String) -> R<keeper::Record> {
     let r = reporter(&app, "renew");
-    with_signer(&state, async |s| setup::renew(s, &udid, &r).await).await
+    with_signer(&state, async |s| Box::pin(setup::renew(s, &udid, &r)).await).await
 }
 
 #[tauri::command]
@@ -259,6 +248,9 @@ pub fn relay_state() -> R<Option<relay::Deployed>> { Ok(relay::remembered()?) }
 /// Whether a newer relay than the deployed one is out.
 #[tauri::command]
 pub async fn relay_worker() -> R<relay::WorkerStatus> { Ok(relay::worker_status().await?) }
+
+#[tauri::command]
+pub fn relay_token_setup_url() -> String { relay::token_setup_url() }
 
 #[tauri::command]
 pub async fn relay_accounts(token: Option<String>) -> R<Vec<relay::Account>> {
@@ -276,7 +268,7 @@ pub fn relay_forget_token() -> R<()> { Ok(relay::forget_token()?) }
 pub async fn relay_deploy(app: AppHandle, token: Option<String>, account_id: String) -> R<relay::Deployed> {
     let token = relay::token_or_saved(token)?;
     let cf = relay::Cloudflare::new(&token)?;
-    let acct = cf.accounts().await?.into_iter().find(|a| a.id == account_id).ok_or_else(|| poki_setup_core::Error::msg("That account is not visible to this token."))?;
+    let acct = cf.account(&account_id).await?;
     let d = cf.deploy(&acct, &reporter(&app, "relay")).await?;
     relay::remember(&d)?;
     let _ = relay::save_token(&token);

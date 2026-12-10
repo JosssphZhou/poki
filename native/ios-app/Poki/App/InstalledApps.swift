@@ -39,12 +39,15 @@ final class InstalledApps {
     }
     static let cacheMaxAge: TimeInterval = 30 * 86_400
 
-    init() {
-        if let saved = Self.savedList() { publish(saved, current: false) }
+    private let cache: URL
+
+    init(cacheFile: URL? = nil) {
+        let file = cacheFile ?? Self.cacheFile
+        cache = file
+        if let saved = Self.savedList(from: file) { publish(saved, current: false) }
     }
 
-    private static func savedList() -> [App]? {
-        let file = cacheFile
+    private static func savedList(from file: URL) -> [App]? {
         guard let written = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { return nil }
         guard Date().timeIntervalSince(written) < cacheMaxAge else { try? FileManager.default.removeItem(at: file); return nil }
         return (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([App].self, from: $0) }
@@ -56,15 +59,15 @@ final class InstalledApps {
             (app.name ?? app.bundleName).map { DynamicApps.Entry(id: app.id, name: $0, user: app.type == "User") }
         }, current: current)
         AppIconStore.shared.directoryChanged()
-        if save { Self.keep(list) }
+        if save { Self.keep(list, to: cache) }
     }
 
     /// Writes the list to the file, which is kept out of backups before it holds anything: the file is
     /// made empty, excluded, and only then filled in place (an atomic write would swap in a new file
     /// without the mark). If it cannot be excluded or filled, no file is left.
-    private static func keep(_ list: [App]) {
+    private static func keep(_ list: [App], to location: URL) {
         guard let data = try? JSONEncoder().encode(list) else { return }
-        var file = cacheFile
+        var file = location
         let files = FileManager.default
         do {
             try files.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -157,7 +160,7 @@ final class InstalledApps {
     /// a fresh list lacks it, nil when nothing can say.
     func installed(_ id: String, in inventory: Inventory?) -> Bool? {
         if inventory?.apps.contains(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }) == true { return true }
-        if inventory?.fresh == true { return false }
+        if isFresh(inventory) { return false }
         return hasIcon(id) == true ? true : nil
     }
 
@@ -200,11 +203,23 @@ final class InstalledApps {
         String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
     }
 
+    struct FindResult: Equatable {
+        var text: String
+        var isError: Bool
+        var bundleIDs: [String]
+    }
+
     /// The answer to find_app: the installed apps by `name`, or for `purpose` the App Store's apps
     /// marked installed or not, with the store's link for the ones that are not.
     func find(name: String?, purpose: String?) async -> (text: String, isError: Bool) {
+        let result = await findResult(name: name, purpose: purpose)
+        return (result.text, result.isError)
+    }
+
+    /// Same lookup as `find(name:purpose:)`, plus the matched bundle IDs returned to the model.
+    func findResult(name: String?, purpose: String?) async -> FindResult {
         let inventory = await list()
-        let source = describe(inventory)
+        var source = describe(inventory)
         if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
             if let inventory {
                 let hits = Self.ranked(name, in: inventory.apps)
@@ -212,52 +227,67 @@ final class InstalledApps {
                     // Every app that goes by the name, whether KnownApps or the phone says so: the
                     // system's Notes and another app called Notes are two.
                     let named = hits.filter { $0.score <= 1 }
-                    let lines = hits.prefix(5).map { Self.line(Match(id: $0.app.id, name: $0.app.name ?? $0.app.bundleName ?? $0.app.id, installed: true)) }
+                    let top = Array(hits.prefix(5))
+                    let lines = top.map { Self.line(Match(id: $0.app.id, name: $0.app.name ?? $0.app.bundleName ?? $0.app.id, installed: true)) }
+                    let ids = top.map(\.app.id)
                     // A name two apps share points at neither: launching one would be a guess.
                     if named.count > 1 {
-                        return ("more than one installed app is named \"\(name)\" (from \(source)). Do not pick one: ask the owner which they mean, naming each.\n" + lines.joined(separator: "\n"), false)
+                        return FindResult(text: "more than one installed app is named \"\(name)\" (from \(source)). Do not pick one: ask the owner which they mean, naming each.\n" + lines.joined(separator: "\n"), isError: false, bundleIDs: ids)
                     }
                     if best <= 1 {
-                        return ("the installed app named \"\(name)\" is the first below (from \(source)); launch it. The others only hold the name.\n" + lines.joined(separator: "\n"), false)
+                        return FindResult(text: "the installed app named \"\(name)\" is the first below (from \(source)); launch it. The others only hold the name.\n" + lines.joined(separator: "\n"), isError: false, bundleIDs: ids)
                     }
-                    return ("no installed app is named exactly \"\(name)\"; these hold the name (from \(source)). Launch one only when it is clearly the app the owner means; when more than one could be, ask the owner which.\n" + lines.joined(separator: "\n"), false)
+                    return FindResult(text: "no installed app is named exactly \"\(name)\"; these hold the name (from \(source)). Launch one only when it is clearly the app the owner means; when more than one could be, ask the owner which.\n" + lines.joined(separator: "\n"), isError: false, bundleIDs: ids)
                 }
             }
-            if inventory?.fresh != true, let known = KnownApps.find(name),
+            if !isFresh(inventory), let known = KnownApps.find(name),
                let id = known.ids.first(where: { hasIcon($0) == true }) {
-                return ("the installed app named \"\(name)\" is below (from its icon on this iPhone; \(source)); launch it.\n" + Self.line(Match(id: id, name: known.name(in: .current), installed: true)), false)
+                return FindResult(text: "the installed app named \"\(name)\" is below (from its icon on this iPhone; \(source)); launch it.\n" + Self.line(Match(id: id, name: known.name(in: .current), installed: true)), isError: false, bundleIDs: [id])
             }
             // The App Store's names, kept to the ones on this phone: its own list may name an app in
             // another language than the owner did.
             let store = await search(name)
+            source = describe(inventory)
             // Every result is checked before any is dropped: the installed one may be the store's fourth.
             let all = (store ?? []).map { Match(id: $0.id, name: $0.name, installed: installed($0.id, in: inventory), url: $0.url) }
             let present = Array(all.filter { $0.installed == true }.prefix(3))
             let marked = Array(all.prefix(3))
             if !present.isEmpty {
-                return ("installed apps the App Store calls \"\(name)\" (installed checked with \(source)). Launch one only when it is clearly the app the owner means; when more than one could be, ask the owner which.\n" + present.map(Self.line).joined(separator: "\n"), false)
+                return FindResult(text: "installed apps the App Store calls \"\(name)\" (installed checked with \(source)). Launch one only when it is clearly the app the owner means; when more than one could be, ask the owner which.\n" + present.map(Self.line).joined(separator: "\n"), isError: false, bundleIDs: present.map(\.id))
             }
             // Missing only on a fresh list: an old list, the icons and the store can only say yes.
-            guard inventory?.fresh == true else { return (Self.answer(unknown: name, offers: marked, storeFailed: store == nil, source: source), false) }
-            return (Self.answer(missing: name, offers: marked, storeFailed: store == nil, source: source), false)
+            guard isFresh(inventory) else {
+                return FindResult(text: Self.answer(unknown: name, offers: marked, storeFailed: store == nil, source: source), isError: false, bundleIDs: marked.map(\.id))
+            }
+            return FindResult(text: Self.answer(missing: name, offers: marked, storeFailed: store == nil, source: source), isError: false, bundleIDs: marked.map(\.id))
         }
         if let purpose = purpose?.trimmingCharacters(in: .whitespacesAndNewlines), !purpose.isEmpty {
             guard let store = await search(purpose) else {
-                return ("could not search the App Store for \"\(purpose)\" (no answer): try again later, or do the task with installed apps or the built-in browser.", false)
+                return FindResult(text: "could not search the App Store for \"\(purpose)\" (no answer): try again later, or do the task with installed apps or the built-in browser.", isError: false, bundleIDs: [])
             }
-            guard !store.isEmpty else { return ("the App Store found no app for \"\(purpose)\".", false) }
+            guard !store.isEmpty else {
+                return FindResult(text: "the App Store found no app for \"\(purpose)\".", isError: false, bundleIDs: [])
+            }
+            source = describe(inventory)
             let marked = store.prefix(5).map { Match(id: $0.id, name: $0.name, installed: installed($0.id, in: inventory), url: $0.url) }
             let sorted = marked.filter { $0.installed == true } + marked.filter { $0.installed != true }
-            return ("App Store apps for \"\(purpose)\", installed ones first (installed checked with \(source)):\n" + sorted.map(Self.line).joined(separator: "\n"), false)
+            return FindResult(text: "App Store apps for \"\(purpose)\", installed ones first (installed checked with \(source)):\n" + sorted.map(Self.line).joined(separator: "\n"), isError: false, bundleIDs: sorted.map(\.id))
         }
-        return ("find_app takes name (an app's name) or purpose (what the app is for).", true)
+        return FindResult(text: "find_app takes name (an app's name) or purpose (what the app is for).", isError: true, bundleIDs: [])
+    }
+
+    /// A snapshot can expire while an App Store lookup is suspended.
+    private func isFresh(_ inventory: Inventory?) -> Bool {
+        guard let inventory, inventory.fresh else { return false }
+        return now().timeIntervalSince(inventory.readAt) < Self.maxAge
     }
 
     private func describe(_ inventory: Inventory?) -> String {
         guard let inventory else { return "the app icons on this iPhone (its app list could not be read: \(lastProblem ?? "no answer"))" }
-        if inventory.fresh { return "this iPhone's app list (\(inventory.apps.count) apps)" }
+        if isFresh(inventory) { return "this iPhone's app list (\(inventory.apps.count) apps)" }
         let minutes = max(1, Int(now().timeIntervalSince(inventory.readAt) / 60))
-        return "this iPhone's app list from \(minutes) min ago (\(inventory.apps.count) apps; reading it again failed: \(lastProblem ?? "no answer"))"
+        let status = inventory.fresh ? "the cached list expired" : "reading it again failed: \(lastProblem ?? "no answer")"
+        return "this iPhone's app list from \(minutes) min ago (\(inventory.apps.count) apps; \(status))"
     }
 
     /// Nothing current could say whether the app is there.

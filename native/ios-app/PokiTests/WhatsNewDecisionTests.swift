@@ -1,3 +1,5 @@
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Poki
 
@@ -6,21 +8,17 @@ import XCTest
 /// containers, defers cleanly around temporary launch blockers, and never shows on a fresh install.
 @MainActor
 final class WhatsNewDecisionTests: XCTestCase {
-    private var folder: URL!
-    private var defaults: UserDefaults!
-    private let suite = "WhatsNewDecisionTests"
+    private var env: IsolatedDefaultsSuite!
+    private var folder: URL { env.folder! }
+    private var defaults: UserDefaults { env.defaults }
 
     override func setUp() async throws {
-        folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("WhatsNewDecisionTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        UserDefaults().removePersistentDomain(forName: suite)
-        defaults = UserDefaults(suiteName: suite)
+        env = try IsolatedDefaultsSuite(prefix: "WhatsNewDecisionTests", withFolder: true)
     }
 
     override func tearDown() async throws {
-        try? FileManager.default.removeItem(at: folder)
-        UserDefaults().removePersistentDomain(forName: suite)
+        env?.tearDown()
+        env = nil
     }
 
     private func makeCatalog(version: String) -> WhatsNewRelease {
@@ -46,6 +44,20 @@ final class WhatsNewDecisionTests: XCTestCase {
             defaults: defaults,
             sessionsFolder: folder
         )
+    }
+
+    func testContinueButtonFillContrastsWithWhiteText() throws {
+        func linear(_ channel: CGFloat) -> CGFloat {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+
+        for stop in WhatsNewView.continueFill {
+            let color = try XCTUnwrap(UIColor(stop).cgColor.converted(
+                to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .relativeColorimetric, options: nil
+            )?.components)
+            let luminance = 0.2126 * linear(color[0]) + 0.7152 * linear(color[1]) + 0.0722 * linear(color[2])
+            XCTAssertGreaterThanOrEqual(1.05 / (luminance + 0.05), 4.5)
+        }
     }
 
     func testFreshInstallSkipsWhatsNewEvenAfterFinishingFirstRun() {
@@ -140,7 +152,7 @@ final class WhatsNewDecisionTests: XCTestCase {
 
     /// Regression for F2b: a fresh container (for example after 7-day re-signing) that restored only
     /// `pokiWhatsNewSeenVersion` from Keychain must skip the same version and present on a newer version.
-    func testFreshContainerWithOnlyRestoredSeenVersionShowsOnUpgradeAndSkipsSameVersion() {
+    func testFreshContainerWithOnlyRestoredSeenVersionShowsOnUpgradeAndSkipsSameVersion() throws {
         let release050 = makeCatalog(version: "0.5.0")
         let release051 = makeCatalog(version: "0.5.1")
 
@@ -156,8 +168,7 @@ final class WhatsNewDecisionTests: XCTestCase {
         )
 
         // Now simulate a fresh container upgrade to 0.5.1 with only `seenVersion = 0.5.0` restored.
-        UserDefaults().removePersistentDomain(forName: suite)
-        defaults = UserDefaults(suiteName: suite)
+        try env.resetDefaults()
         defaults.set("0.5.0", forKey: WhatsNew.seenVersionKey)
 
         launch(version: "0.5.1")

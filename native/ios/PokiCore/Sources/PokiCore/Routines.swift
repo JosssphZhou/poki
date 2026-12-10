@@ -28,6 +28,10 @@ public struct SkillTarget: Codable, Equatable, Sendable {
     public var type: String
     public var label: String?
     public var identifier: String?
+    /// Substring match for dynamic row labels (optional, used by bounded paths).
+    public var contains: String? = nil
+    /// Row-context qualifiers that must appear on the element or in its row (for duplicate names).
+    public var with: [String]? = nil
     /// The element's centre when recorded: picks one of several matches that are otherwise alike.
     public var x: Double
     public var y: Double
@@ -36,13 +40,21 @@ public struct SkillTarget: Codable, Equatable, Sendable {
     static let anyType = "*"
 
     /// A target named by its text alone (a path's step): no recorded place.
-    init(type: String, label: String) {
+    init(type: String, label: String? = nil, contains: String? = nil, with: [String]? = nil) {
         self.type = type
         self.label = label
-        identifier = nil
+        self.identifier = nil
+        self.contains = contains
+        self.with = with?.isEmpty == false ? with : nil
         x = -1
         y = -1
     }
+
+    /// A target the agent described and did not name ({tap: {find: "the newest message"}}): no text
+    /// matches it, and the decider picks the element that fits from the screen.
+    static let describedType = "?"
+    init(described: String) { self.init(type: Self.describedType, label: described) }
+    var isDescribed: Bool { type == Self.describedType }
 
     /// Whether the target was recorded at a place on the screen.
     var hasPlace: Bool { x >= 0 && y >= 0 }
@@ -51,22 +63,77 @@ public struct SkillTarget: Codable, Equatable, Sendable {
         type = e.type
         label = e.label.flatMap { $0.isEmpty ? nil : $0 }
         identifier = e.identifier.flatMap { $0.isEmpty ? nil : $0 }
+        contains = nil
+        with = nil
         let c = e.frame.centre
         x = (c.x * 10).rounded() / 10
         y = (c.y * 10).rounded() / 10
     }
 
-    public init(type: String, label: String? = nil, identifier: String? = nil, x: Double, y: Double) {
+    public init(type: String, label: String? = nil, identifier: String? = nil, contains: String? = nil, with: [String]? = nil, x: Double, y: Double) {
         self.type = type
         self.label = label
         self.identifier = identifier
+        self.contains = contains
+        self.with = with?.isEmpty == false ? with : nil
         self.x = x
         self.y = y
     }
 
-    public var describe: String { type == Self.anyType ? "\"\(label ?? identifier ?? "")\"" : "\(type) \"\(label ?? identifier ?? "")\"" }
+    public var describe: String {
+        if isDescribed { return "the element described as \"\(label ?? "")\"" }
+        let base = contains ?? label ?? identifier ?? ""
+        let prefix = type == Self.anyType ? "" : "\(type) "
+        let main = contains != nil ? "\(prefix)containing \"\(base)\"" : "\(prefix)\"\(base)\""
+        if let with, !with.isEmpty {
+            return "\(main) with \(with.map { "\"\($0)\"" }.joined(separator: ", "))"
+        }
+        return main
+    }
+
+    static func rowContext(of element: Element, in all: [Element]) -> String {
+        var parts: [String] = []
+        func append(_ e: Element) {
+            if !e.text.isEmpty { parts.append(e.text) }
+            if let id = e.identifier, !id.isEmpty, id != e.label { parts.append(id) }
+        }
+        append(element)
+        if element.type == "Cell" {
+            for child in all where !child.fromPicture && element.contains(child) { append(child) }
+        } else if let cell = all.last(where: { !$0.fromPicture && $0.type == "Cell" && $0.contains(element) }) {
+            append(cell)
+            for child in all where !child.fromPicture && cell.contains(child) { append(child) }
+        } else {
+            if let holder = all.last(where: {
+                !$0.fromPicture && $0.contains(element)
+                    && ["Other", "Group", "Button"].contains($0.type)
+                    && $0.frame.height >= 24 && $0.frame.height <= 140
+            }) {
+                append(holder)
+                for child in all where !child.fromPicture && holder.contains(child) { append(child) }
+            }
+            let band = max(36.0, element.frame.height * 0.8)
+            for other in all where !other.fromPicture && other.node != element.node
+                && !Computer.containers.contains(other.type)
+                && abs(other.frame.centre.y - element.frame.centre.y) <= band {
+                append(other)
+            }
+        }
+        return parts.joined(separator: "\n")
+    }
 
     func matches(_ e: Element) -> Bool {
+        if isDescribed { return false }
+        if let contains, !contains.isEmpty {
+            guard !e.fromPicture else { return false }
+            if type == Self.anyType {
+                guard !Computer.containers.contains(e.type) else { return false }
+            } else {
+                guard e.type == type else { return false }
+            }
+            return e.text.localizedCaseInsensitiveContains(contains)
+                || (e.identifier?.localizedCaseInsensitiveContains(contains) == true)
+        }
         if type == Self.anyType {
             // By its text, as written or in another case; a container is never the thing to tap.
             guard !e.fromPicture, !Computer.containers.contains(e.type), let label, !label.isEmpty else { return false }
@@ -76,9 +143,42 @@ public struct SkillTarget: Codable, Equatable, Sendable {
         if let identifier, e.identifier == identifier { return label == nil || e.label == label }
         return (e.label.flatMap { $0.isEmpty ? nil : $0 }) == label && (identifier == nil || e.identifier == nil || e.identifier == identifier)
     }
+
+    func matches(_ e: Element, in all: [Element]) -> Bool {
+        guard matches(e) else { return false }
+        if let with, !with.isEmpty {
+            let context = Self.rowContext(of: e, in: all)
+            return with.allSatisfy { context.localizedCaseInsensitiveContains($0) }
+        }
+        return true
+    }
 }
 
 public typealias RoutineTarget = SkillTarget
+
+/// Visible-screen condition on one finite branch inside a bounded path's `choose` step.
+public struct PathBranchCondition: Codable, Equatable, Sendable {
+    public var present: [String]? = nil
+    public var absent: [String]? = nil
+    public var app: String? = nil
+
+    public init(present: [String]? = nil, absent: [String]? = nil, app: String? = nil) {
+        self.present = present?.isEmpty == false ? present : nil
+        self.absent = absent?.isEmpty == false ? absent : nil
+        self.app = app?.isEmpty == false ? app : nil
+    }
+}
+
+/// One finite branch inside a bounded path's `choose` step (no nesting, no loops, no variables).
+public struct PathBranch: Codable, Equatable, Sendable {
+    public var condition: PathBranchCondition? = nil
+    public var steps: [SkillStep]
+
+    public init(condition: PathBranchCondition? = nil, steps: [SkillStep]) {
+        self.condition = condition
+        self.steps = steps
+    }
+}
 
 /// One recorded action. `action` is the `do` action with its element number taken out; `target` is
 /// what the number pointed at. A type's text is `{{name}}` of a parameter.
@@ -90,20 +190,36 @@ public struct SkillStep: Codable, Equatable, Sendable {
     var appWasRead: Bool? = nil
     /// A type into a password field: the text was not kept, so a run stops here for the agent.
     public var secret: Bool?
+    /// Why the step is taken, in the agent's words ({tap: 4, intent: "open the About page"}): what a
+    /// fix is decided from when the target is not where it was.
+    public var intent: String? = nil
+    /// Other forms the target took in a run that worked (a renamed button): matched like the target.
+    public var also: [RoutineTarget]? = nil
+    /// What was in the way of this step before and was closed (a prompt's Not Now): when the target is
+    /// missing and one of these is on screen alone, it is closed again without asking anything.
+    public var clears: [RoutineTarget]? = nil
+    /// What should be true of the screen once the step is done ({tap: "Wi-Fi", check: "the Wi-Fi page
+    /// is open"}): the decider answers yes or no, and a clear no stops the run there.
+    public var check: String? = nil
     /// Texts that must be on screen once the step is done ({tap: "Wi-Fi", expect: "Networks"}): read
     /// from the tree with no model; the run stops there when one does not appear.
     public var expect: [String]? = nil
     /// A step for something that is only sometimes there ({tap: "Not Now", optional: true}): when its
     /// target is not on a screen that holds still, the step is left out and the run goes on.
     public var optional: Bool? = nil
+    /// Finite visible-branch choices evaluated once on the current screen (max 6 branches, no nesting).
+    public var branches: [PathBranch]? = nil
 
-    public init(action: JSON, target: SkillTarget? = nil, app: String? = nil, secret: Bool? = nil, expect: [String]? = nil, optional: Bool? = nil) {
+    public init(action: JSON, target: SkillTarget? = nil, app: String? = nil, secret: Bool? = nil, intent: String? = nil, check: String? = nil, expect: [String]? = nil, optional: Bool? = nil, branches: [PathBranch]? = nil) {
+        self.intent = intent
+        self.check = check
         self.action = action
         self.target = target
         self.app = app
         self.secret = secret
         self.expect = expect
         self.optional = optional
+        self.branches = branches
     }
 }
 
@@ -141,9 +257,13 @@ public struct Skill: Codable, Equatable, Sendable {
     public var failuresInARow: Int
     public var lastStop: SkillStop?
     public var lastMs: Int?
+    /// Steps fixed on the way in all its runs (a popup closed, a renamed target found).
+    public var fixes: Int? = nil
     /// Texts of controls that may be closed when they are in the way of a step (a path's
     /// dismiss: ["Not Now", "Later"]): written ahead by the agent, applied with no model.
     public var dismiss: [String]? = nil
+    /// Optional bounded wait (ms, up to 10000) for end `expect`/`read` fields to appear.
+    public var readWaitMs: Int? = nil
     public var savedBy: String
     public var created: Date
     public var updated: Date
@@ -164,6 +284,7 @@ public struct Skill: Codable, Equatable, Sendable {
         lastStop: SkillStop?,
         lastMs: Int?,
         dismiss: [String]? = nil,
+        readWaitMs: Int? = nil,
         savedBy: String,
         created: Date,
         updated: Date,
@@ -182,6 +303,7 @@ public struct Skill: Codable, Equatable, Sendable {
         self.lastStop = lastStop
         self.lastMs = lastMs
         self.dismiss = dismiss
+        self.readWaitMs = readWaitMs
         self.savedBy = savedBy
         self.created = created
         self.updated = updated
@@ -191,7 +313,7 @@ public struct Skill: Codable, Equatable, Sendable {
     public var stale: Bool { failuresInARow >= 2 }
     public var isLocked: Bool { locked == true }
     public var summary: String {
-        "\(name): \(description.isEmpty ? "" : description + "; ")\(app.map { "in \($0), " } ?? "")\(steps.count) steps, \(runs) runs, \(ok) ok\(stale ? ", STALE (stopped \(failuresInARow) times in a row\(lastStop.map { " at step \($0.step): \($0.why)" } ?? ""))" : "")\(params.isEmpty ? "" : ", with: " + params.keys.sorted().map { "\($0) (recorded \"\(params[$0]!.prefix(30))\")" }.joined(separator: ", "))"
+        "\(name): \(description.isEmpty ? "" : description + "; ")\(app.map { "in \($0), " } ?? "")\(steps.count) steps, \(runs) runs, \(ok) ok\((fixes ?? 0) > 0 ? ", \(fixes ?? 0) fixed on the way" : "")\(stale ? ", STALE (stopped \(failuresInARow) times in a row\(lastStop.map { " at step \($0.step): \($0.why)" } ?? ""))" : "")\(params.isEmpty ? "" : ", with: " + params.keys.sorted().map { "\($0) (recorded \"\(params[$0]!.prefix(30))\")" }.joined(separator: ", "))"
     }
 
     var briefLine: String {
@@ -299,6 +421,9 @@ public struct MemoryChangeRecord: Codable, Equatable, Sendable {
     public var previous: String?
     /// The note as it was before an edit (its app, source and lock too), to put back.
     public var before: MemoryNote?
+    /// A whole page written at once (`writePage`): the page after, and as it was before (nil: it is new).
+    public var page: MemoryPage?
+    public var pageBefore: MemoryPage?
     public var undone: Bool?
 
     public static let added = "added", edited = "edited", forgot = "forgot"
@@ -311,18 +436,21 @@ public struct SkillRunLog: Codable, Equatable, Sendable {
     public var ms: Int
     public var outcome: String
     public var steps: [String]
+    /// What was fixed on the way, when anything was.
+    public var fixes: [String]? = nil
 
     public var routine: String {
         get { skill }
         set { skill = newValue }
     }
 
-    public init(skill: String, at: Date, ms: Int, outcome: String, steps: [String]) {
+    public init(skill: String, at: Date, ms: Int, outcome: String, steps: [String], fixes: [String]? = nil) {
         self.skill = skill
         self.at = at
         self.ms = ms
         self.outcome = outcome
         self.steps = steps
+        self.fixes = fixes
     }
 
     public init(routine: String, at: Date, ms: Int, outcome: String, steps: [String]) {
@@ -330,7 +458,7 @@ public struct SkillRunLog: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case skill, routine, at, ms, outcome, steps
+        case skill, routine, at, ms, outcome, steps, fixes
     }
 
     public init(from decoder: Decoder) throws {
@@ -340,6 +468,7 @@ public struct SkillRunLog: Codable, Equatable, Sendable {
         ms = try c.decode(Int.self, forKey: .ms)
         outcome = try c.decode(String.self, forKey: .outcome)
         steps = try c.decode([String].self, forKey: .steps)
+        fixes = try c.decodeIfPresent([String].self, forKey: .fixes)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -349,19 +478,28 @@ public struct SkillRunLog: Codable, Equatable, Sendable {
         try c.encode(ms, forKey: .ms)
         try c.encode(outcome, forKey: .outcome)
         try c.encode(steps, forKey: .steps)
+        try c.encodeIfPresent(fixes, forKey: .fixes)
     }
 }
 
 public typealias RoutineRunLog = SkillRunLog
 
-/// The file: skills, notes and the latest runs. Reads both v1 (`routines`) and v2 (`skills`).
+/// The file: skills, memory pages and the latest runs. Reads both v1 (`routines`) and v2 (`skills`),
+/// and a file from before pages (a flat `notes` list), whose notes become the lines of their pages.
 struct MemoryFile: Codable {
     private static let currentAppRule = 1
     var schema = SkillStore.schema
     var appRule: Int? = MemoryFile.currentAppRule
     var exported: Date?
     var skills: [Skill] = []
-    var notes: [MemoryNote] = []
+    /// The memory: one page per area, About You (no app) and each app.
+    var pages: [MemoryPage] = []
+    /// Every page's lines in page order: what the notes were. Changing it files each line under its
+    /// app's page, keeping the pages' own summary, order and lock.
+    var notes: [MemoryNote] {
+        get { pages.flatMap(\.lines) }
+        set { pages = MemoryPage.regroup(newValue, into: pages) }
+    }
     var runs: [SkillRunLog] = []
     /// What the app adds to a backup (its saved sessions), opaque here.
     var extras: [String: JSON]?
@@ -381,14 +519,14 @@ struct MemoryFile: Codable {
         self.schema = schema
         self.exported = exported
         self.skills = skills
-        self.notes = notes
+        self.pages = MemoryPage.regroup(notes, into: [])
         self.runs = runs
         self.extras = extras
         self.changes = changes
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schema, appRule, exported, skills, routines, notes, runs, extras, changes
+        case schema, appRule, exported, skills, routines, pages, notes, runs, extras, changes
     }
 
     init(from decoder: Decoder) throws {
@@ -399,7 +537,11 @@ struct MemoryFile: Codable {
         skills = try c.decodeIfPresent([Skill].self, forKey: .skills)
             ?? c.decodeIfPresent([Skill].self, forKey: .routines)
             ?? []
-        notes = try c.decodeIfPresent([MemoryNote].self, forKey: .notes) ?? []
+        if let saved = try c.decodeIfPresent([MemoryPage].self, forKey: .pages) {
+            pages = saved
+        } else {
+            pages = MemoryPage.regroup(try c.decodeIfPresent([MemoryNote].self, forKey: .notes) ?? [], into: [])
+        }
         runs = try c.decodeIfPresent([SkillRunLog].self, forKey: .runs) ?? []
         extras = try c.decodeIfPresent([String: JSON].self, forKey: .extras)
         changes = try c.decodeIfPresent([MemoryChangeRecord].self, forKey: .changes)
@@ -411,6 +553,8 @@ struct MemoryFile: Codable {
         try c.encodeIfPresent(appRule, forKey: .appRule)
         try c.encodeIfPresent(exported, forKey: .exported)
         try c.encode(skills, forKey: .skills)
+        try c.encode(pages, forKey: .pages)
+        // The flat list too, for a Poki or Poki Setup from before pages: it still reads every line.
         try c.encode(notes, forKey: .notes)
         try c.encode(runs, forKey: .runs)
         try c.encodeIfPresent(extras, forKey: .extras)
@@ -497,9 +641,10 @@ public final class SkillStore: @unchecked Sendable {
         return d
     }()
 
-    private func withFile<T>(_ change: Bool = false, _ body: (inout MemoryFile) -> T) -> T {
+    func withFile<T>(_ change: Bool = false, _ body: (inout MemoryFile) throws -> T) rethrows -> T {
         lock.lock()
-        let result = body(&file)
+        let result: T
+        do { result = try body(&file) } catch { lock.unlock(); throw error }
         if change { try? persist(file) }
         lock.unlock()
         if change { onChange?() }
@@ -731,6 +876,12 @@ public final class SkillStore: @unchecked Sendable {
             let change = changes[c]
             let locks: Bool? = change.by == Self.owner ? nil : true
             func routineIndex(_ name: String?) -> Int? { name.flatMap { n in f.skills.firstIndex { $0.name.caseInsensitiveCompare(n) == .orderedSame } } }
+            if change.page != nil || change.pageBefore != nil {
+                guard Self.undoPage(change, in: &f) else { return false }
+                changes[c].undone = true
+                f.changes = changes
+                return true
+            }
             switch (change.action, change.note, change.routine) {
             case (MemoryChangeRecord.forgot, var note?, _):
                 guard !f.notes.contains(where: { $0.id == note.id || $0.text.caseInsensitiveCompare(note.text) == .orderedSame }) else { return false }
@@ -770,14 +921,14 @@ public final class SkillStore: @unchecked Sendable {
         }
     }
 
-    private static func log(_ f: inout MemoryFile, _ change: MemoryChangeRecord) {
+    static func log(_ f: inout MemoryFile, _ change: MemoryChangeRecord) {
         var changes = f.changes ?? []
         changes.insert(change, at: 0)
         if changes.count > maxChanges { changes.removeLast(changes.count - maxChanges) }
         f.changes = changes
     }
 
-    private static func newID() -> String { UUID().uuidString.lowercased() }
+    static func newID() -> String { UUID().uuidString.lowercased() }
 
     /// Drops the oldest unlocked items over the cap; locked ones are never dropped.
     private static func trim<T>(_ items: inout [T], to cap: Int, keeping kept: (T) -> Bool) {
@@ -930,7 +1081,7 @@ public final class SkillStore: @unchecked Sendable {
     }
 
     public func taskBrief(for task: String, apps: [String], limit: Int = 12) -> TaskBrief {
-        let (skills, notes) = withFile { ($0.skills, $0.notes) }
+        let (skills, notes, pages) = withFile { ($0.skills, $0.notes, $0.pages) }
         let targetApps = Self.appIDs(apps)
         let terms = Self.tokens(task)
         let ranked = rankedSkills(in: skills, terms: terms, apps: targetApps)
@@ -963,11 +1114,25 @@ public final class SkillStore: @unchecked Sendable {
             fit,
             within: Self.maxBriefLength / 2
         ) { "- \($0.briefLine)" }
-        let (noteLines, includedNotes) = section(
-            "Saved memories, newest first. Apply relevant memories:",
-            Array(eligible),
-            within: room
-        ) { "- [\($0.id)] \($0.text)" }
+        // Room for the pages' headings and the index of the other pages.
+        let header = "Saved memory, one page per area (About You holds everywhere, an app's page holds in that app). Apply what is relevant:"
+        let (picked, includedNotes) = section(header, Array(eligible), within: max(0, room - 400)) { "- [\($0.id)] \($0.text)" }
+        var noteLines: [String] = []
+        if !picked.isEmpty {
+            noteLines.append(header)
+            let ids = Set(includedNotes.map(\.id))
+            for page in pages {
+                let shown = page.lines.filter { ids.contains($0.id) }
+                guard !shown.isEmpty else { continue }
+                noteLines.append("\(page.title)\(page.summary.map { " (\($0))" } ?? ""):")
+                noteLines += shown.map { "- [\($0.id)] \($0.text)" }
+            }
+        }
+        let shownPages = Set(includedNotes.map { $0.app?.lowercased() ?? "" })
+        let others = pages.filter { !shownPages.contains($0.app?.lowercased() ?? "") }.prefix(12)
+        if !others.isEmpty {
+            noteLines.append("Other memory pages (skills {action: \"page\", app} reads one): " + others.map { $0.title + ($0.summary.map { " (\($0))" } ?? "") }.joined(separator: "; "))
+        }
         return TaskBrief(text: (noteLines + skillLines).joined(separator: "\n"), notes: includedNotes)
     }
 
@@ -1076,6 +1241,9 @@ extension Computer {
     /// (a handoff, a run, which records its own steps).
     func recordable(_ action: JSON) -> RecordedStep? {
         guard case .object(var o) = action, o["handoff"] == nil, o["run"] == nil, o["path"] == nil else { return nil }
+        // Why the step is taken is kept beside it, not in the action a run sends.
+        let intent = o["intent"]?.string.flatMap { $0.isEmpty ? nil : String($0.prefix(160)) }
+        o["intent"] = nil
         var target: SkillTarget?
         var typed: String?
         var secret: Bool?
@@ -1111,7 +1279,7 @@ extension Computer {
         }
         if case .object(var p) = o["pinch"], let e = element(.object(p)) { p["ref"] = nil; let c = e.frame.centre; p["x"] = .number(c.x.rounded()); p["y"] = .number(c.y.rounded()); o["pinch"] = .object(p) }
         let keys = Set(listed.map(\.element.key))
-        var step = SkillStep(action: .object(o), target: target, app: skillStepApp, secret: secret)
+        var step = SkillStep(action: .object(o), target: target, app: skillStepApp, secret: secret, intent: intent)
         if skillStepApp != nil { step.appWasRead = true }
         return RecordedStep(step: step, typed: typed, keysBefore: keys)
     }
@@ -1172,7 +1340,7 @@ extension Computer {
 
     /// `{run: "name"}` or `{run: {name, with: {text_1: "…"}}}`: replays a saved skill's steps in order,
     /// waiting for each target on screen and stopping cleanly at the first screen that differs.
-    func runSkill(_ spec: JSON, until: Double) async throws -> String {
+    func runSkill(_ spec: JSON, until: Double, onCompleted: (@Sendable (String) -> Void)? = nil) async throws -> String {
         let name = spec.string ?? spec["name"]?.string ?? spec["skill"]?.string ?? ""
         guard let store = memory, let skill = store.skill(named: name), !skill.stale else {
             let known = memory?.usableSkills.prefix(12).map { "\"\($0.name)\"" }.joined(separator: ", ") ?? ""
@@ -1180,35 +1348,83 @@ extension Computer {
         }
         var params = skill.params
         if case .object(let given) = spec["with"] { for (k, v) in given { if let t = v.text { params[k] = t } } }
-        return try await replay(skill, params: params, store: store, until: until)
+        return try await replay(skill, params: params, store: store, until: until, onCompleted: onCompleted)
     }
 
     /// `{path: {goal, steps: [...]}}`: steps the agent wrote ahead for screens it has not read yet, each
     /// target named by its text. They run as a routine does, without being saved.
     func runPath(_ spec: JSON, until: Double) async throws -> String {
         let routine = try Self.pathRoutine(spec)
+        // A described target is the decider's to find: without one the step could only wait and stop.
+        if config.decider() == nil, let i = routine.steps.firstIndex(where: { step in
+            step.target?.isDescribed == true || (step.branches ?? []).contains { $0.steps.contains { $0.target?.isDescribed == true } }
+        }) {
+            throw ActionFailure(message: "path: step \(i + 1) describes its target with find, which needs a fast decision model picked in Poki's settings (Models, Fast Decisions); name the target by the text it shows, or send the step after a look; nothing was sent", delivery: .notSent)
+        }
         return try await replay(routine, params: [:], store: nil, until: until)
     }
 
+    static let maxChooseBranches = 6
+    static let maxBranchSteps = 4
+
     /// A path's steps as a routine with no name. A target is the text the element shows, or
-    /// {label, type?}; a point stays a point. Numbers are refused: they are the latest read's, and a
-    /// path is for the screens after it.
+    /// {label, type?, with?}, or {contains, with?}; a point stays a point. Numbers are refused:
+    /// they are the latest read's, and a path is for the screens after it.
     static func pathRoutine(_ spec: JSON) throws -> Skill {
         func refuse(_ why: String) -> ActionFailure { ActionFailure(message: "path: \(why); nothing was sent", delivery: .notSent) }
         guard let given = spec["steps"]?.array ?? spec.array, !given.isEmpty else { throw refuse("give steps: [{tap: \"text\"}, …]") }
         guard given.count <= 20 else { throw refuse("at most 20 steps") }
+        func stringList(_ raw: JSON?, limit: Int = 4) -> [String]? {
+            guard let raw else { return nil }
+            let items = (raw.array?.compactMap(\.string) ?? raw.string.map { [$0] } ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return items.isEmpty ? nil : Array(items.prefix(limit))
+        }
         func target(_ spec: JSON) throws -> SkillTarget? {
             if spec.array != nil { return nil }
-            if case .string(let label) = spec, Double(label) == nil, !label.isEmpty { return SkillTarget(type: SkillTarget.anyType, label: label) }
+            if case .string(let label) = spec, !label.isEmpty { return SkillTarget(type: SkillTarget.anyType, label: label) }
+            if case .object = spec, let described = spec["find"]?.string, !described.isEmpty { return SkillTarget(described: String(described.prefix(200))) }
+            if case .object = spec, let contains = spec["contains"]?.string, !contains.isEmpty {
+                return SkillTarget(type: spec["type"]?.string ?? SkillTarget.anyType, label: nil, contains: contains, with: stringList(spec["with"]))
+            }
             if case .object = spec, let label = spec["label"]?.string ?? spec["text"]?.string, !label.isEmpty {
-                return SkillTarget(type: spec["type"]?.string ?? SkillTarget.anyType, label: label)
+                return SkillTarget(type: spec["type"]?.string ?? SkillTarget.anyType, label: label, with: stringList(spec["with"]))
             }
             if case .object = spec, spec["x"] != nil, spec["y"] != nil { return nil }
-            throw refuse("a target in a path is the element's text, {label, type?} or a point [x, y], not a number from an earlier read")
+            throw refuse("a target in a path is the element's text, {label, type?, with?}, {contains, with?}, {find: \"what it is\"} or a point [x, y], not a number from an earlier read")
         }
-        var steps: [SkillStep] = []
-        for (i, step) in given.enumerated() {
-            guard case .object(var o) = step, let kind = ActionKind(step), kind != .run, kind != .path, kind != .handoff else { throw refuse("step \(i + 1) is not an action a path can hold") }
+        func parseCondition(_ raw: JSON?, stepIndex: Int) throws -> PathBranchCondition? {
+            guard let raw else { return nil }
+            if let text = raw.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                return PathBranchCondition(present: [text])
+            }
+            if let arr = raw.array {
+                let items = arr.compactMap(\.string).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                guard !items.isEmpty else { throw refuse("step \(stepIndex + 1): choose condition cannot be empty") }
+                return PathBranchCondition(present: Array(items.prefix(4)))
+            }
+            guard case .object(let obj) = raw else {
+                throw refuse("step \(stepIndex + 1): choose when must be text, an array of texts, or {present?, absent?, app?}")
+            }
+            let present = stringList(obj["present"] ?? obj["text"])
+            let absent = stringList(obj["absent"])
+            let app = obj["app"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard present != nil || absent != nil || (app?.isEmpty == false) else {
+                throw refuse("step \(stepIndex + 1): choose condition must specify present, absent, or app")
+            }
+            return PathBranchCondition(present: present, absent: absent, app: app)
+        }
+        func parsePlainStep(_ step: JSON, index i: Int) throws -> SkillStep {
+            guard case .object(var o) = step else { throw refuse("step \(i + 1) is not an action a path can hold") }
+            if o["choose"] != nil { throw refuse("step \(i + 1): choose cannot be nested inside another choose") }
+            guard let kind = ActionKind(step), kind != .run, kind != .path, kind != .handoff else {
+                throw refuse("step \(i + 1) is not an action a path can hold")
+            }
+            let intent = o["intent"]?.string
+            o["intent"] = nil
+            let check = o["check"]?.string.flatMap { $0.isEmpty ? nil : String($0.prefix(200)) }
+            o["check"] = nil
             let expect = (o["expect"]?.array?.compactMap(\.string) ?? o["expect"]?.string.map { [$0] })?.filter { !$0.isEmpty }
             o["expect"] = nil
             let optional = o["optional"]?.bool == true
@@ -1218,7 +1434,14 @@ extension Computer {
             case .tap, .longPress:
                 if let t = try target(o[kind.rawValue] ?? .null) {
                     found = t
-                    if case .object(var inner) = o[kind.rawValue] { inner["label"] = nil; inner["text"] = nil; inner["type"] = nil; inner["ref"] = "@"; o[kind.rawValue] = .object(inner) } else { o[kind.rawValue] = "@" }
+                    if case .object(var inner) = o[kind.rawValue] {
+                        inner["label"] = nil; inner["text"] = nil; inner["type"] = nil
+                        inner["find"] = nil; inner["contains"] = nil; inner["with"] = nil
+                        inner["ref"] = "@"
+                        o[kind.rawValue] = .object(inner)
+                    } else {
+                        o[kind.rawValue] = "@"
+                    }
                 }
             case .type:
                 if o["ref"] != nil { throw refuse("step \(i + 1): name the field with into: \"its text\", not a number") }
@@ -1233,50 +1456,279 @@ extension Computer {
             case .swipe:
                 // in: n names a list of the latest read; a path's swipe goes in the biggest list on its own screen.
                 if o["in"] != nil || o["swipe"]?["in"] != nil { throw refuse("step \(i + 1): a swipe in a path takes a direction and a distance, not in: a number from an earlier read") }
-            case .drag, .pinch:
+            case .drag, .pinch, .adjust:
                 if Computer.refs(in: step).isEmpty == false { throw refuse("step \(i + 1) uses a number from an earlier read") }
             default: break
             }
-            steps.append(SkillStep(action: .object(o), target: found, app: nil, secret: nil, expect: expect?.isEmpty == false ? Array(expect!.prefix(4)) : nil, optional: optional ? true : nil))
             if optional, found == nil { throw refuse("step \(i + 1): optional needs a target named by its text") }
+            return SkillStep(action: .object(o), target: found, app: nil, secret: nil, intent: intent, check: check, expect: expect?.isEmpty == false ? Array(expect!.prefix(4)) : nil, optional: optional ? true : nil)
+        }
+        var steps: [SkillStep] = []
+        for (i, step) in given.enumerated() {
+            if case .object(let o) = step, let rawBranches = o["choose"] {
+                guard let branchArray = rawBranches.array, !branchArray.isEmpty else {
+                    throw refuse("step \(i + 1): choose takes a non-empty array of branches")
+                }
+                guard branchArray.count <= Self.maxChooseBranches else {
+                    throw refuse("step \(i + 1): choose takes at most \(Self.maxChooseBranches) branches")
+                }
+                let optional = o["optional"]?.bool == true
+                let intent = o["intent"]?.string
+                var parsedBranches: [PathBranch] = []
+                for branch in branchArray {
+                    guard case .object(var bo) = branch else { throw refuse("step \(i + 1): each choose branch must be an object") }
+                    let cond = try parseCondition(bo["when"] ?? bo["if"], stepIndex: i)
+                    bo["when"] = nil
+                    bo["if"] = nil
+                    let branchSteps: [SkillStep]
+                    if let sub = bo["steps"]?.array {
+                        guard sub.count <= Self.maxBranchSteps else {
+                            throw refuse("step \(i + 1): each choose branch takes at most \(Self.maxBranchSteps) steps")
+                        }
+                        if sub.isEmpty && cond == nil {
+                            throw refuse("step \(i + 1): an empty choose branch requires a when condition")
+                        }
+                        branchSteps = try sub.map { try parsePlainStep($0, index: i) }
+                    } else {
+                        let single = try parsePlainStep(.object(bo), index: i)
+                        if cond == nil && single.target == nil {
+                            throw refuse("step \(i + 1): a choose branch without when must target an element by text")
+                        }
+                        branchSteps = [single]
+                    }
+                    parsedBranches.append(PathBranch(condition: cond, steps: branchSteps))
+                }
+                steps.append(SkillStep(action: ["choose": true], target: nil, app: nil, secret: nil, intent: intent, optional: optional ? true : nil, branches: parsedBranches))
+            } else {
+                steps.append(try parsePlainStep(step, index: i))
+            }
         }
         let now = Date()
         let dismiss = (spec["dismiss"]?.array?.compactMap(\.string) ?? []).filter { !$0.isEmpty }.prefix(6)
+        let readWaitMs = spec["wait_ms"]?.int.map { min(10_000, max(100, $0)) }
         return Skill(name: "", description: spec["goal"]?.string ?? "", app: nil, steps: steps, params: [:], expect: spec["expect"]?.array?.compactMap(\.string) ?? [],
                        read: Array((spec["read"]?.array?.compactMap(\.string) ?? []).prefix(6)),
-                       runs: 0, ok: 0, failuresInARow: 0, lastStop: nil, lastMs: nil, dismiss: dismiss.isEmpty ? nil : Array(dismiss), savedBy: "", created: now, updated: now)
+                       runs: 0, ok: 0, failuresInARow: 0, lastStop: nil, lastMs: nil, dismiss: dismiss.isEmpty ? nil : Array(dismiss), readWaitMs: readWaitMs, savedBy: "", created: now, updated: now)
+    }
+
+    /// A step in words, for the decider and the log.
+    static func words(for step: RoutineStep) -> String {
+        if step.branches != nil { return "choose visible branch" }
+        let kind = ActionKind(step.action)?.rawValue ?? "step"
+        var text = step.target.map { "\(kind) \($0.describe)" } ?? step.action.serialized()
+        if let intent = step.intent, !intent.isEmpty { text += " (\(intent))" }
+        return String(text.prefix(140))
+    }
+
+    static let keypadChainLabels: Set<String> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "+", "-", "−", "×", "÷", "%", "=", "C", "AC"]
+
+    private static func isKeypadTapTarget(_ target: SkillTarget?) -> Bool {
+        guard let target, target.contains == nil, target.with == nil, !target.isDescribed,
+              let label = target.label, keypadChainLabels.contains(label) else { return false }
+        return true
+    }
+
+    private func branchConditionMatches(_ cond: PathBranchCondition, elements: [Element], foreground: Foreground) -> Bool {
+        if let app = cond.app {
+            let matchesBundle = foreground.bundleID?.caseInsensitiveCompare(app) == .orderedSame
+            let matchesName = foreground.name?.caseInsensitiveCompare(app) == .orderedSame
+            if !matchesBundle && !matchesName { return false }
+        }
+        if let present = cond.present {
+            for want in present {
+                let found = elements.contains {
+                    $0.text.localizedCaseInsensitiveContains(want)
+                        || ($0.identifier?.localizedCaseInsensitiveContains(want) == true)
+                }
+                if !found { return false }
+            }
+        }
+        if let absent = cond.absent {
+            for unwanted in absent {
+                let found = elements.contains {
+                    $0.text.localizedCaseInsensitiveContains(unwanted)
+                        || ($0.identifier?.localizedCaseInsensitiveContains(unwanted) == true)
+                }
+                if found { return false }
+            }
+        }
+        return true
+    }
+
+    private func extractFieldValue(_ field: String, in texts: [Element], all: [Element], screen: ScreenSize, ocrPNG: Data?) async -> String? {
+        func distinctValue(of e: Element) -> String? {
+            guard let v = e.value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { return nil }
+            if let l = e.label?.trimmingCharacters(in: .whitespacesAndNewlines), l.caseInsensitiveCompare(v) == .orderedSame {
+                return nil
+            }
+            return v
+        }
+        func cleanText(of e: Element) -> String {
+            let l = e.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let v = e.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !l.isEmpty && !v.isEmpty && l.caseInsensitiveCompare(v) == .orderedSame { return l }
+            return e.text
+        }
+        // 1. Exact identifier match (e.g. identifier == "display"), excluding headings whose text is only the field name itself
+        let byID = texts.compactMap { e -> String? in
+            guard e.identifier?.caseInsensitiveCompare(field) == .orderedSame else { return nil }
+            let val = distinctValue(of: e) ?? cleanText(of: e)
+            guard !val.isEmpty, val.caseInsensitiveCompare(field) != .orderedSame else { return nil }
+            return val
+        }
+        if byID.count == 1 { return byID[0] }
+        // 2. Exact label with a distinct non-empty value (e.g. iOS Version = 27.3; ignores WDA XML label == value duplicates)
+        let withValue = texts.filter { $0.label?.caseInsensitiveCompare(field) == .orderedSame && distinctValue(of: $0) != nil }
+        if withValue.count == 1, let v = distinctValue(of: withValue[0]) { return v }
+        // 3. Combined label with a separator ("最大容量 96%", "mobile, +1 415-555-0101")
+        let combined = texts.compactMap { e -> String? in
+            guard let label = e.label, label.count > field.count else { return nil }
+            guard let range = label.range(of: field, options: [.caseInsensitive, .anchored]) else { return nil }
+            let tail = label[range.upperBound...]
+            var rest = tail.drop(while: \.isWhitespace)
+            guard let first = rest.first else { return nil }
+            let hasGap = rest.startIndex != tail.startIndex
+            if ":：,，=·".contains(first) || (first == "-" && !hasGap) {
+                rest = rest.dropFirst().drop(while: \.isWhitespace)
+            } else if !hasGap {
+                return nil
+            }
+            return rest.isEmpty ? nil : String(rest)
+        }
+        if combined.count == 1 { return combined[0] }
+        // 4. Unique heading element paired with a value inside its Cell or adjacent right/below
+        let headings = texts.filter { $0.label?.caseInsensitiveCompare(field) == .orderedSame && distinctValue(of: $0) == nil }
+        if headings.count == 1, let heading = headings.first {
+            let valueTypes: Set<String> = ["StaticText", "Button", "TextField", "Link"]
+            if let cell = all.last(where: { !$0.fromPicture && $0.type == "Cell" && $0.contains(heading) }) {
+                var seenValues = Set<String>()
+                let candidates = texts.compactMap { e -> String? in
+                    guard e.node != heading.node, cell.contains(e), !e.contains(heading),
+                          valueTypes.contains(e.type) else { return nil }
+                    let val = cleanText(of: e)
+                    guard !val.isEmpty, val.caseInsensitiveCompare(field) != .orderedSame else { return nil }
+                    return seenValues.insert(val).inserted ? val : nil
+                }
+                if candidates.count == 1 { return candidates[0] }
+            }
+            var seenAdjacent = Set<String>()
+            let adjacent = texts.compactMap { e -> String? in
+                guard e.node != heading.node, valueTypes.contains(e.type) else { return nil }
+                let val = cleanText(of: e)
+                guard !val.isEmpty, val.caseInsensitiveCompare(field) != .orderedSame else { return nil }
+                let sameRowRight = abs(e.frame.centre.y - heading.frame.centre.y) <= max(heading.frame.height, e.frame.height) * 0.65
+                    && e.frame.x >= heading.frame.maxX - 4
+                let directlyBelow = e.frame.y >= heading.frame.maxY - 4
+                    && e.frame.y - heading.frame.maxY <= 36
+                    && e.frame.maxX > heading.frame.x && e.frame.x < heading.frame.maxX + 120
+                guard sameRowRight || directlyBelow else { return nil }
+                return seenAdjacent.insert(val).inserted ? val : nil
+            }
+            if adjacent.count == 1 { return adjacent[0] }
+        }
+        // 5. Numeric keypad display fallback (labeled display above keypad, or unlabeled Other via OCR)
+        if field.caseInsensitiveCompare("display") == .orderedSame, Self.isNumericKeypad(all) {
+            let controls = all.filter { !($0.fromPicture) && Self.keypadControlTypes.contains($0.type) }
+            let digitTop = controls.filter { e in
+                guard let l = e.label?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      l.utf8.count == 1, let a = l.utf8.first else { return false }
+                return (48...57).contains(a)
+            }.map(\.frame.y).min() ?? screen.height
+            let labeledDisplays = texts.filter { e in
+                Self.displayControlTypes.contains(e.type)
+                    && e.frame.maxY <= digitTop + 12
+                    && !controls.contains { $0.contains(e) || $0.frame.intersects(e.frame) }
+                    && cleanText(of: e).rangeOfCharacter(from: .decimalDigits) != nil
+            }
+            if labeledDisplays.count == 1 { return cleanText(of: labeledDisplays[0]) }
+            if let frame = Self.unlabeledNumericDisplay(in: all, screen: screen), let png = ocrPNG {
+                let region = Rect(x: frame.x / screen.width, y: frame.y / screen.height,
+                                  width: frame.width / screen.width, height: frame.height / screen.height)
+                if let recognized = try? await withDeadline(0.5, "reading numeric display from screenshot", {
+                    TextRecognizer.recognize(png: png, in: region)
+                }) {
+                    let inside = recognized.filter { region.contains($0.box.centre) }.sorted { $0.box.x < $1.box.x }
+                    let joined = Self.numericDisplayOCRText(inside.map(\.text).joined())
+                    if !joined.isEmpty { return joined }
+                }
+            }
+        }
+        return nil
     }
 
     /// The steps of a saved routine (`store` given) or of a path, in order. Each step waits for its
-    /// target and acts only on a single match. A step whose target is missing stops the run, with
-    /// nothing sent for it; a path may first close what it said may be closed (its `dismiss`).
-    func replay(_ skill: Skill, params: [String: String], store: SkillStore?, until: Double) async throws -> String {
+    /// target and acts only on a single match. A step whose target is missing is fixed on the way when
+    /// that can be decided (see Repair.swift), and stops the run otherwise, with nothing sent for it;
+    /// a path may first close what it said may be closed (its `dismiss`).
+    func replay(_ skill: Skill, params: [String: String], store: SkillStore?, until: Double, onCompleted: (@Sendable (String) -> Void)? = nil) async throws -> String {
         let saved = store != nil
         let title = saved ? "run \"\(skill.name)\"" : "path"
         let started = now()
         var log: [String] = []
+        var fixes: [Fix] = []
+        /// Fixes to keep in the routine: other forms a step's target took, and what was closed before it.
+        var learnedForms: [Int: RoutineTarget] = [:]
+        var learnedClears: [Int: [RoutineTarget]] = [:]
         var sentSteps: [Int] = []
         var launchedStartingApp = false
-        /// What was closed on the way because the path said it may be.
-        var closed: [String] = []
         let screen = size ?? ScreenSize(width: 10_000, height: 10_000)
+        let policy = config.deciderPolicy
+        let decider = config.decider()
+        /// Checks the decider passed, and those it could not answer.
+        var checksPassed = 0, checksOpen = 0
         /// Optional steps whose target was not there.
         var skipped = 0
+        /// Cached tree from a prior look or an immediate read inside this replay.
+        let priorKnownElements: [Element] = (lastTreeAt.map { now() - $0 < 5 } == true && !swipeUnread) ? listable(lastAll, screen) : []
+        var freshTree: (elements: [Element], foreground: Foreground, at: Double)?
+        var keypadSnapshot: (elements: [Element], foreground: Foreground, at: Double)?
+        var lastStepWasKeypadTap = false
+        var afterInPlaceType = false
+        var lastInputAt = started
+        var lastTreeAfterInput: (elements: [Element], foreground: Foreground, at: Double)?
+
+        /// Fixes of a step that went wrong: a target the decider chose from a description is the step
+        /// working as written, and does not use up the run's fixes.
+        func repairs() -> Int { fixes.filter { $0.kind != .chosen }.count }
         func fixedNote() -> String {
-            (closed.isEmpty ? "" : "; closed on the way: " + closed.joined(separator: "; "))
+            let chosen = fixes.filter { $0.kind == .chosen }, fixed = fixes.filter { $0.kind != .chosen }
+            return (chosen.isEmpty ? "" : "; chosen by description: " + chosen.map(\.line).joined(separator: "; "))
+                + (fixed.isEmpty ? "" : "; fixed on the way: " + fixed.map(\.line).joined(separator: "; "))
                 + (skipped > 0 ? "; \(skipped) optional \(skipped == 1 ? "step was" : "steps were") left out" : "")
+                + (checksPassed > 0 ? "; \(checksPassed) \(checksPassed == 1 ? "check" : "checks") passed" : "")
+                + (checksOpen > 0 ? "; \(checksOpen) \(checksOpen == 1 ? "check was" : "checks were") not answered: look at the screen" : "")
         }
         func finish(_ outcome: String, stop: SkillStop?) {
             let ms = Int(((now() - started) * 1000).rounded())
+            fixesMade += repairs()
             guard let store else { return }
+            let madeFixes = repairs()
+            let forms = stop == nil ? learnedForms : [:]
+            let clears = learnedClears
             store.update(skill.name) { r in
                 r.runs += 1
                 r.lastMs = ms
                 if let stop { r.failuresInARow += 1; r.lastStop = stop } else { r.ok += 1; r.failuresInARow = 0 }
+                if madeFixes > 0 { r.fixes = (r.fixes ?? 0) + madeFixes }
+                // What a fix found is kept, so the next run needs no decision: a target's other form
+                // once the whole run worked, a thing that was in the way as soon as closing it helped.
+                for (index, form) in forms where r.steps.indices.contains(index) && r.steps[index].target != form {
+                    var also = r.steps[index].also ?? []
+                    if !also.contains(form) { also.append(form) }
+                    r.steps[index].also = Array(also.suffix(3))
+                }
+                for (index, closers) in clears where r.steps.indices.contains(index) {
+                    var kept = r.steps[index].clears ?? []
+                    for c in closers where !kept.contains(where: { $0.type == c.type && $0.label == c.label && $0.identifier == c.identifier }) { kept.append(c) }
+                    r.steps[index].clears = Array(kept.suffix(4))
+                }
             }
-            store.logRun(SkillRunLog(skill: skill.name, at: Date(), ms: ms, outcome: outcome, steps: log))
+            store.logRun(SkillRunLog(skill: skill.name, at: Date(), ms: ms, outcome: outcome, steps: log, fixes: fixes.isEmpty ? nil : fixes.map(\.line)))
         }
         func stop(_ index: Int, _ why: String, _ delivery: Delivery = .notSent) -> ActionFailure {
+            if let obs = lastTreeAfterInput {
+                pathObservation = PathReadObservation(inputAt: lastInputAt, elements: obs.elements, foreground: obs.foreground, treeAt: obs.at, png: nil, pictureStartedAt: nil, pictureAt: nil, hadInput: !sentSteps.isEmpty || launchedStartingApp)
+            }
             finish("stopped at step \(index + 1): \(why)", stop: SkillStop(step: index + 1, why: why, at: Date()))
             let sent: String
             if sentSteps.isEmpty {
@@ -1287,8 +1739,9 @@ extension Computer {
                 sent = "steps \(sentSteps.map(String.init).joined(separator: ", ")) were sent"
             }
             let after = saved ? "; when the task is done, skills {action: \"save\", name: \"\(skill.name)\"} saves the path that worked over this one" : ""
-            let pathDelivery: Delivery = delivery == .notSent && (!sentSteps.isEmpty || !closed.isEmpty || launchedStartingApp) ? .sent : delivery
-            return ActionFailure(message: "\(title) stopped at step \(index + 1) of \(skill.steps.count): \(why); \(sent)\(fixedNote()). Go on by hand from the screen below\(after)", delivery: pathDelivery)
+            let pathDelivery: Delivery = delivery == .notSent && (!sentSteps.isEmpty || launchedStartingApp) ? .sent : delivery
+            let next = pathDelivery == .sent ? "Skip sent inputs. Resume below" : "Go on by hand from the screen below"
+            return ActionFailure(message: "\(title) stopped at step \(index + 1) of \(skill.steps.count): \(why); \(sent)\(fixedNote()). \(next)\(after)", delivery: pathDelivery)
         }
 
         var front = lastForeground
@@ -1299,6 +1752,7 @@ extension Computer {
                     try await perform(["launch": .string(app)], until: until)
                 }
                 launchedStartingApp = true
+                lastInputAt = now()
                 log.append("launched \(app)")
                 front = Foreground(bundleID: app, name: nil)
             } catch let failure as ActionFailure {
@@ -1313,9 +1767,22 @@ extension Computer {
         let inPoki = "Poki is in front, and \(CoreConfig.ownAppRefusal). Leave Poki first ({button: \"home\"} or {launch: \"bundle id\"})"
 
         var previous: String?
-        /// What may be closed when it is in the way of a step: what the path allows.
+        /// What may be closed when it is in the way: what the step remembers, then what the path allows.
         let allowed = (skill.dismiss ?? []).map { SkillTarget(type: SkillTarget.anyType, label: $0) }
-        steps: for (index, step) in skill.steps.enumerated() {
+
+        func updateKeypadCache(_ elements: [Element], foreground: Foreground, at: Double) {
+            let rules = config.rules
+            let bundle = foreground.bundleID
+            let guarded = bundle.map { rules.guardedApps.contains($0) || rules.messagingApps.contains($0) } ?? false
+            let hasModal = elements.contains { ($0.type == "Alert" || $0.type == "Sheet") && !$0.fromPicture }
+            if !guarded && !hasModal && !config.isPoki(foreground) && Self.isNumericKeypad(elements) {
+                keypadSnapshot = (elements, foreground, at)
+            } else {
+                keypadSnapshot = nil
+            }
+        }
+
+        func executePlainStep(_ step: SkillStep, index: Int, recordStepIndex: Bool) async throws {
             if step.secret == true { throw stop(index, "it types into a password field, which a skill never keeps: type it yourself") }
             var action = step.action
             if let text = action["type"]?.string, case .object(var o) = action {
@@ -1325,135 +1792,255 @@ extension Computer {
             var scan: SensitiveScan?
             /// The screen this step lands on was read for it, so `front` is the app really in front.
             var read = false
+            let isPlainKeypadTap = ActionKind(action) == .tap
+                && Self.isKeypadTapTarget(step.target)
+                && step.expect == nil && step.check == nil && step.optional != true
+
             if let target = step.target {
-                // Wait for the target, alone, on screen; after a step that changed nothing yet, give the
-                // screen a moment to move on so the same label on the old screen is not taken for it.
-                var stepEnds = min(until, now() + config.actionCap)
                 var found: Element?
-                var why = "\(target.describe) is not on screen"
-                var reads = 0
-                var closedHere = 0
-                /// The still screen already looked at for something to close, and found without.
-                var lookedAt: String?
-                let readStart = now()
-                attempts: while true {
-                    // The match and its frame in the read before: a target is tapped only once it holds still
-                    // across two reads (a page sliding in moves its rows, and a tap then is lost), or after 1.5 s.
-                    var candidate: String?
-                    let attemptStart = now()
-                    var stillSince = attemptStart
-                    var lastSignature: String?
-                    var elements: [Element] = []
-                    var early = false
-                    while now() < stepEnds - 0.2 {
-                        // A read that fails (an app still launching, a runner busy with the last step) is
-                        // tried again while the step has time: one missed read is not a screen that differs.
-                        guard let tree = try? await runner.tree(timeout: min(config.readTimeout, max(0.3, stepEnds - now() - 0.1)), format: config.treeFormat) else {
-                            why = "the screen could not be read"
-                            await sleep(seconds: 0.25)
-                            continue
-                        }
-                        if why == "the screen could not be read" { why = "\(target.describe) is not on screen" }
-                        reads += 1
-                        elements = listable(tree.elements, screen)
-                        let signature = elements.map { "\($0.key)@\($0.frame.described)" }.joined(separator: ";")
-                        let moved = previous == nil || signature != previous || now() - attemptStart > 0.8
-                        if signature != lastSignature { stillSince = now(); lastSignature = signature }
-                        lastAll = tree.elements
-                        lastForeground = tree.foreground
-                        var matches = elements.filter(target.matches)
-                        // An alert takes every touch: a target behind one is not there to tap yet (the
-                        // tap would go nowhere, and the step after it would be the one to stop).
-                        if !matches.isEmpty, let alert = tree.elements.last(where: { $0.type == "Alert" && !$0.frame.isEmpty }), !matches.contains(where: { alert.contains($0) }) {
-                            matches = []
-                            why = "\(target.describe) is behind an alert\(alert.text.isEmpty ? "" : " (\"\(alert.text.prefix(60))\")")"
-                        }
-                        if moved, !matches.isEmpty {
-                            let layout = Layout(all: tree.elements, screen: screen)
-                            let reachable = matches.filter { layout.touchPoint($0) != nil }
-                            let (pick, reason) = Self.pick(among: reachable, for: target)
-                            if let reason { why = reason }
-                            if let pick {
-                                let here = "\(pick.key)@\(pick.frame.described)"
-                                if here == candidate || now() - attemptStart > 1.5 { found = pick; break }
-                                candidate = here
-                                why = "\(target.describe) was still moving"
-                                continue
+                // Fast-chain consecutive keypad taps on an already-verified numeric keypad without per-digit /source polls.
+                if isPlainKeypadTap, lastStepWasKeypadTap, let cached = keypadSnapshot {
+                    let cachedVisible = listable(cached.elements, screen)
+                    let matches = cachedVisible.filter { target.matches($0, in: cached.elements) }
+                    let layout = Layout(all: cached.elements, screen: screen)
+                    let reachable = matches.filter { layout.touchPoint($0) != nil }
+                    let (pick, _) = Self.pick(among: reachable, for: target, in: cached.elements)
+                    if let pick, Self.keypadControlTypes.contains(pick.type) {
+                        await sleep(seconds: 0.06)
+                        found = pick
+                        lastAll = cached.elements
+                        lastForeground = cached.foreground
+                        front = cached.foreground
+                        read = true
+                        scan = SensitiveScan(front: cached.foreground, secureOnScreen: false, allElements: cached.elements)
+                    }
+                }
+                if found == nil {
+                    var stepEnds = min(until, now() + config.actionCap)
+                    let described = target.isDescribed
+                    var why = described ? "the step describes its target and does not name it: when it is on this screen, choose target and the element that fits" : "\(target.describe) is not on screen"
+                    var reads = 0
+                    var fixesHere = 0
+                    var mayAsk = true
+                    var said: String?
+                    let forms = [target] + (step.also ?? [])
+                    let readStart = now()
+                    attempts: while true {
+                        var candidate: String?
+                        let attemptStart = now()
+                        var stillSince = attemptStart
+                        var lastSignature: String?
+                        var elements: [Element] = []
+                        var early = false
+                        var pollWait = config.quickRead() ? 0.025 : 0.12
+                        var errWait = config.quickRead() ? 0.10 : 0.25
+                        while now() < stepEnds - 0.2 {
+                            let tree: (elements: [Element], foreground: Foreground)
+                            let treeAt: Double
+                            let reusedFresh: Bool
+                            if let cached = freshTree {
+                                tree = (cached.elements, cached.foreground)
+                                treeAt = cached.at
+                                freshTree = nil
+                                reusedFresh = true
+                            } else {
+                                guard let fetched = try? await runner.tree(timeout: min(config.readTimeout, max(0.3, stepEnds - now() - 0.1)), format: config.treeFormat) else {
+                                    why = "the screen could not be read"
+                                    await sleep(seconds: errWait)
+                                    errWait = min(0.25, errWait * 1.5)
+                                    continue
+                                }
+                                errWait = config.quickRead() ? 0.10 : 0.25
+                                tree = fetched
+                                treeAt = now()
+                                reusedFresh = false
+                                reads += 1
                             }
+                            if why == "the screen could not be read" { why = "\(target.describe) is not on screen" }
+                            elements = listable(tree.elements, screen)
+                            let signature = elements.map { "\($0.key)@\($0.frame.described)" }.joined(separator: ";")
+                            let moved = previous == nil || signature != previous || now() - attemptStart > 0.8 || reusedFresh
+                            if signature != lastSignature { stillSince = now(); lastSignature = signature }
+                            lastAll = tree.elements
+                            lastForeground = tree.foreground
+                            lastTreeAt = treeAt
+                            lastTreeAfterInput = (tree.elements, tree.foreground, treeAt)
+                            updateKeypadCache(tree.elements, foreground: tree.foreground, at: treeAt)
+                            var matches = elements.filter { e in forms.contains { $0.matches(e, in: tree.elements) } }
+                            // An alert takes every touch: a target behind one is not there to tap yet.
+                            if !matches.isEmpty, let alert = tree.elements.last(where: { $0.type == "Alert" && !$0.frame.isEmpty }), !matches.contains(where: { alert.contains($0) }) {
+                                matches = []
+                                why = "\(target.describe) is behind an alert\(alert.text.isEmpty ? "" : " (\"\(alert.text.prefix(60))\")")"
+                            }
+                            if moved, !matches.isEmpty {
+                                let layout = Layout(all: tree.elements, screen: screen)
+                                let reachable = matches.filter { layout.touchPoint($0) != nil }
+                                let (pick, reason) = Self.pick(among: reachable, for: target, in: tree.elements)
+                                if let reason { why = reason }
+                                if let pick {
+                                    let here = "\(pick.key)@\(pick.frame.described)"
+                                    let heldFromPrior = previous == nil && priorKnownElements.contains { "\($0.key)@\($0.frame.described)" == here }
+                                    let noPendingAnimation = (sentSteps.isEmpty && !launchedStartingApp) || afterInPlaceType
+                                    if here == candidate || heldFromPrior || reusedFresh || noPendingAnimation || now() - attemptStart > 1.5 {
+                                        found = pick
+                                        break
+                                    }
+                                    candidate = here
+                                    why = "\(target.describe) was still moving"
+                                    continue
+                                }
+                            }
+                            candidate = nil
+                            if step.optional == true, moved, now() - stillSince >= policy.askAfterStill { break }
+                            let canFix = (decider != nil && mayAsk) || !(step.clears ?? []).isEmpty || !allowed.isEmpty
+                            if canFix, moved, fixesHere < policy.maxFixesPerStep, described || repairs() < policy.maxFixesPerRun, now() - stillSince >= policy.askAfterStill { early = true; break }
+                            await sleep(seconds: pollWait)
+                            pollWait = min(0.12, pollWait * 1.6)
                         }
-                        candidate = nil
-                        // A step for something only sometimes there does not wait for it on a still screen.
-                        if step.optional == true, moved, now() - stillSince >= Self.askAfterStill { break }
-                        // With something the path allows closing, a screen that has held still without
-                        // the target is looked at now, not after the step's whole time.
-                        if !allowed.isEmpty, moved, closedHere < Self.maxClosesPerStep, closed.count < Self.maxClosesPerRun, signature != lookedAt, now() - stillSince >= Self.askAfterStill { early = true; break }
-                        await sleep(seconds: 0.12)
-                    }
-                    if found != nil || step.optional == true { break attempts }
-                    guard closedHere < Self.maxClosesPerStep, closed.count < Self.maxClosesPerRun, until - now() > 1.5, !elements.isEmpty else { break attempts }
-                    let layout = Layout(all: lastAll, screen: screen)
-                    // What the path said may be closed, alone on screen: closed, and the step is tried again.
-                    var closer: Element?
-                    for name in allowed {
-                        let there = elements.filter { name.matches($0) && layout.touchPoint($0) != nil && Self.tappable.contains($0.type) }
-                        if there.count == 1 { closer = there[0]; break }
-                    }
-                    // Nothing to close. Looked at early: the step still has its time, and a page that was
-                    // only slow gets it.
-                    guard let element = closer else {
-                        if !early { break attempts }
-                        lookedAt = lastSignature
-                        continue attempts
-                    }
-                    let signatureNow = elements.map { "\($0.key)@\($0.frame.described)" }.joined(separator: ";")
-                    if config.isPoki(lastForeground) { throw stop(index, "\(why); \(inPoki)") }
-                    // Closing it is a tap like any other: what the owner must approve stays theirs.
-                    refs[Self.runRef] = element
-                    let tap: JSON = ["tap": .number(Double(Self.runRef))]
-                    var closeScan = SensitiveScan(front: lastForeground, secureOnScreen: lastAll.contains(where: \.isSecure))
-                    if let reason = sensitive(tap, &closeScan) {
-                        refs[Self.runRef] = nil
-                        throw stop(index, "\(why); \(element.type) \"\(element.text.prefix(40))\" is in the way and closing it needs the owner's approval (\(reason))")
-                    }
-                    do {
-                        _ = try await Runner.$afterInput.withValue(nil) {
-                            try await perform(tap, until: min(until, now() + config.actionCap))
+                        if found != nil || step.optional == true { break attempts }
+                        guard fixesHere < policy.maxFixesPerStep, described || repairs() < policy.maxFixesPerRun, until - now() > 1.5, !elements.isEmpty else { break attempts }
+                        let layout = Layout(all: lastAll, screen: screen)
+
+                        var move: FixMove?
+                        var remembered = false
+                        var via: String?
+                        var ms: Int?, confidence: Double?
+                        for (i, closer) in ((step.clears ?? []) + allowed).enumerated() {
+                            let there = elements.filter { closer.matches($0, in: lastAll) && layout.touchPoint($0) != nil && Self.tappable.contains($0.type) }
+                            if there.count == 1 { move = .clear(there[0]); remembered = true; via = i < (step.clears ?? []).count ? nil : "allowed by the path"; break }
                         }
+                        if move == nil {
+                            guard let decider, mayAsk else { if early { continue attempts }; break attempts }
+                            let want = StepWant(goal: [skill.name, skill.description].filter { !$0.isEmpty }.joined(separator: ": "), index: index, total: skill.steps.count,
+                                                action: ActionKind(action)?.rawValue ?? "tap", target: target, intent: step.intent,
+                                                done: skill.steps[..<index].map(Self.words(for:)), next: skill.steps.indices.contains(index + 1) ? Self.words(for: skill.steps[index + 1]) : nil, why: why)
+                            let decided = await decideFix(want, decider: decider, all: lastAll, screen: screen, until: until)
+                            (move, ms, confidence) = (decided.move, decided.ms, decided.confidence)
+                        }
+                        let signatureNow = elements.map { "\($0.key)@\($0.frame.described)" }.joined(separator: ";")
+                        switch move! {
+                        case .target(let element):
+                            fixesHere += 1
+                            fixes.append(Fix(step: index, kind: described ? .chosen : .renamed, text: "\(described ? "chose" : "used") \(element.type) \"\(element.text.prefix(40))\" for \(target.describe)", remembered: false, ms: ms, confidence: confidence))
+                            learnedForms[index] = RoutineTarget(element)
+                            found = element
+                            break attempts
+                        case .clear(let element):
+                            if config.isPoki(lastForeground) { throw stop(index, "\(why); \(inPoki)") }
+                            refs[Self.runRef] = element
+                            let tap: JSON = ["tap": .number(Double(Self.runRef))]
+                            var closeScan = SensitiveScan(front: lastForeground, secureOnScreen: lastAll.contains(where: \.isSecure))
+                            if let reason = sensitive(tap, &closeScan) {
+                                refs[Self.runRef] = nil
+                                throw stop(index, "\(why); \(element.type) \"\(element.text.prefix(40))\" is in the way and closing it needs the owner's approval (\(reason))")
+                            }
+                            do {
+                                _ = try await Runner.$afterInput.withValue(nil) {
+                                    try await perform(tap, until: min(until, now() + config.actionCap))
+                                }
+                                lastInputAt = now()
+                                lastTreeAfterInput = nil
+                                keypadSnapshot = nil
+                            }
+                            catch let failure as ActionFailure { refs[Self.runRef] = nil; throw stop(index, "\(why); closing \(element.type) \"\(element.text.prefix(40))\" failed (\(failure.message))", failure.delivery) }
+                            catch { refs[Self.runRef] = nil; throw stop(index, "\(why); closing what was in the way failed (\(error))", .unknown) }
+                            refs[Self.runRef] = nil
+                            fixesHere += 1
+                            fixes.append(Fix(step: index, kind: .cleared, text: "closed \(element.type) \"\(element.text.prefix(40))\"", remembered: remembered, ms: ms, confidence: confidence, via: via))
+                            log.append("fix before \(index + 1): closed \(element.type) \"\(element.text.prefix(40))\"")
+                            if !remembered { learnedClears[index, default: []].append(RoutineTarget(element)) }
+                            previous = signatureNow
+                        case .scroll(let direction):
+                            do {
+                                _ = try await perform(["swipe": .string(direction)], until: min(until, now() + config.actionCap))
+                                lastInputAt = now()
+                                lastTreeAfterInput = nil
+                                keypadSnapshot = nil
+                            }
+                            catch { throw stop(index, "\(why); scrolling for it failed (\(error))", .unknown) }
+                            fixesHere += 1
+                            fixes.append(Fix(step: index, kind: .scrolled, text: "scrolled \(direction == "up" ? "down" : "up") for \(target.describe)", remembered: false, ms: ms, confidence: confidence))
+                            previous = signatureNow
+                        case .wait:
+                            if described {
+                                fixesHere += 1
+                                said = "\(decider?.name ?? "the decider") saw a screen still loading"
+                                await sleep(seconds: 0.6)
+                                continue attempts
+                            }
+                            mayAsk = false
+                            if !early { break attempts }
+                            continue attempts
+                        case .stop(let reason):
+                            mayAsk = false
+                            said = reason
+                            if !early || described { break attempts }
+                            continue attempts
+                        }
+                        stepEnds = min(until, now() + config.actionCap)
                     }
-                    catch let failure as ActionFailure { refs[Self.runRef] = nil; throw stop(index, "\(why); closing \(element.type) \"\(element.text.prefix(40))\" failed (\(failure.message))", failure.delivery) }
-                    catch { refs[Self.runRef] = nil; throw stop(index, "\(why); closing what was in the way failed (\(error))", .unknown) }
-                    refs[Self.runRef] = nil
-                    closedHere += 1
-                    closed.append("step \(index + 1): closed \(element.type) \"\(element.text.prefix(40))\" (allowed by the path)")
-                    log.append("before \(index + 1): closed \(element.type) \"\(element.text.prefix(40))\"")
-                    previous = signatureNow
-                    // Closing it changed the screen: the step gets its time again from here.
-                    stepEnds = min(until, now() + config.actionCap)
+                    if found == nil { learnedClears[index] = nil; learnedForms[index] = nil }
+                    if described, found == nil { why = "\(target.describe) was not found" }
+                    if found == nil, step.optional == true {
+                        skipped += 1
+                        log.append("\(index + 1) left out: \(target.describe) was not there")
+                        if let current = lastTreeAfterInput { freshTree = current }
+                        return
+                    }
+                    guard let element = found else { throw stop(index, why + (said.map { "; \($0)" } ?? "") + " (\(reads) reads in \(Int(((now() - readStart) * 1000).rounded())) ms)") }
+                    found = element
+                    front = lastForeground
+                    read = true
+                    scan = SensitiveScan(front: lastForeground, secureOnScreen: lastAll.contains(where: \.isSecure))
                 }
-                if found == nil, step.optional == true {
-                    skipped += 1
-                    log.append("\(index + 1) left out: \(target.describe) was not there")
-                    continue steps
-                }
-                guard let element = found else { throw stop(index, why + " (\(reads) reads in \(Int(((now() - readStart) * 1000).rounded())) ms)") }
+                guard let element = found else { return }
                 refs[Self.runRef] = element
                 action = Self.replacingTarget(action, with: Self.runRef)
-                front = lastForeground
-                read = true
-                scan = SensitiveScan(front: lastForeground, secureOnScreen: lastAll.contains(where: \.isSecure))
-            } else if config.sensitive.enabled, ActionKind(action)?.movesScreen == true {
-                scan = SensitiveScan(front: front, read: false, secureOnScreen: false)
-                if let tree = try? await runner.tree(timeout: min(config.readTimeout, max(0.3, until - now() - 0.1)), format: config.treeFormat) {
+            } else if ActionKind(action) == .scrollTo {
+                // Ensure scroll_to inspects the current screen (e.g. search results just typed) before swiping.
+                if freshTree == nil, let tree = try? await runner.tree(timeout: min(config.readTimeout, max(0.3, until - now() - 0.1)), format: config.treeFormat) {
+                    let tAt = now()
                     lastAll = tree.elements
                     lastForeground = tree.foreground
-                    front = tree.foreground ?? front
+                    lastTreeAt = tAt
+                    front = tree.foreground
                     read = true
+                    lastTreeAfterInput = (tree.elements, tree.foreground, tAt)
+                    if config.sensitive.enabled {
+                        let elements = listable(tree.elements, screen)
+                        scan = SensitiveScan(front: front, secureOnScreen: elements.contains(where: \.isSecure), elements: elements)
+                    }
+                } else if let cached = freshTree {
+                    lastAll = cached.elements
+                    lastForeground = cached.foreground
+                    lastTreeAt = cached.at
+                    front = cached.foreground
+                    read = true
+                    freshTree = nil
+                }
+            } else if config.sensitive.enabled, ActionKind(action)?.movesScreen == true {
+                scan = SensitiveScan(front: front, read: false, secureOnScreen: false)
+                if let cached = freshTree {
+                    lastAll = cached.elements
+                    lastForeground = cached.foreground
+                    front = cached.foreground
+                    read = true
+                    freshTree = nil
+                    let elements = listable(cached.elements, screen)
+                    scan = SensitiveScan(front: front, secureOnScreen: elements.contains(where: \.isSecure), elements: elements)
+                } else if let tree = try? await runner.tree(timeout: min(config.readTimeout, max(0.3, until - now() - 0.1)), format: config.treeFormat) {
+                    let tAt = now()
+                    lastAll = tree.elements
+                    lastForeground = tree.foreground
+                    lastTreeAt = tAt
+                    front = tree.foreground
+                    read = true
+                    lastTreeAfterInput = (tree.elements, tree.foreground, tAt)
                     let elements = listable(tree.elements, screen)
                     scan = SensitiveScan(front: front, secureOnScreen: elements.contains(where: \.isSecure), elements: elements)
                 }
             }
             if ActionKind(action)?.movesScreen == true {
-                // Not read for this step: a launch may not have opened what it named, so the runner says.
                 if !read, let info = try? await runner.raw("GET", "/wda/activeAppInfo", timeout: 1.5, countsAsMiss: false), let bundle = info["bundleId"]?.string, !bundle.isEmpty {
                     front = Foreground(bundleID: bundle, name: info["name"]?.string)
                     read = true
@@ -1471,10 +2058,11 @@ extension Computer {
             let kind: String, text: String
             do {
                 let deadline = min(until, now() + actionCap(action))
-                let step = Runner.ReplayStep(index: index, skill: saved ? skill.name : nil, deadline: deadline)
-                (kind, text) = try await Runner.$replayStep.withValue(step) {
+                let replayStep = Runner.ReplayStep(index: index, skill: saved ? skill.name : nil, deadline: deadline)
+                (kind, text) = try await Runner.$replayStep.withValue(replayStep) {
                     try await perform(action, until: deadline)
                 }
+                lastInputAt = now()
             }
             catch let failure as ActionFailure {
                 refs[Self.runRef] = nil
@@ -1483,88 +2071,278 @@ extension Computer {
                 refs[Self.runRef] = nil
                 throw stop(index, "\(error)", .unknown)
             }
-            // The step is in this task's record too, so a task that goes on by hand saves whole. A
-            // path's target is kept as the element it found, the way a step sent by hand is.
             var recorded = step
-            if let element = refs[Self.runRef], step.target?.type == SkillTarget.anyType { recorded.target = SkillTarget(element) }
+            if let element = refs[Self.runRef], step.target?.type == SkillTarget.anyType || step.target?.isDescribed == true || learnedForms[index] != nil { recorded.target = SkillTarget(element) }
             refs[Self.runRef] = nil
             recorded.app = front?.bundleID ?? lastForeground?.bundleID ?? step.app
             recorded.appWasRead = read && front?.bundleID != nil ? true : nil
             if let spec = action["launch"] { front = Foreground(bundleID: spec.string ?? spec["bundle"]?.string, name: nil) }
-            sentSteps.append(index + 1)
+            if recordStepIndex, sentSteps.last != index + 1 { sentSteps.append(index + 1) }
             log.append("\(index + 1) \(text.prefix(80)) (\(Int(((now() - began) * 1000).rounded())) ms)")
+            recorded.also = nil
+            recorded.clears = nil
+            recorded.check = nil
             recorded.optional = nil
-            // A path's typed text is what a saved skill's parameter is made of.
+            recorded.branches = nil
             trace.append(RecordedStep(step: recorded, typed: kind == "type" ? action["type"]?.string : nil, keysBefore: []))
-            previous = listable(lastAll, screen).map { "\($0.key)@\($0.frame.described)" }.joined(separator: ";")
-            if kind == "type" || kind == "key" { previous = nil }
-            // What the step said must be there afterwards, read from the tree: no model is asked.
+
+            if kind == ActionKind.scrollTo.rawValue {
+                lastStepWasKeypadTap = false
+                afterInPlaceType = false
+                keypadSnapshot = nil
+                if let fg = lastForeground, let tAt = lastTreeAt {
+                    lastTreeAfterInput = (lastAll, fg, tAt)
+                }
+                guard scrollFound != nil else {
+                    let swiped = !text.contains(": 0 swipes,")
+                    throw stop(index, "scroll_to did not find its target (\(text))", swiped ? .sent : .notSent)
+                }
+                if let fg = lastForeground, let tAt = lastTreeAt {
+                    freshTree = (lastAll, fg, tAt)
+                }
+                previous = nil
+            } else {
+                lastStepWasKeypadTap = isPlainKeypadTap && keypadSnapshot != nil
+                afterInPlaceType = (kind == "type")
+                if !lastStepWasKeypadTap { keypadSnapshot = nil }
+                lastTreeAfterInput = nil
+                freshTree = nil
+                if kind == "type", let typedTree = lastTypeTree {
+                    lastAll = typedTree.elements
+                    lastForeground = typedTree.foreground
+                    lastTreeAt = typedTree.at
+                    freshTree = typedTree
+                    lastTreeAfterInput = typedTree
+                    lastTypeTree = nil
+                }
+                previous = listable(lastAll, screen).map { "\($0.key)@\($0.frame.described)" }.joined(separator: ";")
+                if kind == "type" || kind == "key" { previous = nil }
+            }
+
             if let wanted = step.expect, !wanted.isEmpty {
                 let ends = min(until, now() + 3)
                 var missing = wanted
+                var expectWait = config.quickRead() ? 0.025 : 0.12
                 while true {
                     if let tree = try? await runner.tree(timeout: min(config.readTimeout, max(0.3, ends - now())), format: config.treeFormat) {
+                        let tAt = now()
                         lastAll = tree.elements
                         lastForeground = tree.foreground
+                        lastTreeAt = tAt
+                        lastTreeAfterInput = (tree.elements, tree.foreground, tAt)
                         let texts = listable(tree.elements, screen)
                         missing = wanted.filter { want in !texts.contains { $0.text.localizedCaseInsensitiveContains(want) } }
                     }
                     if missing.isEmpty || now() >= ends - 0.2 { break }
-                    await sleep(seconds: 0.12)
+                    await sleep(seconds: expectWait)
+                    expectWait = min(0.12, expectWait * 1.6)
                 }
                 if !missing.isEmpty { throw stop(index, "the step was sent, but \(missing.map { "\"\($0)\"" }.joined(separator: ", ")) did not appear after it", .sent) }
                 log.append("after \(index + 1): \(wanted.map { "\"\($0)\"" }.joined(separator: ", ")) on screen")
+                if let current = lastTreeAfterInput { freshTree = current }
                 previous = listable(lastAll, screen).map { "\($0.key)@\($0.frame.described)" }.joined(separator: ";")
             }
+            if let check = step.check, let decider {
+                let goal = [skill.name, skill.description].filter { !$0.isEmpty }.joined(separator: ": ")
+                switch await decideCheck(check, goal: goal, step: Self.words(for: step), decider: decider, screen: screen, until: until) {
+                case .holds(let ms, let p):
+                    checksPassed += 1
+                    log.append("check after \(index + 1) held (\(ms) ms at \(String(format: "%.2f", p)))")
+                case .fails(let ms, let p):
+                    throw stop(index, "the step was sent, but its check does not hold: \"\(check)\" (\(decider.name) in \(ms) ms, \(String(format: "%.2f", 1 - p)) sure it does not)", .sent)
+                case .open(let reason):
+                    checksOpen += 1
+                    log.append("check after \(index + 1) not answered (\(reason))")
+                }
+                previous = listable(lastAll, screen).map { "\($0.key)@\($0.frame.described)" }.joined(separator: ";")
+            }
+        }
+
+        steps: for (index, step) in skill.steps.enumerated() {
+            if let branches = step.branches {
+                // Bounded visible-branch selection: evaluate current screen once, pick first matching branch, never guess on ambiguity.
+                let tree: (elements: [Element], foreground: Foreground)
+                let treeAt: Double
+                if let cached = freshTree {
+                    tree = (cached.elements, cached.foreground)
+                    treeAt = cached.at
+                    freshTree = nil
+                } else {
+                    guard let fetched = try? await runner.tree(timeout: min(config.readTimeout, max(0.3, until - now() - 0.1)), format: config.treeFormat) else {
+                        throw stop(index, "the screen could not be read to choose a visible branch")
+                    }
+                    tree = fetched
+                    treeAt = now()
+                }
+                lastAll = tree.elements
+                lastForeground = tree.foreground
+                lastTreeAt = treeAt
+                front = tree.foreground
+                lastTreeAfterInput = (tree.elements, tree.foreground, treeAt)
+                updateKeypadCache(tree.elements, foreground: tree.foreground, at: treeAt)
+                let visible = listable(tree.elements, screen)
+                let layout = Layout(all: tree.elements, screen: screen)
+                let activeAlert = tree.elements.last { $0.type == "Alert" && !$0.frame.isEmpty }
+                var chosen: (index: Int, branch: PathBranch)?
+                for (bIndex, branch) in branches.enumerated() {
+                    if let cond = branch.condition {
+                        if branchConditionMatches(cond, elements: visible, foreground: tree.foreground) {
+                            chosen = (bIndex, branch)
+                            break
+                        }
+                    } else if let firstTarget = branch.steps.first?.target {
+                        var matches = visible.filter { firstTarget.matches($0, in: tree.elements) }
+                        if !matches.isEmpty, let alert = activeAlert, !matches.contains(where: { alert.contains($0) }) {
+                            matches = []
+                        }
+                        if !matches.isEmpty {
+                            let reachable = matches.filter { layout.touchPoint($0) != nil }
+                            let (picked, reason) = Self.pick(among: reachable, for: firstTarget, in: tree.elements)
+                            if picked != nil {
+                                chosen = (bIndex, branch)
+                                break
+                            }
+                            if let reason, reachable.count > 1 {
+                                throw stop(index, reason)
+                            }
+                        }
+                    }
+                }
+                guard let selected = chosen else {
+                    if step.optional == true {
+                        skipped += 1
+                        log.append("\(index + 1) choose left out: no visible branch matched")
+                        freshTree = (tree.elements, tree.foreground, treeAt)
+                        continue steps
+                    }
+                    throw stop(index, "no visible branch matched on the current screen")
+                }
+                log.append("\(index + 1) choose: branch \(selected.index + 1) matched")
+                freshTree = (tree.elements, tree.foreground, treeAt)
+                for substep in selected.branch.steps {
+                    try await executePlainStep(substep, index: index, recordStepIndex: true)
+                }
+                continue steps
+            }
+            try await executePlainStep(step, index: index, recordStepIndex: true)
         }
 
         if skill.steps.last?.expect?.isEmpty == false { runEndedOnARead = true }
         // The end check and the readout.
         var outcome = "\(skill.steps.count) steps in \(Self.seconds(now() - started)) s"
         if !skill.expect.isEmpty || !skill.read.isEmpty {
-            let checkEnds = min(until, now() + 3)
+            if lastStepWasKeypadTap {
+                await sleep(seconds: 0.1)
+            }
+            let waitSeconds = skill.readWaitMs.map { Double($0) / 1000.0 } ?? 3.0
+            let checkEnds = min(until - 0.4, now() + waitSeconds)
             var missing = skill.expect
-            var values: [String] = []
-            while now() < checkEnds {
-                guard let tree = try? await runner.tree(timeout: min(config.readTimeout, max(0.3, checkEnds - now())), format: config.treeFormat) else { break }
+            var captured: [(field: String, value: String)] = []
+            var missingRead = skill.read
+            var latestTree: (elements: [Element], foreground: Foreground, at: Double)?
+            var latestOCR: ScreenCapture?
+            var firstCheck = true
+            while firstCheck || now() < checkEnds {
+                firstCheck = false
+                guard let tree = try? await runner.tree(timeout: min(config.readTimeout, max(0.3, checkEnds - now() + 0.3)), format: config.treeFormat) else { break }
+                let tAt = now()
+                lastAll = tree.elements
+                lastForeground = tree.foreground
+                lastTreeAt = tAt
+                latestTree = (tree.elements, tree.foreground, tAt)
                 let texts = listable(tree.elements, screen)
                 missing = skill.expect.filter { want in !texts.contains { $0.text.localizedCaseInsensitiveContains(want) } }
-                values = skill.read.compactMap { label in
-                    guard let e = texts.first(where: { $0.label?.caseInsensitiveCompare(label) == .orderedSame && !($0.value ?? "").isEmpty })
-                        ?? texts.first(where: { ($0.label ?? "").localizedCaseInsensitiveContains(label) && ($0.label ?? "").count > label.count }) else { return nil }
-                    if let v = e.value, !v.isEmpty { return "\(label) = \(v)" }
-                    let rest = (e.label ?? "").replacingOccurrences(of: label, with: "", options: .caseInsensitive).trimmingCharacters(in: CharacterSet(charactersIn: " :,"))
-                    return rest.isEmpty ? nil : "\(label) = \(rest)"
+                let needsUnlabeledDisplayOCR = skill.read.contains { $0.caseInsensitiveCompare("display") == .orderedSame }
+                    && Self.unlabeledNumericDisplay(in: tree.elements, screen: screen) != nil
+                    && !texts.contains { $0.identifier?.caseInsensitiveCompare("display") == .orderedSame }
+                if needsUnlabeledDisplayOCR {
+                    if let shot = try? await runner.captureScreen(timeout: min(1.5, max(0.3, until - now() - 0.3))), shot.companion == nil {
+                        latestOCR = shot
+                    }
                 }
-                if missing.isEmpty && values.count == skill.read.count { break }
-                await sleep(seconds: 0.15)
+                captured = []
+                missingRead = []
+                for field in skill.read {
+                    if let val = await extractFieldValue(field, in: texts, all: tree.elements, screen: screen, ocrPNG: latestOCR?.data) {
+                        captured.append((field, val))
+                    } else {
+                        missingRead.append(field)
+                    }
+                }
+                if missing.isEmpty && missingRead.isEmpty { break }
+                if now() >= checkEnds { break }
+                await sleep(seconds: min(0.15, max(0, checkEnds - now())))
+            }
+            if let obs = latestTree {
+                pathObservation = PathReadObservation(
+                    inputAt: lastInputAt,
+                    elements: obs.elements,
+                    foreground: obs.foreground,
+                    treeAt: obs.at,
+                    png: latestOCR?.data,
+                    pictureStartedAt: latestOCR?.startedAt,
+                    pictureAt: latestOCR?.finishedAt,
+                    hadInput: !sentSteps.isEmpty || launchedStartingApp
+                )
+                runEndedOnARead = true
             }
             if !missing.isEmpty {
                 let why = "the end check did not pass: \(missing.map { "\"\($0)\"" }.joined(separator: ", ")) not on screen"
                 finish("ran, end check failed", stop: SkillStop(step: skill.steps.count, why: why, at: Date()))
                 return "\(title): \(outcome), but \(why)\(fixedNote()); look at the screen below before going on"
             }
-            if !skill.expect.isEmpty || !values.isEmpty { runEndedOnARead = true }
             if !skill.expect.isEmpty { outcome += ", end check passed (\(skill.expect.map { "\"\($0)\"" }.joined(separator: ", ")) on screen)" }
-            if !values.isEmpty { outcome += "; read: " + values.joined(separator: "; ") }
-            else if !skill.read.isEmpty { outcome += "; the values to read (\(skill.read.joined(separator: ", "))) were not found: read them from the screen below" }
+            if !captured.isEmpty { outcome += "; read: " + captured.map { "\($0.field) = \($0.value)" }.joined(separator: "; ") }
+            if !missingRead.isEmpty {
+                let listedMissing = missingRead.map { "\"\($0)\"" }.joined(separator: ", ")
+                outcome += "; missing fields: \(listedMissing) (not captured; do not repeat the steps already sent; inspect the current screen below)"
+            }
         }
         outcome += fixedNote()
         finish("ok", stop: nil)
-        if saved { skillRanWhole = true }
+        if saved {
+            skillRanWhole = true
+            onCompleted?(skill.name)
+        }
         return "\(title): \(outcome)"
     }
 
     /// The one element a step acts on among those that match its target, or why none is taken: a
     /// single match, or the one clearly nearest to where the target was recorded.
-    static func pick(among reachable: [Element], for target: SkillTarget) -> (Element?, String?) {
+    static func pick(among reachable: [Element], for target: SkillTarget, in all: [Element] = []) -> (Element?, String?) {
         guard !reachable.isEmpty else { return (nil, "\(target.describe) is listed but not where a tap reaches it") }
         if reachable.count == 1 { return (reachable[0], nil) }
-        // A path names a target by its text alone: among several, the one that takes a tap.
+        // A path names a target by its text alone: collapse ancestor/descendant matches within the
+        // same row/Cell, and among disjoint matches pick a unique tappable control (never guess).
         if !target.hasPlace {
+            func rowRoot(_ e: Element) -> Int {
+                if e.type == "Cell" { return e.node }
+                if let cell = all.last(where: { !$0.fromPicture && $0.type == "Cell" && $0.contains(e) }) { return cell.node }
+                if let ancestor = reachable.first(where: { $0.node != e.node && $0.contains(e) }) { return ancestor.node }
+                return e.node
+            }
+            let groups = Dictionary(grouping: reachable, by: rowRoot)
+            if groups.count == 1 {
+                let controls = reachable.filter { tappable.contains($0.type) }
+                if controls.count == 1 { return (controls[0], nil) }
+                if controls.count > 1 {
+                    let nonCell = controls.filter { $0.type != "Cell" }
+                    if nonCell.count == 1 { return (nonCell[0], nil) }
+                    if let cell = controls.first(where: { $0.type == "Cell" }) { return (cell, nil) }
+                    return (controls[0], nil)
+                }
+                return (reachable.max(by: { $0.depth < $1.depth }), nil)
+            }
             let controls = reachable.filter { tappable.contains($0.type) }
             if controls.count == 1 { return (controls[0], nil) }
-            return (nil, "\(reachable.count) elements read \(target.describe) and none is clearly the one meant")
+            let controlGroups = Dictionary(grouping: controls, by: rowRoot)
+            if controlGroups.count == 1, let group = controlGroups.values.first {
+                let nonCell = group.filter { $0.type != "Cell" }
+                if nonCell.count == 1 { return (nonCell[0], nil) }
+                if let cell = group.first(where: { $0.type == "Cell" }) { return (cell, nil) }
+                return (group[0], nil)
+            }
+            return (nil, "\(groups.count) elements read \(target.describe) and none is clearly the one meant")
         }
         func distance(_ e: Element) -> Double { hypot(e.frame.centre.x - target.x, e.frame.centre.y - target.y) }
         let near = reachable.sorted { distance($0) < distance($1) }
@@ -1639,11 +2417,21 @@ extension PokiCore {
         SkillStore.shared.brief(for: task, app: app, apps: apps)
     }
 
+    /// Commits a memory write once the chat has finished successfully. A skill may only
+    /// use the steps recorded for that chat task.
+    public func saveTaskMemory(arguments: String, conversation: String, task: String) -> Bool {
+        guard let args = try? JSON.parse(arguments),
+              let action = args["action"]?.string, ["save", "remember", "write_page"].contains(action) else { return false }
+        return !skillsCall(args, session: nil, conversation: conversation, recordingTask: task).isError
+    }
+
     static let skillsTool: JSON = [
         "name": "skills",
-        "description": "The agent's memory library on this phone, shared by every agent that drives it. Skills are saved procedures in apps: the do actions of a task, each target kept as what it is (role and label), so do {run: \"name\"} replays it in one call, waits for each target, and stops cleanly at a screen that differs. Notes are short facts about the owner. action: list (skills and notes) | show (one skill's steps, name) | save (the do actions sent since this task began, as name, with description; expect: texts that must be on screen at the end, chosen from the last screen when left out; read: labels whose values a run reports) | edit (name; rename, description, expect, read, steps as JSON to replace them) | forget (name) | remember (text: a fact worth keeping, never a password) | forget_note (id or text) | export (the whole memory as JSON, to review or move) | import (data: such JSON; newer skills win). Save a skill after an app task that worked and that someone may ask for again; save it again under the same name to fix one that stopped.",
+        "description": "The agent's memory library on this phone, shared by every agent that drives it. Skills are saved procedures in apps: the do actions of a task, each target kept as what it is (role and label), so do {run: \"name\"} replays it in one call, waits for each target, and stops cleanly at a screen that differs. Memory is kept as pages: About You for what holds everywhere, and one page per app (app: its bundle id), each line a fact with an id. action: list (the skills and every page) | page (one page whole with the app's skills; app, or none for About You) | write_page (rewrite one page: app, text with one fact a line, summary: one line for the index; keep what still holds, fold in what is new, drop what is no longer true; lines the owner locked stay) | show (one skill's steps, name) | save (the do actions sent since this task began, as name, with description; expect: texts that must be on screen at the end, chosen from the last screen when left out; read: labels whose values a run reports) | edit (name; rename, description, expect, read, steps as JSON to replace them) | forget (name) | remember (text: a fact worth keeping, never a password; app: the bundle id when it holds only in that app) | forget_note (id or text) | export (the whole memory as JSON, to review or move) | import (data: such JSON; newer skills win). Save a skill after an app task that worked and that someone may ask for again; save it again under the same name to fix one that stopped.",
         "inputSchema": ["type": "object", "properties": [
-            "action": ["type": "string", "enum": ["list", "show", "save", "edit", "forget", "remember", "forget_note", "export", "import"]],
+            "action": ["type": "string", "enum": ["list", "page", "write_page", "show", "save", "edit", "forget", "remember", "forget_note", "export", "import"]],
+            "app": ["type": "string", "description": "A memory page's app (bundle id); left out, About You."],
+            "summary": ["type": "string"],
             "name": ["type": "string"], "description": ["type": "string"], "rename": ["type": "string"],
             "text": ["type": "string"], "data": ["type": "string"],
             "expect": ["type": "array", "items": ["type": "string"]], "read": ["type": "array", "items": ["type": "string"]],
@@ -1668,15 +2456,32 @@ extension PokiCore {
             let skills = store.usableSkills, notes = store.notes
             var lines = ["skills (\(skills.count)):"] + skills.map { "- \($0.summary)\($0.isLocked ? " (locked)" : "")" }
             if skills.isEmpty { lines = ["skills: none saved yet. After a task that worked, skills {action: \"save\", name, description} keeps its steps so do {run: name} repeats them in one call."] }
-            lines.append(notes.isEmpty ? "notes: none" : "notes (\(notes.count)):")
-            lines += notes.map { "- [\($0.id)] \($0.text) (by \($0.by)\($0.isLocked ? ", locked" : ""))" }
+            let pages = store.pages
+            lines.append(pages.isEmpty ? "memory pages: none yet" : "memory pages (\(pages.count)):")
+            for page in pages {
+                lines.append("\(page.title)\(page.summary.map { " (\($0))" } ?? "")\(page.isLocked ? ", locked" : ""):")
+                lines += page.lines.map { "- [\($0.id)] \($0.text) (by \($0.by)\($0.isLocked ? ", locked" : ""))" }
+            }
             if !computer.trace.isEmpty { lines.append("this task has \(computer.trace.count) recorded steps so far (save keeps them)") }
             return ToolResult(text: lines.joined(separator: "\n"), jpeg: nil, offeredMemories: notes)
+        case "page":
+            let app = args["app"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+            return ToolResult(text: store.pageText(app), jpeg: nil, offeredMemories: store.page(app)?.lines ?? [])
+        case "write_page":
+            let app = args["app"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+            guard let text = args["text"]?.string else { return fail("give text: the whole page, one fact a line") }
+            let front = computer.lastForeground.flatMap { f in computer.config.isPoki(f) || f.bundleID == "com.apple.springboard" ? nil : f.bundleID }
+            switch store.writePage(app: app, text: text, summary: args["summary"]?.string, by: by, heard: conversation.map { NoteOrigin(session: $0, app: front) }) {
+            case .locked:
+                return fail("the page \(locked)")
+            case .written(let page, let kept):
+                return ToolResult(text: "skills: wrote the page \(page.title) (\(page.lines.count) lines\(kept > 0 ? "; \(kept) the owner locked stayed" : ""))", jpeg: nil)
+            }
         case "show":
             guard let r = store.skill(named: name), !r.stale else { return fail("no skill named \"\(name)\"") }
             var lines = [r.summary]
             for (i, s) in r.steps.enumerated() {
-                lines.append("\(i + 1). \(s.action.serialized())\(s.target.map { " on \($0.describe)\($0.hasPlace ? " at [\(Int($0.x)), \(Int($0.y))]" : "")" } ?? "")\(s.app.map { " in \($0)" } ?? "")")
+                lines.append("\(i + 1). \(s.action.serialized())\(s.target.map { " on \($0.describe)\($0.hasPlace ? " at [\(Int($0.x)), \(Int($0.y))]" : "")" } ?? "")\(s.app.map { " in \($0)" } ?? "")\(s.intent.map { " (\($0))" } ?? "")\((s.clears ?? []).isEmpty ? "" : "; closes first when in the way: " + (s.clears ?? []).map(\.describe).joined(separator: ", "))\((s.also ?? []).isEmpty ? "" : "; also found as: " + (s.also ?? []).map(\.describe).joined(separator: ", "))")
             }
             if !r.expect.isEmpty { lines.append("end check: " + r.expect.map { "\"\($0)\"" }.joined(separator: ", ")) }
             if !r.read.isEmpty { lines.append("reads: " + r.read.joined(separator: ", ")) }
@@ -1727,7 +2532,9 @@ extension PokiCore {
             // Heard in a conversation of Poki's own: kept with it, and with the app in front then.
             let front = computer.lastForeground.flatMap { f in computer.config.isPoki(f) || f.bundleID == "com.apple.springboard" ? nil : f.bundleID }
             let heard = conversation.map { NoteOrigin(session: $0, app: front) }
-            guard let note = store.remember(text, by: by, heard: heard) else { return fail("give the text to remember") }
+            let app = args["app"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+            if store.page(app)?.isLocked == true { return fail("the page \(app ?? "About You") \(locked)") }
+            guard let note = store.remember(text, by: by, app: app, heard: heard) else { return fail("give the text to remember") }
             return ToolResult(text: "skills: remembered [\(note.id)] \(note.text)", jpeg: nil)
         case "forget_note":
             let which = args["text"]?.string ?? name
@@ -1745,7 +2552,7 @@ extension PokiCore {
                 return ToolResult(text: "skills: \(summary)", jpeg: nil)
             } catch { return fail("\(error)") }
         default:
-            return fail("unknown action; the actions are list, show, save, edit, forget, remember, forget_note, export, import")
+            return fail("unknown action; the actions are list, page, write_page, show, save, edit, forget, remember, forget_note, export, import")
         }
     }
 }

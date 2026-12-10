@@ -642,6 +642,45 @@ final class LookDoTests: XCTestCase {
         XCTAssertEqual(wda.bodies("POST /wda/dragfromtoforduration").count, 0)
     }
 
+    func testReadingSwipeUsesABoundedDragWithASlowRelease() async {
+        let (core, wda, _) = makeCore()
+        thread(wda)
+        _ = await core.call("look", [:])
+        let result = await core.call("do", ["actions": [["swipe": ["direction": "up", "distance": "scroll"]]]])
+        XCTAssertFalse(result.isError, result.text)
+        let gestures = wda.bodies("POST /wda/pressAndDragWithVelocity")
+        XCTAssertEqual(gestures.count, 1)
+        guard let body = gestures.first, let fromY = body["fromY"]?.double, let toY = body["toY"]?.double else {
+            return XCTFail("no vertical reading swipe sent")
+        }
+        XCTAssertEqual(body["w3c"]?.bool, true)
+        XCTAssertEqual(body["holdDuration"]?.double, 0.25)
+        XCTAssertEqual(body["fromX"]?.double, body["toX"]?.double)
+        XCTAssertLessThan(fromY, 744, "the finger must start above the reply bar")
+        XCTAssertGreaterThan(fromY - toY, 0)
+        XCTAssertLessThan(fromY - toY, 844 * 0.73)
+    }
+
+    func testReadingSwipeStopsWhenTheRunnerDoesNotSupportPointerActions() async {
+        let (core, wda, _) = makeCore()
+        thread(wda)
+        wda.set("POST /wda/pressAndDragWithVelocity") { body in
+            // FakeWDA presents a single-finger W3C drag to its fixture as a press-drag.
+            if body?["w3c"]?.bool == true {
+                return (404, ["value": ["error": "unknown command", "message": "Unhandled endpoint"]])
+            }
+            return (200, ["value": .null])
+        }
+        _ = await core.call("look", [:])
+        let result = await core.call("do", ["actions": [["swipe": ["direction": "up", "distance": "scroll"]]]])
+
+        XCTAssertTrue(result.isError, result.text)
+        let gestures = wda.bodies("POST /wda/pressAndDragWithVelocity")
+        XCTAssertFalse(gestures.isEmpty)
+        XCTAssertTrue(gestures.allSatisfy { $0["w3c"]?.bool == true }, "A reading swipe must never send a flick")
+        XCTAssertTrue(wda.bodies("POST /wda/dragfromtoforduration").isEmpty)
+    }
+
     func testADragStopsBeforeLiftingAndUsesItsOwnSpeed() async {
         let (core, wda, _) = makeCore()
         _ = await core.call("look", [:])
@@ -944,7 +983,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertEqual(taps.value, 1)
     }
 
-    private func numberDisplayPicture(_ digit: String, transitioning: Bool = false, xOffset: CGFloat = 0) -> Data {
+    private func numberDisplayPicture(_ digit: String, transitioning: Bool = false, xOffset: CGFloat = 0, textY: CGFloat = 681) -> Data {
         PictureSketchTests.png { context in
             if transitioning {
                 context.setFillColor(CGColor(gray: 0.8, alpha: 1))
@@ -954,9 +993,99 @@ final class LookDoTests: XCTestCase {
                 NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 60, nil),
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1),
             ])
-            context.textPosition = CGPoint(x: 169 + xOffset, y: 681)
+            context.textPosition = CGPoint(x: 169 + xOffset, y: textY)
             CTLineDraw(CTLineCreateWithAttributedString(glyph), context)
         }
+    }
+
+    /// Real iOS 27.3 Calculator fixture: digit keys have role `Key`, and the display above the keypad
+    /// is an unlabeled `Other` (`[16, 256, 370, 90]` on a 402x874 screen).
+    private func realDeviceCalculatorTree(clearLabel: String = "AC", width: Double = 402, height: Double = 874) -> JSON {
+        let keys: [(String, Double, Double)] = [
+            (clearLabel, 16, 360), ("%", 112, 360), ("÷", 208, 360), ("×", 304, 360),
+            ("7", 16, 456), ("8", 112, 456), ("9", 208, 456), ("−", 304, 456),
+            ("4", 16, 552), ("5", 112, 552), ("6", 208, 552), ("+", 304, 552),
+            ("1", 16, 648), ("2", 112, 648), ("3", 208, 648), ("=", 304, 648),
+            ("0", 112, 744), (".", 208, 744),
+        ]
+        var children: [JSON] = [
+            ["type": "XCUIElementTypeButton", "label": "History",
+             "rect": ["x": 16, "y": 68, "width": 44, "height": 44], "children": []],
+            ["type": "XCUIElementTypeOther", "label": .null, "value": .null,
+             "rect": ["x": 16, "y": 256, "width": 370, "height": 90], "children": []],
+        ]
+        for (label, x, y) in keys {
+            children.append([
+                "type": "XCUIElementTypeKey", "label": .string(label),
+                "rect": ["x": .number(x), "y": .number(y), "width": 82, "height": 82], "children": [],
+            ])
+        }
+        return ["type": "XCUIElementTypeApplication", "label": "Calculator",
+                "rect": ["x": 0, "y": 0, "width": .number(width), "height": .number(height)],
+                "children": .array(children)]
+    }
+
+    func testRealDeviceCalculatorKeyAndUnlabeledOtherDisplayUsesFastRead() async throws {
+        let (core, wda, _) = makeCore()
+        let taps = LockedBox(0)
+        // Display frame is y=256...346 from top on 402x874 -> CoreGraphics bottom-up y=528...618.
+        let before = numberDisplayPicture("0", textY: 545)
+        let after = numberDisplayPicture("7", textY: 545)
+        let beforeTree = realDeviceCalculatorTree(clearLabel: "AC")
+        let afterTree = realDeviceCalculatorTree(clearLabel: "C")
+        wda.set("GET /wda/screen") { _ in (200, ["value": ["screenSize": ["width": 402, "height": 874]]]) }
+        wda.set("GET /wda/activeAppInfo") { _ in
+            (200, ["value": ["bundleId": "com.apple.calculator", "name": "Calculator"]])
+        }
+        wda.set("GET /source") { _ in (200, ["value": taps.value > 0 ? afterTree : beforeTree]) }
+        wda.set("GET /screenshot") { _ in
+            let picture = taps.value > 0 ? after : before
+            return (200, ["value": .string(picture.base64EncodedString())])
+        }
+        wda.set("POST /wda/tap") { _ in
+            taps.update { $0 += 1 }
+            return (200, ["value": .null])
+        }
+
+        let look = await core.call("look", ["full": true], local: true)
+        let sevenRef = try XCTUnwrap(look.numberedScreen?.elements.first(where: { $0.value.type == "Key" && $0.value.label == "7" })?.key, look.text)
+        let result = await core.call("do", ["actions": [["tap": .number(Double(sevenRef))]], "full": true], local: true)
+
+        XCTAssertFalse(result.isError, result.text)
+        XCTAssertFalse(result.text.contains("paused 450 ms before reading"), result.text)
+        XCTAssertFalse(result.text.contains("touch effect: unconfirmed"), result.text)
+        XCTAssertEqual(result.jpeg, Data("jpeg:\(after.count)".utf8), result.text)
+        XCTAssertEqual(taps.value, 1)
+    }
+
+    func testRealDeviceCalculatorUnlabeledDisplayOmitsOldPictureWhenTapHasNoEffect() async throws {
+        let (core, wda, _) = makeCore()
+        let taps = LockedBox(0)
+        let unchanged = numberDisplayPicture("0", textY: 545)
+        let tree = realDeviceCalculatorTree()
+        wda.set("GET /wda/screen") { _ in (200, ["value": ["screenSize": ["width": 402, "height": 874]]]) }
+        wda.set("GET /wda/activeAppInfo") { _ in
+            (200, ["value": ["bundleId": "com.apple.calculator", "name": "Calculator"]])
+        }
+        wda.set("GET /source") { _ in (200, ["value": tree]) }
+        wda.set("GET /screenshot") { _ in (200, ["value": .string(unchanged.base64EncodedString())]) }
+        wda.set("POST /wda/tap") { _ in
+            taps.update { $0 += 1 }
+            return (200, ["value": .null])
+        }
+
+        let look = await core.call("look", ["full": true], local: true)
+        let sevenRef = try XCTUnwrap(look.numberedScreen?.elements.first(where: { $0.value.type == "Key" && $0.value.label == "7" })?.key, look.text)
+        let started = Date()
+        let result = await core.call("do", ["actions": [["tap": .number(Double(sevenRef))]], "full": true], local: true)
+        let elapsed = Date().timeIntervalSince(started)
+
+        XCTAssertFalse(result.isError, result.text)
+        XCTAssertFalse(result.text.contains("paused 450 ms before reading"), result.text)
+        XCTAssertTrue(result.text.contains("touch effect: unconfirmed"), result.text)
+        XCTAssertNil(result.jpeg, result.text)
+        XCTAssertLessThan(elapsed, 1.3, result.text)
+        XCTAssertEqual(taps.value, 1)
     }
 
     func testNumberKeyDoesNotConfirmAChangedValueWithoutANewPicture() async {
@@ -1600,14 +1729,13 @@ final class LookDoTests: XCTestCase {
     }
     #endif
 
-    func testCoordinatePauseExplainsWhyEvenWhenScreenDidNotChange() async {
+    func testCoordinateActionsChainInOneDo() async {
         let (core, wda, _) = makeCore()
         wda.source([("Button", "Already selected")])
         _ = await core.call("look", [:])
         let result = await core.call("do", ["actions": [["tap": [100, 120]], ["tap": [100, 120]]]])
-        XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, result.text)
-        XCTAssertTrue(result.text.contains("screen_changed: false"), result.text)
-        XCTAssertTrue(result.text.contains("not_sent from action 2: a coordinate action needs a fresh read"), result.text)
+        XCTAssertEqual(wda.bodies("POST /wda/tap").count, 2, result.text)
+        XCTAssertFalse(result.text.contains("not_sent"), result.text)
     }
 
     func testNumbersStayAndDoListsOnlyWhatChanged() async {
@@ -1800,6 +1928,132 @@ final class LookDoTests: XCTestCase {
         XCTAssertTrue(text.contains("wait_until"))
         XCTAssertTrue(text.contains("not_hittable"))
         XCTAssertTrue(text.contains("screen_changed"))
+    }
+
+    func testToolResultCarriesGenerationTimestampsEvidenceIDAndStaleFlag() async {
+        let (core, wda, _) = makeCore { $0.humanize = false }
+        let initial = await core.call("look", [:])
+        XCTAssertFalse(initial.isError, initial.text)
+        XCTAssertEqual(initial.actionGeneration, 0)
+        XCTAssertNil(initial.actionFinishedAt)
+        XCTAssertNotNil(initial.evidenceSourceAt)
+        XCTAssertNotNil(initial.evidenceID)
+        XCTAssertFalse(initial.screenshotIsStale)
+
+        let acted = await core.call("do", ["actions": [["tap": [100, 100]]]])
+        XCTAssertFalse(acted.isError, acted.text)
+        XCTAssertGreaterThan(acted.actionGeneration, initial.actionGeneration)
+        XCTAssertNotNil(acted.actionFinishedAt)
+        XCTAssertNotNil(acted.evidenceSourceAt)
+        XCTAssertNotNil(acted.evidenceID)
+        XCTAssertNotEqual(acted.evidenceID, initial.evidenceID)
+        XCTAssertFalse(acted.screenshotIsStale)
+        if let finishedAt = acted.actionFinishedAt, let sourceAt = acted.evidenceSourceAt {
+            XCTAssertGreaterThanOrEqual(sourceAt.timeIntervalSince(finishedAt), -0.05)
+        }
+
+        wda.set("GET /screenshot") { _ in (500, ["value": ["error": "unknown error", "message": "screenshot failed"]]) }
+        let stale = await core.call("do", ["actions": [["tap": [120, 120]]]])
+        XCTAssertFalse(stale.isError, stale.text)
+        XCTAssertGreaterThan(stale.actionGeneration, acted.actionGeneration)
+        XCTAssertNotNil(stale.actionFinishedAt)
+        XCTAssertNotNil(stale.jpeg, "stale fallback still supplies the last image for diagnostics")
+        XCTAssertTrue(stale.screenshotIsStale)
+        XCTAssertNil(stale.evidenceID, "stale fallback screenshot must never produce fresh visual evidenceID")
+        if let staleSourceAt = stale.evidenceSourceAt, let finishedAt = stale.actionFinishedAt {
+            XCTAssertLessThanOrEqual(staleSourceAt.timeIntervalSince(finishedAt), 0.05)
+        }
+    }
+
+    func testHeavyListAppAndLaunchFirstReadUseLightTreeLimit() async throws {
+        let (core, wda, _) = makeCore { $0.readTimeout = 4 }
+        let appliedMaxChildren = LockedBox<[Int]>([])
+        let childrenAtSource = LockedBox<[Int]>([])
+        let currentMaxChildren = LockedBox<Int>(2_147_483_647)
+
+        wda.set("POST /appium/settings") { req in
+            if let value = req?["settings"]?["snapshotMaxChildren"]?.int {
+                currentMaxChildren.value = value
+                appliedMaxChildren.update { $0.append(value) }
+            }
+            return (200, ["value": .null])
+        }
+        wda.set("POST /wda/apps/activate") { _ in
+            (200, ["value": .null])
+        }
+        wda.set("GET /wda/activeAppInfo") { _ in
+            (200, ["value": ["bundleId": "com.tencent.xin", "name": "微信"]])
+        }
+        wda.set("GET /source") { _ in
+            childrenAtSource.update { $0.append(currentMaxChildren.value) }
+            let app: JSON = [
+                "type": "XCUIElementTypeApplication",
+                "label": "微信",
+                "rect": ["x": 0, "y": 0, "width": 390, "height": 844],
+                "children": [[
+                    "type": "XCUIElementTypeButton",
+                    "label": "小王",
+                    "rect": ["x": 16, "y": 140, "width": 358, "height": 60],
+                ]],
+            ]
+            return (200, ["value": app])
+        }
+
+        // 1. Launch WeChat: the very first tree read after launch must already cap maxChildren to <= 300.
+        let launched = await core.call("do", ["actions": [["launch": "com.tencent.xin"]]])
+        XCTAssertFalse(launched.isError, launched.text)
+        XCTAssertFalse(childrenAtSource.value.isEmpty, "expected at least one GET /source after launch")
+        XCTAssertLessThanOrEqual(childrenAtSource.value[0], 300, "first read after launch must use lightweight tree (<= 300 children), saw \(childrenAtSource.value)")
+
+        // 2. Subsequent fast reads inside WeChat must stay capped at <= 300 and never expand back to full.
+        for _ in 0..<3 {
+            let read = await core.call("look", [:])
+            XCTAssertFalse(read.isError, read.text)
+        }
+        XCTAssertTrue(childrenAtSource.value.allSatisfy { $0 <= 300 }, "WeChat reads must stay <= 300 children, saw \(childrenAtSource.value)")
+    }
+
+    func testFullTreeReadTimesOutFastAndDegradesToSmallerTree() async throws {
+        let (core, wda, _) = makeCore { $0.readTimeout = 4 }
+        let currentMaxChildren = LockedBox<Int>(2_147_483_647)
+        let sourceAttempts = LockedBox<[Int]>([])
+
+        wda.set("POST /appium/settings") { req in
+            if let value = req?["settings"]?["snapshotMaxChildren"]?.int {
+                currentMaxChildren.value = value
+            }
+            return (200, ["value": .null])
+        }
+        wda.set("GET /wda/activeAppInfo") { _ in
+            (200, ["value": ["bundleId": "com.example.regular", "name": "RegularApp"]])
+        }
+        wda.set("GET /source") { _ in
+            let cap = currentMaxChildren.value
+            sourceAttempts.update { $0.append(cap) }
+            if cap > 300 {
+                // Simulate a slow full tree (> 3 s) that should time out early (~2 s) rather than stalling 4 s.
+                try await Task.sleep(nanoseconds: 3_500_000_000)
+            }
+            let app: JSON = [
+                "type": "XCUIElementTypeApplication",
+                "label": "RegularApp",
+                "rect": ["x": 0, "y": 0, "width": 390, "height": 844],
+                "children": [[
+                    "type": "XCUIElementTypeStaticText",
+                    "label": "Loaded",
+                    "rect": ["x": 20, "y": 120, "width": 200, "height": 40],
+                ]],
+            ]
+            return (200, ["value": app])
+        }
+
+        let started = now()
+        let reading = await core.runner.read(timeout: 4, extra: 0, wantPicture: false, format: "json")
+        let elapsed = now() - started
+
+        XCTAssertLessThan(elapsed, 3.2, "full-tree timeout should abort around ~2 s instead of waiting the full 4 s (took \(elapsed) s)")
+        XCTAssertLessThanOrEqual(core.runner.nextLimits.value.children, 300, "nextLimits should degrade after full-tree timeout: \(core.runner.nextLimits.value)")
+        XCTAssertTrue(reading.notes.contains { $0.contains("did not finish within") || $0.contains("did not answer") } || !reading.elements.isEmpty, "\(reading.notes)")
     }
 }
 

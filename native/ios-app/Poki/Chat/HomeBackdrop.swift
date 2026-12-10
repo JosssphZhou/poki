@@ -27,6 +27,8 @@ struct HomeBackdrop: View {
     var working: Bool
     /// Stands still at rest, for laying a screenshot beside the design (`-pokiChat backdrop`).
     var frozen = false
+    /// Pauses mesh drift during high-priority interactions such as typing or keyboard animations.
+    var paused = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -41,7 +43,7 @@ struct HomeBackdrop: View {
     var body: some View {
         let dark = scheme == .dark
         let strained = DeviceStrain.shared.resting
-        let resting = reduceMotion || frozen || strained || PerfSwitch.on(.backdropStill)
+        let resting = reduceMotion || frozen || paused || strained || PerfSwitch.on(.backdropStill)
         let seen = shown && scenePhase == .active && !covered
         let breathing = home && !resting && seen ? 1.0 : 0
         ZStack(alignment: .bottom) {
@@ -234,7 +236,8 @@ private struct DriftingMesh: View, Animatable {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: drift <= 0)) { context in
+        let interval = mesh.period > 10 ? 1.0 / 12 : 1.0 / 30
+        TimelineView(.animation(minimumInterval: interval, paused: drift <= 0)) { context in
             let t = BackdropClock.fixed ?? context.date.timeIntervalSinceReferenceDate
             let _ = BackdropLog.note(mesh.period, t, drift)
             mesh.gradient(at: t, drift: drift, dark: dark)
@@ -298,23 +301,26 @@ enum BackdropClock {
     #endif
 }
 
-/// `-pokiLaunchBackdrop YES` draws the home page's light at rest, light, on an iPhone 16 Pro's page at one pixel a point, to
-/// Caches/LaunchBackdrop.png and quits. The launch screen shows that picture (Poki/LaunchArt), since
-/// iOS draws it before any of this code can run; `scripts/make-launch-backdrop.sh` makes it. Debug builds only.
+/// `-pokiLaunchBackdrop YES` draws the home page's light at rest, in light and in dark, on an iPhone 16 Pro's page at
+/// one pixel a point, to Caches/LaunchBackdrop.png and Caches/LaunchBackdropDark.png and quits. The launch screen
+/// shows those pictures (Poki/LaunchArt), since iOS draws it before any of this code can run;
+/// `scripts/make-launch-backdrop.sh` makes them. Debug builds only.
 enum LaunchBackdropRender {
     #if DEBUG
     @MainActor static func writeIfAsked() {
         guard UserDefaults.standard.bool(forKey: "pokiLaunchBackdrop") else { return }
-        let renderer = ImageRenderer(content: HomeBackdrop(home: true, working: false, frozen: true)
-            .environment(\.colorScheme, .light)
-            .frame(width: 402, height: 874))
-        // The mesh is drawn at a third of the screen's pixels and the grain one grey per point, so one
-        // pixel a point holds all of the light; the launch screen stretches it to the screen.
-        renderer.scale = 1
-        renderer.isOpaque = true
-        guard let data = renderer.uiImage?.pngData(),
-              let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { exit(1) }
-        try? data.write(to: folder.appendingPathComponent("LaunchBackdrop.png"), options: .atomic)
+        guard let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { exit(1) }
+        for (scheme, name) in [(ColorScheme.light, "LaunchBackdrop.png"), (.dark, "LaunchBackdropDark.png")] {
+            let renderer = ImageRenderer(content: HomeBackdrop(home: true, working: false, frozen: true)
+                .environment(\.colorScheme, scheme)
+                .frame(width: 402, height: 874))
+            // The mesh is drawn at a third of the screen's pixels and the grain one grey per point, so one
+            // pixel a point holds all of the light; the launch screen stretches it to the screen.
+            renderer.scale = 1
+            renderer.isOpaque = true
+            guard let data = renderer.uiImage?.pngData() else { exit(1) }
+            try? data.write(to: folder.appendingPathComponent(name), options: .atomic)
+        }
         exit(0)
     }
     #endif

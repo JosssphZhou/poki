@@ -21,7 +21,19 @@ final class LoopbackMonitor {
     private(set) var cellularOnly = false
     /// The interfaces the system path lists, for Diagnostics: a proxy app's tunnel can change what the path reports.
     private(set) var pathSummary = ""
-    private(set) var checkedAt: Date?
+    @ObservationIgnored private(set) var checkedAt: Date?
+    @ObservationIgnored private(set) var probeStartedAt: Date?
+    @ObservationIgnored private var checkObservers: [UUID: () -> Void] = [:]
+
+    func addCheckObserver(_ handler: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        checkObservers[id] = handler
+        return id
+    }
+
+    func removeCheckObserver(_ id: UUID) {
+        checkObservers.removeValue(forKey: id)
+    }
     /// Something answered at 10.7.0.1, and also on ports nothing on this iPhone listens on: a proxy
     /// app (Karing, for one) accepts the connection itself instead of reflecting it to this iPhone, so
     /// the connect proves nothing. Shown as no answer, with the proxy's setting to change.
@@ -39,6 +51,8 @@ final class LoopbackMonitor {
     private(set) var droppedAt: Date?
     /// Called on every change of state, with the old and the new one.
     var onChange: ((State, State) -> Void)?
+    /// Called on every change of the network path, before the loopback is checked again.
+    var onNetworkChange: (() -> Void)?
     private var timer: Timer?
     private let path = NWPathMonitor()
     private let wifiPath = NWPathMonitor(requiredInterfaceType: .wifi)
@@ -97,6 +111,9 @@ final class LoopbackMonitor {
     /// interface came or went: the path summary also changes when a proxy's tunnel rebinds.
     private func networkChanged(physical: Bool) {
         probeEpoch &+= 1
+        checkedAt = nil
+        probeStartedAt = nil
+        onNetworkChange?()
         if physical { resetPortSearch(); proxyFound = false }
         if !isWorking { publish(.checking, log: false) }
         check()
@@ -212,6 +229,7 @@ final class LoopbackMonitor {
         running = true
         checkQueued = false
         let epoch = probeEpoch
+        let started = Date()
         Task {
             defer {
                 running = false
@@ -262,8 +280,10 @@ final class LoopbackMonitor {
             let next = Self.forcedCellular || Self.forced == "noanswer" ? State.noAnswer : Self.forced == "working" ? State.working(ms: 5) : probed
             // Only a change is published, so the screens are not redrawn every 3 s (a redraw while
             // the person drags a list makes scrolling stutter).
+            probeStartedAt = started
             checkedAt = Date()
             publish(next, log: true)
+            for notify in checkObservers.values { notify() }
         }
     }
 
@@ -307,6 +327,7 @@ final class LoopbackMonitor {
 
     /// Tests: set the state as a probe result would, running the change hook.
     func simulate(_ next: State) {
+        probeStartedAt = Date()
         publish(next, log: false)
     }
     #endif

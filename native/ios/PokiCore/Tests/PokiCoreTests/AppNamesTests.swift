@@ -53,7 +53,7 @@ final class AppNamesTests: XCTestCase {
         XCTAssertEqual(launched(wda), ["com.example.shop"])
     }
 
-    func testALaunchFailureReportsWhichBatchActionsWereSent() async {
+    func testALaunchFailureReportsWhichBatchActionsWereSent() async throws {
         let (core, wda) = core()
         _ = await core.call("look", [:])
         wda.set("POST /wda/apps/activate") { _ in
@@ -71,13 +71,23 @@ final class AppNamesTests: XCTestCase {
         XCTAssertTrue(result.text.contains("Do not repeat the actions marked sent"), result.text)
         XCTAssertEqual(wda.bodies("POST /wda/pressButton").compactMap { $0["name"]?.string }, ["volumeUp"])
 
-        let pathResult = await core.call("do", ["actions": [["path": ["steps": [
-            ["button": "volume_up"], ["launch": ["bundle": "com.example.missing"]], ["button": "volume_down"],
-        ]]]]])
+        let pathResult = await core.call("do", ["actions": [
+            ["path": ["steps": [
+                ["button": "volume_up"], ["launch": ["bundle": "com.example.missing"]], ["button": "volume_down"],
+            ]]],
+            ["button": "home"],
+        ]])
         XCTAssertTrue(pathResult.isError, pathResult.text)
-        XCTAssertTrue(pathResult.text.contains("action 1 stopped after sending input: path stopped at step 2"), pathResult.text)
-        XCTAssertTrue(pathResult.text.contains("steps 1 to 1 were sent"), pathResult.text)
-        XCTAssertTrue(pathResult.text.contains("Do not repeat the actions marked sent"), pathResult.text)
+        print("Path failure receipt (\(pathResult.text.utf8.count) UTF-8 bytes):\n\(pathResult.text)")
+        // With single-digit timings the original receipt was 705 bytes, including its 292-byte error line.
+        let receipt = pathResult.text.replacingOccurrences(of: #"\b\d+ ms\b"#, with: "0 ms", options: .regularExpression)
+        XCTAssertLessThanOrEqual(receipt.utf8.count, 705 - 50, pathResult.text)
+        let error = try XCTUnwrap(pathResult.text.split(separator: "\n").first { $0.hasPrefix("error: ") })
+        XCTAssertLessThanOrEqual(error.utf8.count, 292 - 50, pathResult.text)
+        XCTAssertTrue(error.contains("action 1"), pathResult.text)
+        XCTAssertTrue(error.contains("path stopped at step 2 of 3: launch com.example.missing: no app with that bundle id"), pathResult.text)
+        XCTAssertTrue(error.contains("steps 1 to 1 were sent"), pathResult.text)
+        XCTAssertTrue(error.contains("the actions after it were not sent"), pathResult.text)
         XCTAssertEqual(wda.bodies("POST /wda/pressButton").compactMap { $0["name"]?.string }, ["volumeUp", "volumeUp"])
     }
 
@@ -115,8 +125,10 @@ final class AppNamesTests: XCTestCase {
 
         XCTAssertTrue(result.isError, result.text)
         XCTAssertEqual(launched(wda), ["com.apple.mobiletimer"])
-        XCTAssertTrue(result.text.contains("action 1 stopped after sending input: run \"check-clock\" stopped at step 1"), result.text)
-        XCTAssertTrue(result.text.contains("Do not repeat the actions marked sent"), result.text)
+        XCTAssertTrue(result.text.contains("input sent"), result.text)
+        XCTAssertTrue(result.text.contains("run \"check-clock\" stopped at step 1 of 1"), result.text)
+        XCTAssertTrue(result.text.contains("no step was sent"), result.text)
+        XCTAssertTrue(result.text.contains("Skip sent inputs"), result.text)
     }
 
     func testWithNamesOffALaunchIsSentAsGiven() async {

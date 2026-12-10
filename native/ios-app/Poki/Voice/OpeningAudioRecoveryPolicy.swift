@@ -5,13 +5,8 @@ struct BackgroundRecordingGrant: Equatable, Sendable {
     let token: UUID
     let deadline: TimeInterval
 
-    func isActive(at now: TimeInterval) -> Bool {
-        now < deadline
-    }
-
-    func remainingTime(at now: TimeInterval) -> TimeInterval {
-        max(0, deadline - now)
-    }
+    func isActive(at now: TimeInterval) -> Bool { now < deadline }
+    func remainingTime(at now: TimeInterval) -> TimeInterval { max(0, deadline - now) }
 }
 
 /// Explicit outcome of waiting for the first live non-zero microphone callback on opening capture.
@@ -53,20 +48,13 @@ struct OpeningAudioRecoveryPolicy: Sendable {
 
         var isZeroInputRecovery: Bool {
             switch self {
-            case .sustainedZeroInput, .spatialCapabilitiesChanged, .appBecameActive:
-                return true
-            case .interruptionEnded, .mediaServicesReset, .ensureRunning:
-                return false
+            case .sustainedZeroInput, .spatialCapabilitiesChanged, .appBecameActive: true
+            case .interruptionEnded, .mediaServicesReset, .ensureRunning: false
             }
         }
 
         var requiresExistingZeroInput: Bool {
-            switch self {
-            case .spatialCapabilitiesChanged, .appBecameActive:
-                return true
-            case .sustainedZeroInput, .interruptionEnded, .mediaServicesReset, .ensureRunning:
-                return false
-            }
+            self == .spatialCapabilitiesChanged || self == .appBecameActive
         }
     }
 
@@ -225,9 +213,7 @@ struct OpeningAudioRecoveryPolicy: Sendable {
             zeroInputFrames = 0
             return .skip(.inputMuted)
         }
-        if self.isInputMuted {
-            self.isInputMuted = false
-        }
+        self.isInputMuted = false
         guard canRestartInEnvironment(inBackground: inBackground, now: now) else {
             suppressedUntilForegroundOrNewGrant = true
             return .skip(.backgroundGrantExpired)

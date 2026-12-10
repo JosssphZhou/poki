@@ -4,6 +4,7 @@ struct AutoUnlockSection: View {
     let setting: AutoUnlock
     let canEnable: Bool
     @Binding var showsPasscode: Bool
+    @ObservedObject private var lock = HistoryLock.shared
 
     var body: some View {
         Section {
@@ -13,7 +14,18 @@ struct AutoUnlockSection: View {
             .accessibilityIdentifier("autoUnlock.toggle")
             .disabled(!canEnable && !setting.enabled)
             if canEnable && setting.enabled {
-                Button("Update Passcode") { showsPasscode = true }
+                Button { askThenShowForm() } label: {
+                    HStack {
+                        Text("Update Passcode")
+                        Spacer()
+                        Image(systemName: lock.biometricsSymbol)
+                            .font(.body)
+                            .foregroundStyle(Color(.secondaryLabel))
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(.rect)
+                }
+                .accessibilityIdentifier("autoUnlock.updatePasscode")
             }
             if setting.deletionFailed {
                 Button("Delete Saved Passcode", role: .destructive) { change(false) }
@@ -25,17 +37,27 @@ struct AutoUnlockSection: View {
                 Text("After restarting your iPhone, unlock it once yourself before Poki can unlock it automatically.")
                 if setting.deletionFailed {
                     Text("Poki couldn’t delete the saved passcode. Try again to turn off Automatic Unlock.")
+                        .foregroundStyle(Tint.amberInk)
                 }
                 if setting.needsPasscode && setting.enabled {
                     Text("Poki could not confirm the unlock. Unlock your iPhone manually and check your saved passcode.")
+                        .foregroundStyle(Tint.amberInk)
                 }
             }
+            .settingsFooter()
+        }
+    }
+
+    /// The passcode form opens only after the system prompt (the owner, Nov 21 2026).
+    private func askThenShowForm() {
+        Task {
+            if await HistoryLock.shared.confirm(AppLocalization.text("Save your passcode for Automatic Unlock")) { showsPasscode = true }
         }
     }
 
     private func change(_ on: Bool) {
         if on {
-            showsPasscode = true
+            askThenShowForm()
         } else {
             try? setting.disable()
         }
@@ -52,14 +74,20 @@ struct AutoUnlockPasscodeForm: View {
         NavigationStack {
             Form {
                 Section {
+                    // Not a number pad: a custom or alphanumeric passcode has letters and any length.
                     SecureField("iPhone Passcode", text: $passcode)
-                        .keyboardType(.numberPad)
+                        .keyboardType(.default)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit { if AutoUnlock.accepts(passcode) { save() } }
                         .accessibilityIdentifier("autoUnlock.passcode")
                 } footer: {
-                    Text("Enter your 4- or 6-digit iPhone passcode. Poki uses it only on the lock screen.")
+                    Text("Enter your iPhone passcode as you type it on the lock screen, numbers or letters. Poki uses it only there.")
+                        .settingsFooter()
                 }
             }
-            .navigationTitle("Automatic Unlock")
+            .navigationTitle(AppLocalization.text("Automatic Unlock"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

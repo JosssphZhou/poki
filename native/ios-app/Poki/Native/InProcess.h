@@ -61,6 +61,20 @@ FOUNDATION_EXPORT BOOL PKDuoFixedBasis(CGSize size, NSInteger orientation, CGAff
 FOUNDATION_EXPORT CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSArray<NSValue *> *> *candidates,
                                                     NSDictionary<NSString *, NSArray<NSValue *> *> *visibleLabels, BOOL menu);
 
+/// One flattened accessibility element returned directly in-process without XML serialization.
+@interface PKElementNode : NSObject
+@property (nonatomic, copy) NSString *type;
+@property (nonatomic, copy, nullable) NSString *label;
+@property (nonatomic, copy, nullable) NSString *value;
+@property (nonatomic, copy, nullable) NSString *identifier;
+@property (nonatomic) CGRect frame;
+@property (nonatomic) NSInteger depth;
+@property (nonatomic) NSInteger node;
+@property (nonatomic) NSInteger end;
+@property (nonatomic) BOOL enabled;
+@property (nonatomic) BOOL selected;
+@end
+
 /// UI automation from Poki's own process: the XCTest daemon session (testmanagerd), Automation Mode,
 /// and synthesized touch and text events. No runner app and no port. Every method blocks, so call it
 /// from a serial worker queue, never the main thread: the first enable waits for the owner to
@@ -119,6 +133,9 @@ FOUNDATION_EXPORT CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSAr
 - (nullable NSDictionary<NSString *, id> *)unanswered;
 /// The app in front: bundleId, name, pid, and pokiPane when it is beside Poki.
 - (NSDictionary<NSString *, id> *)frontApp;
+/// Fast guard for input refusal: returns NO immediately when Poki's own scene is not visible,
+/// avoiding an AX round-trip and name snapshot on every touch or key burst.
+- (BOOL)isPokiFrontApp;
 /// Confirms a named app icon or its Split View menu item from the system tree and a fresh local screenshot.
 - (nullable PKOutcome *)openWorkspaceLauncherItem:(NSArray<NSString *> *)labels menu:(BOOL)menu;
 /// Select a side of a two-app inner display, or clear the selection with "auto".
@@ -142,6 +159,12 @@ FOUNDATION_EXPORT CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSAr
 /// The same, bounded as WebDriverAgent's snapshotMaxDepth and snapshotMaxChildren settings bound
 /// it (0 for either: no bound beyond the AX server's own), so a dense screen reads in time.
 - (nullable NSString *)sourceXML:(NSDictionary *_Nullable *_Nullable)focused maxDepth:(NSInteger)maxDepth maxChildren:(NSInteger)maxChildren code:(NSString *_Nullable *_Nullable)code;
+/// Direct structured element tree + front-app metadata without XML or JSON round-tripping.
+- (nullable NSArray<PKElementNode *> *)sourceSnapshot:(NSDictionary *_Nullable *_Nullable)frontInfo
+                                              focused:(NSDictionary *_Nullable *_Nullable)focused
+                                             maxDepth:(NSInteger)maxDepth
+                                          maxChildren:(NSInteger)maxChildren
+                                                 code:(NSString *_Nullable *_Nullable)code;
 /// home, lock, volumeUp or volumeDown. Nil when pressed, else why not.
 - (nullable NSString *)press:(NSString *)name;
 /// launch, activate or terminate an app by its bundle id. Nil when done, else why not.
@@ -158,6 +181,12 @@ FOUNDATION_EXPORT CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSAr
 /// connection to testmanagerd and waits for the invalidation handler. Run it in a fresh Poki process
 /// before anything opens the shared session. The dictionary says what each step returned and when.
 - (NSDictionary<NSString *, id> *)separateSessionTrialAt:(CGPoint)point hold:(double)hold;
+/// Screen History's question (issue 484): what this process can read with Automation Mode off. Uses
+/// the session as it is, opening one without Automation Mode when none is open, and asks for the app
+/// in front and its element tree. Never turns Automation Mode on. Keys: code, automation_on,
+/// automation_on_after, accessibility_loaded, front_ok, front_bundle, tree_ok, tree_elements, and
+/// each part's seconds and error.
+- (NSDictionary<NSString *, id> *)quietReadTrial;
 @end
 
 NS_ASSUME_NONNULL_END

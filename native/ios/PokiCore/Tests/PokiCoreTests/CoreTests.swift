@@ -15,6 +15,22 @@ final class BasicsTests: XCTestCase {
         XCTAssertEqual(try JSON.parse(value.serialized()), value)
     }
 
+    func testJSONIntTruncatesTowardZeroAndRejectsOutOfRangeValues() {
+        XCTAssertEqual(JSON.number(42).int, 42)
+        XCTAssertEqual(JSON.string("-7").int, -7)
+        XCTAssertEqual(JSON.number(3.75).int, 3)
+        XCTAssertEqual(JSON.number(-3.75).int, -3)
+        XCTAssertEqual(JSON.number(Double(Int.min)).int, Int.min)
+
+        let invalid: [JSON] = [
+            .string("NaN"), .string("inf"), .string("-Infinity"), .string("1e30"),
+            .number(1e30), .number(-1e30), .number(-Double(Int.min)),
+        ]
+        for value in invalid {
+            XCTAssertNil(value.int, "\(value)")
+        }
+    }
+
     func testDeadlineDoesNotWaitForAnOperationThatIgnoresCancellation() async {
         let started = Date()
         do {
@@ -99,6 +115,19 @@ final class AutomationAuthorizationTests: XCTestCase {
         XCTAssertTrue(step.text.contains("Call look to read the current screen"), step.text)
         XCTAssertTrue(step.text.contains("Nothing was sent"), step.text)
         XCTAssertTrue(wda.sent.isEmpty)
+    }
+
+    /// A path names its targets by text and waits for each on the screen it lands on, so it goes
+    /// right after authorization without a look first; a point in it still needs one.
+    func testAPathByTextNeedsNoLookAfterAuthorization() async {
+        for (steps, sends) in [([["tap": "General"]] as [JSON], true), ([["tap": [20, 100]]], false)] {
+            let (core, wda, host) = makeCore { $0.runnerWait = 0 }
+            host.state.value = .awaitingAutomationAuthorization("the owner is entering the passcode")
+            host.readRunnerState.value = { .running }
+            let step = await core.callTool("do", arguments: JSON.object(["actions": [["path": ["goal": "open General", "steps": .array(steps)]]]]).serialized())
+            XCTAssertEqual(wda.sent.contains { $0.hasSuffix("/wda/tap") }, sends, step.text)
+            if !sends { XCTAssertTrue(step.text.contains("Call look"), step.text) }
+        }
     }
 
     func testNewAutomationSessionRequiresAFreshLookBeforeAnyCoordinateCanBeSent() async {
@@ -214,6 +243,39 @@ final class AutomationAuthorizationTests: XCTestCase {
         XCTAssertNotNil(result.jpeg)
     }
 
+    func testFailedDoWithFreshNonPokiScreenKeepsAuthorizationAndReportsLogicalPoints() async {
+        let (core, wda, host) = makeCore()
+        host.state.value = .automationReady(revision: 1)
+        wda.source([("Button", "General"), ("Button", "Privacy")], app: "Settings")
+
+        let initial = await core.callTool("look", arguments: "{}", localTask: "voice-1")
+        XCTAssertFalse(initial.isError, initial.text)
+        XCTAssertTrue(initial.text.contains("screen: 390x844 pt"), initial.text)
+        XCTAssertTrue(initial.text.contains("never 0..1000 normalized"), initial.text)
+
+        let offScreen = await core.callTool("do", arguments: #"{"actions":[{"tap":[300,935]}]}"#, localTask: "voice-1")
+        XCTAssertTrue(offScreen.isError, offScreen.text)
+        XCTAssertTrue(offScreen.text.contains("not_hittable"), offScreen.text)
+        XCTAssertTrue(offScreen.text.contains("x 0..390, y 0..844"), offScreen.text)
+        XCTAssertTrue(offScreen.text.contains("never 0..1000 normalized"), offScreen.text)
+        XCTAssertTrue(offScreen.text.contains("{tap: n}"), offScreen.text)
+
+        // The error response included a fresh non-Poki screen read, so the next valid do must proceed immediately.
+        let retry = await core.callTool("do", arguments: #"{"actions":[{"tap":1}]}"#, localTask: "voice-1")
+        XCTAssertFalse(retry.isError, retry.text)
+        XCTAssertFalse(retry.text.contains("Call look"), retry.text)
+        XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, retry.text)
+
+        // When Poki is in front during a failed do, authorization evidence must still be cleared.
+        wda.set("GET /wda/activeAppInfo") { _ in (200, ["value": ["bundleId": "nz.zheha.poki", "name": "Poki"]]) }
+        wda.source([("Button", "Talk")], app: "Poki")
+        let pokiErr = await core.callTool("do", arguments: #"{"actions":[{"tap":[300,935]}]}"#, localTask: "voice-1")
+        XCTAssertTrue(pokiErr.isError, pokiErr.text)
+        let blocked = await core.callTool("do", arguments: #"{"actions":[{"tap":1}]}"#, localTask: "voice-1")
+        XCTAssertTrue(blocked.isError, blocked.text)
+        XCTAssertTrue(blocked.text.contains("Call look"), blocked.text)
+    }
+
 }
 
 final class ToolTests: XCTestCase {
@@ -268,7 +330,7 @@ final class ToolTests: XCTestCase {
             wda.set("GET /source") { _ in (200, ["value": source]) }
             let result = await core.call("look", [:])
             XCTAssertFalse(result.isError, result.text)
-            XCTAssertTrue(result.text.contains("Button \"Apply\" [16,100,358,44] [disabled]"), result.text)
+            XCTAssertTrue(result.text.contains("Button \"Apply\" [16,100,358,44] (disabled)"), result.text)
             XCTAssertTrue(result.text.contains("Slider \"Volume = 0\""), result.text)
             XCTAssertTrue(result.text.contains("Switch \"Sounds = \(switchValue)\""), result.text)
         }
@@ -478,7 +540,7 @@ final class ApprovalTests: XCTestCase {
         let samples: [ActionKind: [JSON]] = [
             .run: [["run": "checkout"]],
             .path: [["path": ["goal": "pay", "steps": [["tap": "Pay"]]]], ["path": ["goal": "clear", "steps": [["tap": "Delete"]]]], ["path": [["tap": [195, 122]]]],
-                    ["path": ["steps": [["long_press": "Delete"], ["tap": ["label": "Pay", "type": "Button"]]]]], ["path": ["steps": [["swipe": "left"], ["tap": "Pay"]]]]],
+                    ["path": ["steps": [["long_press": "Delete"], ["tap": ["label": "Pay", "type": "Button"]]]]], ["path": ["steps": [["swipe": "left"], ["tap": "Pay", "intent": "pay for the order"]]]]],
             .tap: [["tap": 1], ["tap": [195, 122]], ["tap": ["x": 40, "y": 64]]],
             .type: [["type": "x", "ref": 1], ["type": "x", "ref": 2]],
             .back: [["back": true]],
@@ -488,6 +550,7 @@ final class ApprovalTests: XCTestCase {
             .scrollTo: [["scroll_to": ["text": "Nowhere", "max_swipes": 1]], ["scroll_to": ["text": "Nowhere", "in": 1, "max_swipes": 1]]],
             .longPress: [["long_press": 1]],
             .drag: [["drag": ["from": 1, "to": 1]], ["drag": ["from": 2, "to": 2]], ["drag": [100, 110, 300, 130]], ["drag": ["from": [100, 110], "to": [300, 130]]]],
+            .adjust: [["adjust": ["ref": 1, "value": "50%"]], ["adjust": ["ref": 2, "value": 1, "from": [195, 122]]], ["adjust": ["ref": 1, "value": 0.2, "from": [30, 64]]]],
             .pinch: [["pinch": 1]],
             .button: [["button": "volume_up"]],
             .launch: [["launch": "com.apple.Preferences"]],
@@ -1139,7 +1202,7 @@ final class ApprovalTests: XCTestCase {
 
     /// An approval says whether turning asking off (Never Ask) would stop every step it covers from asking,
     /// which is when the owner is offered Don't Ask Again: not where a payment, a deletion, Wallet or a
-    /// tap on a screen not read yet would still ask. A message, a call, a batch of them, and a tap in a chat
+    /// tap pressed blind would still ask. A message, a call, a batch of them, and a tap in a chat
     /// app after an earlier tap changed the screen (judged as sending until the screen is read) all stop.
     func testAnApprovalSaysWhetherNeverAskWouldStopIt() async {
         let send = ("Button", "Send"), pay = ("Button", "Pay"), mom = ("Cell", "Mom"), work = ("Cell", "Work")
@@ -1162,7 +1225,8 @@ final class ApprovalTests: XCTestCase {
             ("a deletion", shop, [["tap": 1]], false),
             ("a message and a payment in one batch", messages(rows: [send, pay]), [["tap": 1], ["tap": 2]], false),
             ("a tap in Wallet", wallet(), [["tap": 1]], false),
-            ("a tap in a chat app on a screen not read yet after a launch", messages(rows: [mom]), [["launch": "com.apple.MobileSMS"], ["tap": [350, 790]]], false),
+            // Under Never Ask the tap is judged on the launched screen when it is sent, so nothing else asks.
+            ("a tap in a chat app on a screen not read yet after a launch", messages(rows: [mom]), [["launch": "com.apple.MobileSMS"], ["tap": [350, 790]]], true),
         ]
         for (label, wda, actions, stops) in cases {
             let (core, _, _) = makeCore(wda) { $0.approvalWait = 0 }
@@ -1174,7 +1238,11 @@ final class ApprovalTests: XCTestCase {
         }
     }
 
-    func testAPointAfterATapReturnsAFreshScreenBeforeChoosingWhetherToAsk() async {
+    /// A point after a tap that changed the screen is not refused up front: the screen it lands on is
+    /// read again. Something that needs the owner there holds it with that reason; another element
+    /// than the one the point was aimed at holds it as a changed screen. Either way nothing is tapped
+    /// blind, nothing asks for approval, and the same point sent again on its own goes or asks.
+    func testAPointAfterATapIsJudgedOnTheScreenItLandsOn() async {
         for (label, bundle, asks) in [
             ("查询", "test.travel", false), ("搜索", "test.travel", false),
             ("筛选", "test.travel", false), ("选日期", "test.travel", false),
@@ -1197,14 +1265,67 @@ final class ApprovalTests: XCTestCase {
                 return (200, ["value": .null])
             }
             let result = await core.call("do", ["actions": [["tap": 1], ["tap": [100, 120]]]])
+            XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, "\(label): \(result.text)")
+            // In a chat app a tap on a screen not read yet still asks up front: Send sits where the list had nothing.
+            if bundle == "com.apple.MobileSMS" {
+                XCTAssertTrue(core.pendingApproval?.reason.hasPrefix("sending a message") == true, result.text)
+                continue
+            }
             XCTAssertNil(core.pendingApproval, label)
-            XCTAssertTrue(result.text.contains("not_sent from action 2"), result.text)
+            XCTAssertTrue(result.text.contains("action 2 was not sent"), result.text)
+            XCTAssertTrue(result.text.contains(asks ? "needs the owner's approval" : "it was aimed at Button \"popClose\""), result.text)
             XCTAssertTrue(result.text.contains(label), result.text)
-            XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, "the stale point must not be sent")
             let retry = await core.call("do", ["actions": [["tap": [100, 120]]]])
             XCTAssertEqual(core.pendingApproval != nil, asks, "\(label): \(retry.text)")
             XCTAssertEqual(wda.bodies("POST /wda/tap").count, asks ? 1 : 2, label)
         }
+    }
+
+    /// A press after a launch waits for the launched screen and is judged there. It never asks "Allow
+    /// this step?" for a screen not read yet: a point aimed at the screen before is held as such, and
+    /// a Delete under it as needing the owner.
+    func testATapAfterALaunchIsJudgedOnTheLaunchedScreen() async {
+        // Main's rules (Nov 2026) guard deletes only inside menus and confirmation dialogs, so a plain
+        // Delete All button after a launch is held as aimed elsewhere, not as needing the owner.
+        for (label, why) in [("General", "it was aimed at"), ("Delete All", "it was aimed at")] {
+            let wda = FakeWDA()
+            wda.source([("Button", "Home")], app: "Settings")
+            wda.set("POST /wda/apps/activate") { _ in
+                wda.source([("Button", label)], app: "Photos")
+                return (200, ["value": .null])
+            }
+            let (core, _, _) = makeCore(wda)
+            _ = await core.call("look", [:])
+            let result = await core.call("do", ["actions": [["launch": "com.apple.mobileslideshow"], ["tap": [100, 120]]]])
+            XCTAssertNil(core.pendingApproval, "\(label): \(core.pendingApproval?.reason ?? "")")
+            XCTAssertTrue(wda.bodies("POST /wda/tap").isEmpty, "\(label): \(result.text)")
+            XCTAssertTrue(result.text.contains(why), result.text)
+        }
+    }
+
+    /// Seen on the phone (Nov 20 2026): in Photos, dragging the AssistiveTouch button out of the way
+    /// and tapping Back asked "Allow payment?", because the photo on screen had 付款 in its description.
+    /// A drag presses only what holds both its ends, a photo that fills the screen is content, and a
+    /// long description that mentions 付款 is not a Pay button.
+    func testADragAndABackInPhotosAskNothing() async {
+        let wda = FakeWDA()
+        let photo: JSON = ["type": "XCUIElementTypeImage", "label": "截屏，11月20日 09:41，文字：允许付款吗？请在 Poki 中批准这次付款，剩余 0:58",
+                           "rect": ["x": 0, "y": 90, "width": 390, "height": 660]]
+        let back: JSON = ["type": "XCUIElementTypeButton", "label": "返回", "rect": ["x": 8, "y": 50, "width": 60, "height": 40]]
+        let delete: JSON = ["type": "XCUIElementTypeButton", "label": "删除", "rect": ["x": 330, "y": 780, "width": 44, "height": 44]]
+        let root: JSON = ["type": "XCUIElementTypeApplication", "label": "照片", "rect": ["x": 0, "y": 0, "width": 390, "height": 844], "children": [back, photo, delete]]
+        wda.set("GET /source") { _ in (200, ["value": root]) }
+        wda.set("GET /wda/activeAppInfo") { _ in (200, ["value": ["bundleId": "com.apple.mobileslideshow", "name": "照片"]]) }
+        let (core, _, _) = makeCore(wda)
+        let look = await core.call("look", [:])
+        let backRef = look.text.split(separator: "\n").first { $0.contains("返回") }.flatMap { Int($0.trimmingCharacters(in: .whitespaces).prefix { $0.isNumber }) }
+        XCTAssertNotNil(backRef, look.text)
+        let result = await core.call("do", ["actions": [["drag": ["from": [350, 800], "to": [24, 450], "ms": 400]], ["wait": 300], ["tap": .number(Double(backRef ?? 1))]]])
+        XCTAssertNil(core.pendingApproval, core.pendingApproval?.reason ?? "")
+        XCTAssertFalse(result.text.contains("approval"), result.text)
+        XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, result.text)
+        let swipe = await core.call("do", ["actions": [["swipe": "left"], ["swipe": "right"]]])
+        XCTAssertNil(core.pendingApproval, swipe.text)
     }
 
     /// Return sends in a messaging app: typed text is not sent by a return key, or a newline in the
@@ -1253,15 +1374,18 @@ final class ApprovalTests: XCTestCase {
         }
     }
 
-    /// After a launch the screen is the launched app's and not read yet: a tap there is not judged by
-    /// the last read's labels (a point on Photos' Delete read as nothing), so it asks in any app.
-    func testATapAfterALaunchAsksInAnAppOnNoList() async {
+    /// After a launch the screen is the launched app's: a tap there is judged on a read of that screen
+    /// once it settles, not asked up front. Here the launched screen holds nothing where the tap goes,
+    /// as the read before did, so it is sent with no approval (a Delete there is held:
+    /// `testATapAfterALaunchIsJudgedOnTheLaunchedScreen`).
+    func testATapAfterALaunchIsNotAskedUpFront() async {
         let (core, wda, _) = makeCore()
         _ = await core.call("look", [:])
         let result = await core.call("do", ["actions": [["launch": "com.apple.mobileslideshow"], ["wait": 300], ["tap": [200, 790]]]])
-        XCTAssertTrue(result.text.contains("approval_required"), result.text)
+        XCTAssertFalse(result.text.contains("approval_required"), result.text)
+        XCTAssertNil(core.pendingApproval)
         XCTAssertEqual(wda.bodies("POST /wda/apps/activate").count, 1, "the launch before it goes first")
-        XCTAssertTrue(wda.bodies("POST /wda/tap").isEmpty, "the tap was sent")
+        XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, result.text)
     }
 
     func testPasswordsNeedApproval() async {
@@ -1344,9 +1468,9 @@ final class ApprovalTests: XCTestCase {
             }
             wda.set("GET /wda/locked") { _ in (200, ["value": .bool(locked.value)]) }
             host.unlock.value = { time in
-                guard authorized.value, time >= 11 else { return false }
+                guard authorized.value, time >= 11 else { return .failed }
                 locked.value = false
-                return true
+                return .unlocked
             }
             wda.set("POST /wda/apps/activate") { [weak wda] body in
                 guard authorized.value, !locked.value, body?["bundleId"]?.string == "com.apple.mobiletimer" else {
@@ -1384,33 +1508,139 @@ final class ApprovalTests: XCTestCase {
         }
     }
 
-    func testUnconfirmedAutoUnlockReturnsTheCurrentScreenWithoutSendingTheAction() async {
+    func testOwnerLaunchUnlocksBeforeWaitingForAnInProcessSession() async {
+        let (core, wda, host) = makeCore { $0.runnerWait = 0 }
+        wda.reportsLockBeforeSession = true
+        let locked = LockedBox(true)
+        host.state.value = .starting("the iPhone is locked before the session is ready")
+        wda.set("GET /wda/locked") { _ in (200, ["value": .bool(locked.value)]) }
+        let state = host.state
+        host.unlock.value = { _ in
+            guard locked.value else { return .failed }
+            locked.value = false
+            state.value = .automationReady(revision: 1)
+            return .unlocked
+        }
+        wda.set("POST /wda/apps/activate") { [weak wda] body in
+            guard !locked.value, body?["bundleId"]?.string == "com.apple.mobiletimer" else {
+                return (500, ["value": ["error": "the app could not open"]])
+            }
+            wda?.set("GET /wda/activeAppInfo") { _ in
+                (200, ["value": ["bundleId": "com.apple.mobiletimer", "name": "Clock"]])
+            }
+            wda?.source([("Button", "Timer")], app: "Clock")
+            return (200, ["value": nil])
+        }
+
+        let external = await core.call("look", [:])
+        XCTAssertTrue(external.waitingForOwner, external.text)
+        XCTAssertTrue(locked.value, "An outside agent must not unlock the iPhone")
+
+        let result = await core.callTool("do", arguments: #"{"actions":[{"launch":{"bundle":"com.apple.mobiletimer"}}]}"#, localTask: "open-clock")
+
+        XCTAssertFalse(result.isError, result.text)
+        XCTAssertTrue(result.text.contains("Timer"), result.text)
+    }
+
+    func testStoppedUnlockCannotWakeAutomationWhenItReturnsLate() async {
+        let (core, wda, host) = makeCore { $0.runnerWait = 0 }
+        wda.reportsLockBeforeSession = true
+        host.state.value = .starting("standing by")
+        wda.set("GET /wda/locked") { _ in (200, ["value": true]) }
+        let pending = LockedBox<CheckedContinuation<AutoUnlockOutcome, Never>?>(nil)
+        let entered = expectation(description: "The task requested unlock")
+        host.waitForUnlock.value = {
+            await withCheckedContinuation {
+                pending.value = $0
+                entered.fulfill()
+            }
+        }
+        let automationRunning = LockedBox(false)
+        host.onRunnerState.value = { automationRunning.value = true }
+        let operation = PhoneOperationCancellation()
+        let task = Task {
+            await PhoneOperationCancellation.$current.withValue(operation) {
+                await core.callTool("do", arguments: #"{"actions":[{"launch":{"bundle":"com.apple.mobiletimer"}}]}"#, localTask: "stopped-task")
+            }
+        }
+        await fulfillment(of: [entered], timeout: 2)
+        operation.cancel()
+        pending.update { continuation in
+            continuation?.resume(returning: .unlocked)
+            continuation = nil
+        }
+        let result = await task.value
+        XCTAssertFalse(automationRunning.value, "A stopped task cannot start automation after unlocking returns")
+        XCTAssertTrue(result.text.contains("Task stopped"), result.text)
+        XCTAssertTrue(wda.bodies("POST /wda/apps/activate").isEmpty)
+    }
+
+    func testEarlyUnlockTimeoutEndsTheOperationWithoutRetryOrInput() async {
+        for tool in ["look", "do"] {
+            for stillLocked in [true, false] {
+                let (core, wda, host) = makeCore()
+                wda.reportsLockBeforeSession = true
+                host.state.value = .starting("waiting to open automation")
+                let locked = LockedBox(true)
+                let attempts = LockedBox(0)
+                let state = host.state
+                wda.set("GET /wda/locked") { _ in (200, ["value": .bool(locked.value)]) }
+                host.unlock.value = { _ in
+                    attempts.update { $0 += 1 }
+                    state.value = .running
+                    locked.value = stillLocked
+                    return .failed
+                }
+                let args = tool == "do" ? #"{"actions":[{"launch":{"bundle":"com.apple.mobiletimer"}}]}"# : "{}"
+                let result = await core.callTool(tool, arguments: args, localTask: "owner-task")
+
+                XCTAssertEqual(attempts.value, 1, "Unlock gets one attempt per operation")
+                XCTAssertTrue(result.isError, result.text)
+                XCTAssertTrue(result.manualUnlockRequired, result.text)
+                XCTAssertTrue(result.text.contains("unlock the iPhone manually"), result.text)
+                XCTAssertTrue(wda.bodies("POST /wda/apps/activate").isEmpty)
+                XCTAssertFalse(wda.sent.contains("GET /source"), "The failed operation must end before reading the screen")
+            }
+        }
+    }
+
+    func testUnconfirmedAutoUnlockOnAReadySessionAsksForManualUnlock() async {
         for tool in ["do", "look"] {
             for remainsLocked in [false, true] {
                 let (core, wda, host) = makeCore()
                 let attempted = LockedBox(false)
                 wda.set("GET /wda/locked") { _ in (200, ["value": .bool(!attempted.value || remainsLocked)]) }
-                let caption = remainsLocked ? "Lock screen after the attempt" : "Home screen after manual unlock"
-                let freshPicture = Data("new screenshot".utf8)
-                host.unlock.value = { [weak wda] _ in
+                host.unlock.value = { _ in
                     attempted.value = true
-                    wda?.source([("StaticText", caption)])
-                    wda?.set("GET /screenshot") { _ in (200, ["value": .string(freshPicture.base64EncodedString())]) }
-                    return false
+                    return .failed
                 }
 
                 let arguments = tool == "do" ? #"{"actions":[{"launch":{"bundle":"com.apple.mobiletimer"}}]}"# : "{}"
                 let result = await core.tool(tool, arguments: arguments)
 
-                XCTAssertTrue(result.text.contains(caption), result.text)
-                XCTAssertEqual(result.jpeg, Data("jpeg:\(freshPicture.count)".utf8))
-                XCTAssertEqual(result.waitingForOwner, remainsLocked, result.text)
-                XCTAssertEqual(result.text.contains("screen: locked"), remainsLocked, result.text)
-                if tool == "do" {
-                    XCTAssertTrue(result.isError, result.text)
-                    XCTAssertTrue(result.text.contains("Nothing was sent"), result.text)
-                    XCTAssertTrue(wda.bodies("POST /wda/apps/activate").isEmpty, result.text)
-                }
+                XCTAssertTrue(result.isError, result.text)
+                XCTAssertTrue(result.manualUnlockRequired, result.text)
+                XCTAssertTrue(result.text.contains("unlock the iPhone manually"), result.text)
+                XCTAssertNil(result.jpeg)
+                XCTAssertTrue(wda.bodies("POST /wda/apps/activate").isEmpty, result.text)
+            }
+        }
+    }
+
+    func testLockedLocalTaskWithoutAutoUnlockReportsLockedScreenInsteadOfPasscodeError() async {
+        for reportsBeforeSession in [false, true] {
+            for tool in ["look", "do"] {
+                let (core, wda, _) = makeCore()
+                wda.reportsLockBeforeSession = reportsBeforeSession
+                wda.set("GET /wda/locked") { _ in (200, ["value": true]) }
+                let args = tool == "do" ? #"{"actions":[{"launch":{"bundle":"com.apple.mobiletimer"}}]}"# : "{}"
+                let result = await core.callTool(tool, arguments: args, localTask: "owner-task")
+
+                XCTAssertTrue(result.waitingForOwner, "reportsBeforeSession=\(reportsBeforeSession) \(tool): \(result.text)")
+                XCTAssertFalse(result.manualUnlockRequired, "reportsBeforeSession=\(reportsBeforeSession) \(tool): \(result.text)")
+                XCTAssertTrue(result.text.contains("screen: locked"), "reportsBeforeSession=\(reportsBeforeSession) \(tool): \(result.text)")
+                XCTAssertFalse(result.text.contains("Automatic unlock could not be confirmed"), result.text)
+                XCTAssertTrue(wda.bodies("POST /wda/apps/activate").isEmpty)
             }
         }
     }
@@ -1806,6 +2036,71 @@ final class MCPTests: XCTestCase {
         _ = await core.callTool("look", arguments: "{}")
         for _ in 0..<50 where started.value.count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertEqual(started.value, ["s1", nil])
+    }
+
+    func testCaptureToolUsesTheCurrentMCPTaskAndKeepsOwnerDecisionsVisible() async throws {
+        let wda = FakeWDA()
+        // A confirmation dialog, rather than an ordinary toolbar button.
+        wda.tree([
+            Node("Alert", nil, [16, 80, 358, 120], [
+                Node("Button", "Delete Photo", [16, 100, 358, 44]),
+            ]),
+        ], app: "Photos")
+        let (core, _, host) = makeCore(wda) { $0.approvalWait = 0 }
+        let hiddenFor = LockedBox<[String]>([])
+        core.setHostTools([HostTool(name: "hide_live_activity", description: "Hide for capture.", schemaJSON: #"{"type":"object"}"#,
+                                    requiresCurrentTask: true) { _, session, _ in
+            hiddenFor.update { $0.append(session ?? "") }
+            return .init(text: "hidden", jpeg: nil, isError: false)
+        }])
+
+        let request: JSON = ["jsonrpc": "2.0", "id": 1, "method": "initialize"]
+        let initialized = await post(core, request)
+        let session = try XCTUnwrap(initialized.headers["mcp-session-id"])
+        let peerInitialized = await post(core, request)
+        let peer = try XCTUnwrap(peerInitialized.headers["mcp-session-id"])
+        func call(_ name: String, _ arguments: JSON = [:], from caller: String? = nil) async throws -> JSON {
+            let response = await post(core, ["jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                             "params": ["name": .string(name), "arguments": arguments]], session: caller ?? session)
+            return try XCTUnwrap(JSON.parse(response.body)["result"])
+        }
+        let premature = try await call("hide_live_activity")
+        XCTAssertEqual(premature["isError"], true)
+        _ = try await call("look")
+        let foreign = try await call("hide_live_activity", from: peer)
+        XCTAssertEqual(foreign["isError"], true)
+
+        _ = try await call("do", ["actions": [["tap": 1]]])
+        let approval = try XCTUnwrap(core.pendingApproval)
+        let blockedApproval = try await call("hide_live_activity")
+        XCTAssertEqual(blockedApproval["isError"], true)
+        XCTAssertTrue(blockedApproval["content"]?[0]?["text"]?.string?.contains("pending approval") == true)
+        core.resolveApproval(id: approval.id, approved: false)
+        _ = try await call("do", ["actions": [["handoff": ["kind": "other", "text": "Capture QA"]]]])
+        let handoff = try XCTUnwrap(core.handoff)
+        let blockedHandoff = try await call("hide_live_activity")
+        XCTAssertEqual(blockedHandoff["isError"], true)
+        XCTAssertTrue(hiddenFor.value.isEmpty)
+        core.handoffDone(id: handoff.id)
+
+        let hidden = try await call("hide_live_activity")
+        XCTAssertEqual(hidden["isError"], false)
+        XCTAssertEqual(hiddenFor.value, [session])
+        _ = await core.handle(RelayRequest(id: "d", method: "DELETE", headers: ["mcp-session-id": peer], body: ""))
+        XCTAssertTrue(host.finishedExternalTasks.value.isEmpty)
+        let finish = try await call("do", ["actions": [], "finish": true])
+        XCTAssertEqual(finish["isError"], false)
+        XCTAssertEqual(host.finishedExternalTasks.value, [session])
+        XCTAssertEqual(host.externalTaskLifecycle.value, ["returning \(session)", "finished \(session)"])
+        let betweenTasks = try await call("hide_live_activity")
+        XCTAssertEqual(betweenTasks["isError"], true)
+
+        _ = try await call("look")
+        _ = try await call("hide_live_activity")
+        _ = await core.handle(RelayRequest(id: "d", method: "DELETE", headers: ["mcp-session-id": session], body: ""))
+        XCTAssertEqual(host.finishedExternalTasks.value, [session, session])
+        XCTAssertEqual(host.externalTaskLifecycle.value,
+                       ["returning \(session)", "finished \(session)", "returning \(session)", "finished \(session)"])
     }
 
     func testGetIsNotAllowed() async {

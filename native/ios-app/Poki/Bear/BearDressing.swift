@@ -34,12 +34,10 @@ final class BearDressing {
         }
 
         private static func channel(for mesh: String, slot: BearOutfitSlot) -> BearOutfitColorChannel? {
-            if slot == .clothes {
-                if mesh.hasPrefix("Primary_") { return .primary }
-                if mesh.hasPrefix("Accent_") { return .accent }
-                return nil
-            }
-            // The shipped headwear names every mesh Fixed_. Opt in the fabric and frames by name.
+            if mesh.hasPrefix("Primary_") { return .primary }
+            if mesh.hasPrefix("Accent_") { return .accent }
+            guard slot == .headwear else { return nil }
+            // The original headwear uses Fixed_ names for its editable fabrics and frames.
             switch mesh {
             case "Fixed_N_01_p", "Fixed_N_02_shell", "Fixed_N_03_p", "Fixed_N_05_p", "Fixed_N_06_p",
                  "Fixed_N_07_p", "Fixed_N_08_p", "Fixed_N_09_p", "Fixed_N_10_frame", "Fixed_N_11_p",
@@ -73,12 +71,14 @@ final class BearDressing {
             let model: ModelEntity
             let joints: [Int]
             let paints: [Int: Paint]
+            let sleeve: BearSleeveFit?
         }
 
         let root = Entity()
         let skins: [Skin]
         var start: TimeInterval
         var motion: Motion
+        var exitOpacity: Float = 1
 
         init(template: Entity, slot: BearOutfitSlot, joints: [String], start: TimeInterval, motion: Motion, light: Entity?) {
             self.start = start
@@ -90,7 +90,8 @@ final class BearDressing {
                     let indices = model.jointNames.compactMap { joints.firstIndex(of: $0) }
                     if indices.count == model.jointNames.count, let component = model.model {
                         let paints = Paint.materials(in: component, slot: slot)
-                        skins.append(Skin(model: model, joints: indices, paints: paints))
+                        let sleeve = slot == .clothes ? BearSleeveFit(model: model, joints: joints) : nil
+                        skins.append(Skin(model: model, joints: indices, paints: paints, sleeve: sleeve))
                         if let light { model.components.set(ImageBasedLightReceiverComponent(imageBasedLight: light)) }
                     } else {
                         model.isEnabled = false
@@ -105,6 +106,7 @@ final class BearDressing {
         func follow(_ joints: [Transform]) {
             for skin in skins {
                 skin.model.jointTransforms = skin.joints.map { joints[$0] }
+                skin.sleeve?.apply(to: skin.model, joints: joints)
             }
         }
 
@@ -140,12 +142,9 @@ final class BearDressing {
     let root = Entity()
     private var current: [BearOutfitSlot: Piece] = [:]
     private var outgoing: [BearOutfitSlot: Piece] = [:]
-    private var armRest: Float = 0
-    private var armChange = (from: Float(0), start: TimeInterval(0))
     private var selection = BearOutfitSelection.bare
     private var colors = BearWornColors()
     private let names: [String]
-    private let arms: [(Int, simd_quatf)]
     private let light: Entity?
     private var pending = false
 
@@ -155,16 +154,6 @@ final class BearDressing {
             let source = Entity()
             source.components.set(ImageBasedLightComponent(source: .single(resource), intensityExponent: 0.55))
             return source
-        }
-        // Local joint deltas from the standing pose to the garment fitting pose.
-        let offsets: [(String, SIMD4<Float>)] = [
-            ("UpperArm_R", SIMD4(-0.001750, 0.001576, -0.024753, 0.999691)),
-            ("Forearm_R", SIMD4(0.402428, 0, -0.298865, 0.865293)),
-            ("UpperArm_L", SIMD4(-0.001750, -0.001576, 0.024753, 0.999691)),
-            ("Forearm_L", SIMD4(0.402428, 0, 0.298865, 0.865293))
-        ]
-        arms = offsets.compactMap { name, offset in
-            names.firstIndex { $0 == name || $0.hasSuffix("/" + name) }.map { ($0, simd_normalize(simd_quatf(vector: offset))) }
         }
         if let source = self.light { root.addChild(source) }
     }
@@ -178,6 +167,7 @@ final class BearDressing {
             outgoing.removeValue(forKey: slot)?.root.removeFromParent()
             if var old = current.removeValue(forKey: slot) {
                 if motion != .immediate {
+                    old.exitOpacity = old.root.components[OpacityComponent.self]?.opacity ?? 1
                     old.start = start
                     old.motion = motion
                     outgoing[slot] = old
@@ -195,15 +185,6 @@ final class BearDressing {
                 }
             }
         }
-        if changes.contains(.clothes) {
-            let start: TimeInterval
-            switch motion {
-            case .animated: start = now
-            case .fade: start = next.clothes == nil ? now + 0.15 : -.infinity
-            case .immediate: start = -.infinity
-            }
-            armChange = (armRest, start)
-        }
         for slot in BearOutfitSlot.allCases where next[slot] != selection[slot] || colors[slot] != self.colors[slot] {
             current[slot]?.recolor(colors[slot])
         }
@@ -211,16 +192,6 @@ final class BearDressing {
         self.colors = colors
         pending = true
         return true
-    }
-
-    func poseArms(_ joints: inout [Transform], at now: TimeInterval, gesture: Float) {
-        let target: Float = current[.clothes] == nil ? 0 : 1
-        let weight = Float(min(max((now - armChange.start) / 0.28, 0), 1))
-        armRest = armChange.from + (target - armChange.from) * BearIdle.ease(weight)
-        guard armRest > 0 else { return }
-        for (index, offset) in arms {
-            joints[index].rotation *= simd_slerp(simd_quatf(), offset, armRest * (1 - gesture))
-        }
     }
 
     func update(_ joints: [Transform], at now: TimeInterval) -> Bool {
@@ -254,7 +225,7 @@ final class BearDressing {
                 outgoing.removeValue(forKey: slot)
             } else {
                 piece.follow(joints)
-                piece.place(slot: slot, amount: progress * progress, incoming: false, opacity: 1 - progress)
+                piece.place(slot: slot, amount: progress * progress, incoming: false, opacity: piece.exitOpacity * (1 - progress))
             }
         }
         return changed
