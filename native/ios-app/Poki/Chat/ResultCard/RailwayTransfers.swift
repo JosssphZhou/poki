@@ -59,35 +59,37 @@ private struct TransferRow: View {
     var item: ResultCard.Item
     var legs: [ResultCardLeg]
     var ends: RailwayTransfers.Ends
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 0) {
+            journeyLayout {
                 end(ends.depart, ends.from, alignment: .leading)
-                Spacer(minLength: 6)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 6) }
                 middle
-                Spacer(minLength: 6)
-                end(ends.arrive, ends.to, alignment: .trailing)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 6) }
+                end(ends.arrive, ends.to, alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
                 if let price = item.text("price") {
                     Text(verbatim: price)
                         .font(.allo(.callout, .semibold)).monospacedDigit()
                         .foregroundStyle(RailwayTrains.fare)
-                        .frame(minWidth: 58, alignment: .trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minWidth: 58, alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
                 }
             }
             Text(verbatim: legs.map(\.number).joined(separator: " → "))
-                .font(.allo(.subheadline, .medium)).lineLimit(1).minimumScaleFactor(0.8)
+                .font(.allo(.subheadline, .medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 1).fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize).minimumScaleFactor(0.8)
             ResultCardChanges(legs: legs, warning: RailwayTransfers.change)
             ForEach(Array(legs.enumerated()), id: \.offset) { index, leg in
                 if !leg.seats.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    seatLayout {
                         Text("Leg \(index + 1)", comment: "A result card's leg of a journey with changes, as 12306 numbers them (1程, 2程)")
                             .font(.allo(.caption2)).foregroundStyle(Color(.secondaryLabel))
                             .padding(.horizontal, 4).padding(.vertical, 1)
                             .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 3))
                         Text(verbatim: leg.seats.map { "\($0.name) \($0.left)" }.joined(separator: "   "))
                             .font(.allo(.caption)).foregroundStyle(Color(.secondaryLabel))
-                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1).fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize).minimumScaleFactor(0.8)
                     }
                 }
             }
@@ -95,28 +97,41 @@ private struct TransferRow: View {
         }
     }
 
+    private var journeyLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 0))
+    }
+
+    private var seatLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+    }
+
     private func end(_ time: String, _ station: String, alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 2) {
             Text(verbatim: time).font(.alloRounded(.title3, .semibold)).monospacedDigit()
-            Text(verbatim: station).font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel)).lineLimit(1)
+                .fixedSize(horizontal: typeSize.isAccessibilitySize, vertical: true)
+            Text(verbatim: station).font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel)).lineLimit(typeSize.isAccessibilitySize ? nil : 1).fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
         }
     }
 
     /// The journey's length, the change stations in a pill, and what the first change takes.
     private var middle: some View {
-        VStack(spacing: 3) {
+        VStack(alignment: typeSize.isAccessibilitySize ? .leading : .center, spacing: 3) {
             if let duration = item.text("duration") {
                 Text(verbatim: duration).font(.allo(.caption2)).foregroundStyle(Color(.secondaryLabel))
             }
             let stations = zip(legs, legs.dropFirst()).compactMap { $0.to ?? $1.from }
             if !stations.isEmpty {
                 Text(verbatim: stations.joined(separator: " "))
-                    .font(.allo(.caption, .medium)).lineLimit(1)
+                    .font(.allo(.caption, .medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 1).fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
                     .padding(.horizontal, 8).padding(.vertical, 2)
                     .overlay(Capsule().strokeBorder(Color(.separator)))
             }
             if let change = legs.dropFirst().compactMap(\.change).first {
-                Text(verbatim: change).font(.allo(.caption2)).foregroundStyle(RailwayTransfers.change).lineLimit(1)
+                Text(verbatim: change).font(.allo(.caption2)).foregroundStyle(RailwayTransfers.change).lineLimit(typeSize.isAccessibilitySize ? nil : 1).fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
             }
         }
     }

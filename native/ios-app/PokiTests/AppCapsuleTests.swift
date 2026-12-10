@@ -57,6 +57,15 @@ final class AppCapsuleTests: XCTestCase {
         }
     }
 
+    func testGenericMusicRequestDoesNotNameAppleMusic() {
+        XCTAssertFalse(AppIconStore.bundleIDs(namedIn: "Play some music").contains("com.apple.Music"))
+        XCTAssertEqual(AppIconStore.bundleIDs(namedIn: "打开apple music"), ["com.apple.Music"])
+        XCTAssertEqual(AppIconStore.bundleIDs(namedIn: "用Apple music 播放歌单"), ["com.apple.Music"])
+        XCTAssertFalse(AppIconStore.bundleIDs(namedIn: "pineapple music").contains("com.apple.Music"))
+        XCTAssertEqual(AppIconStore.bundleIDs(namedIn: "Play some music in Apple Music"), ["com.apple.Music"])
+        XCTAssertEqual(AppIconStore.bundleIDs(namedIn: "Open Music"), ["com.apple.Music"])
+    }
+
     func testNetEaseCloudMusicRecognizesCommonChineseShortNames() {
         let music = "com.netease.cloudmusic"
         for name in ["网易云", "網易雲", "网易云音乐", "網易雲音樂"] {
@@ -113,6 +122,32 @@ final class AppCapsuleTests: XCTestCase {
         XCTAssertEqual(apps("Buy a red dress and find a podcast"), [])
         XCTAssertEqual(apps("打开QQ 音乐放首歌"), ["com.tencent.QQMusic"])
         XCTAssertEqual(apps("Post on X"), ["com.atebits.Tweetie2"])
+    }
+
+    func testIconRefreshDuringCompositionRedrawsAfterCommit() throws {
+        let field = CapsuleTextView()
+        field.font = CapsuleTextView.bodyFont
+        field.setPlain("打开淘宝 ")
+        let range = NSRange(location: 0, length: field.textStorage.length)
+        var original: PillTextAttachment?
+        field.textStorage.enumerateAttribute(.attachment, in: range) { value, _, _ in
+            if let attachment = value as? PillTextAttachment { original = attachment }
+        }
+        let before = try XCTUnwrap(original)
+        field.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
+        XCTAssertNotNil(field.markedTextRange)
+        NotificationCenter.default.post(name: AppIconStore.changed, object: AppIconStore.shared)
+        field.unmarkText()
+        let plain = field.plainText
+        let selection = field.selectedRange
+        field.reconcile()
+        var updated: PillTextAttachment?
+        field.textStorage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: field.textStorage.length)) { value, _, _ in
+            if let attachment = value as? PillTextAttachment { updated = attachment }
+        }
+        XCTAssertFalse(before === updated)
+        XCTAssertEqual(field.plainText, plain)
+        XCTAssertEqual(field.selectedRange, selection)
     }
 
     func testOneBackspaceRemovesTheWholeCapsule() {

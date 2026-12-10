@@ -4,7 +4,7 @@ import SwiftUI
 // Settings (ESP-469; before it Poki's profile, ESP-326 board "09 Poki") opens from the bottom of the
 // conversations. It replaced the earlier details screen and its "More Settings" layer. Every part of Poki a
 // person looks for by name is a row of its own on this page (Connection, Models, Dictation & Mute,
-// Approvals, Screen History, Activity Log, Face ID & Passcode, Agents, Senses, Memory, Archived Conversations, Signing & Updates, Notifications, Appearance, Language), and
+// Approvals, Screen History, Activity Log, Face ID & Passcode, Automatic Unlock, Agents, Senses, Memory, Archived Conversations, Signing & Updates, Notifications, Appearance, Language), and
 // what only a few need is on one page, Advanced, by where it came from. Nothing has two ways in: the
 // approval method is changed on Poki's card in the chat only. The rows are PokiSettingsKit's.
 
@@ -20,7 +20,6 @@ struct PokiDetailsView: View {
     var openSession: (String, UUID?) -> Void = { _, _ in }
     var searchJump: ConversationSearchJump? = nil
     var onSearchJumpApplied: (UUID) -> Void = { _ in }
-    var revealedSearchEntryID: (String) -> UUID? = { _ in nil }
     var sessionStore: SessionStore = .shared
     @Binding var path: NavigationPath
     @ObservedObject private var capture = HistoryCapture.shared
@@ -86,6 +85,11 @@ struct PokiDetailsView: View {
                         SettingsRow(title: "Connectors", symbol: "puzzlepiece.extension", value: connectorsValue)
                     }
                     .accessibilityIdentifier("details.connectors")
+                    NavigationLink(value: DetailsRoute.mac) {
+                        SettingsRow(title: "Mac", symbol: "laptopcomputer", value: macRowState.value,
+                                    warns: macRowState.warns, dot: macRowState.dot)
+                    }
+                    .accessibilityIdentifier("details.mac")
                     // Named for what is on it: the dictation button and Poki's voice. Live voice starts in the chat.
                     NavigationLink(value: DetailsRoute.voice) {
                         SettingsRow(title: "Dictation & Mute", symbol: "mic")
@@ -121,6 +125,13 @@ struct PokiDetailsView: View {
                                     symbol: lock.biometricsSymbol, warns: !lock.biometricsReady)
                     }
                     .accessibilityIdentifier("security.lock")
+                    if model.supportsAutoUnlock || model.autoUnlock.enabled {
+                        NavigationLink(value: DetailsRoute.autoUnlock) {
+                            SettingsRow(title: "Automatic Unlock", symbol: "lock.open",
+                                        value: autoUnlockValue, warns: autoUnlockWarns)
+                        }
+                        .accessibilityIdentifier("security.autoUnlock")
+                    }
                     NavigationLink(value: DetailsRoute.agents) {
                         SettingsRow(title: "External Connections", symbol: "chevron.left.forwardslash.chevron.right", value: agentsValue)
                     }
@@ -210,6 +221,8 @@ struct PokiDetailsView: View {
                     ModelSettingsView(opensVoiceKey: true)
                 case .connectors:
                     ConnectorsView()
+                case .mac:
+                    MacPairingSettingsView()
                 case .history:
                     ActionLogView(openSession: { id in openSession(id, nil) })
                 case .conversations:
@@ -233,16 +246,18 @@ struct PokiDetailsView: View {
                     HistoryGate(whenOff: true) { ScreenHistorySettingsView() }
                 case .lockSettings:
                     HistoryLockSettings()
+                case .autoUnlock:
+                    AutoUnlockSettingsView()
                 case .appearance:
                     AppearanceView()
-                case .sessionPreview(let id):
+                case .sessionPreview(let id, let entryID):
                     SessionView(id: id,
                                 back: { if !path.isEmpty { path.removeLast() } },
                                 searchJump: searchJump?.sessionID == id ? searchJump : nil,
                                 onSearchJumpApplied: onSearchJumpApplied,
                                 sessionStore: sessionStore,
                                 readOnly: true,
-                                revealedSearchEntryID: revealedSearchEntryID(id))
+                                revealedSearchEntryID: entryID)
                 case .interfaceSize:
                     InterfaceSizeSettingsView()
                 case .composer:
@@ -260,14 +275,27 @@ struct PokiDetailsView: View {
                     .settingsPage()
             }
             .onReceive(NotificationCenter.default.publisher(for: ModelKeys.changed)) { _ in modelVersion += 1 }
+            .task(id: model.voice.macForward.configRevision) {
+                guard !isSample else { return }
+                await model.voice.probeMacForwardConnectionIfNeeded()
+            }
             .sheet(isPresented: Bindable(model.signer).needsCodeSheet) { VerificationCodeSheet() }
         }
+        .modifier(MacPairingStatusBanner())
+    }
+
+    private var macRowState: MacSettingsHomeRowState {
+        if isSample { return .unpaired }
+        return MacSettingsHomeRowState.resolve(
+            config: model.voice.observedMacForwardConfig,
+            probeState: model.voice.macForward.probeState
+        )
     }
 
     private var hasModel: Bool { isSample || ModelKeys.hasUsableKey(in: model.storage) }
     private var brainValue: String {
-        if isSample { return "GPT-6.1 Terra" }
-        return hasModel ? ModelKeys.selectedModelName(in: model.storage) : AppLocalization.text(LocalizedStringResource("Add Model"))
+        if isSample { return "6.1 Terra" }
+        return hasModel ? ModelKeys.selectedShortModelName(in: model.storage) : AppLocalization.text(LocalizedStringResource("Add Model"))
     }
 
     private var connectorsValue: String? {
@@ -303,6 +331,20 @@ struct PokiDetailsView: View {
         return AppLocalization.text(LocalizedStringResource(on ? "On" : "Off"))
     }
 
+    private var autoUnlockWarns: Bool {
+        model.autoUnlock.deletionFailed || (model.autoUnlock.enabled && model.autoUnlock.needsPasscode)
+    }
+
+    private var autoUnlockValue: String {
+        if model.autoUnlock.deletionFailed {
+            return AppLocalization.text(LocalizedStringResource("Try Again"))
+        }
+        if model.autoUnlock.enabled && model.autoUnlock.needsPasscode {
+            return AppLocalization.text(LocalizedStringResource("Update Passcode"))
+        }
+        return AppLocalization.text(model.autoUnlock.enabled ? LocalizedStringResource("On") : LocalizedStringResource("Off"))
+    }
+
     private var updateWaits: Bool { !isSample && (model.signer.sessionExpired || model.signer.updateNotReady || model.signer.next?.kind == "update") }
     /// The version is the page's last line, so the row only speaks up when an update waits, or when
     /// Apple's sign-in ran out and nothing renews until the owner signs in again.
@@ -316,10 +358,11 @@ struct PokiDetailsView: View {
 }
 
 enum DetailsRoute: Hashable {
-    case model, connectors, history, conversations, screenHistory, voice, connection, advanced, agents, updates, approvals, appearance, language, interfaceSize, composer, about
-    case sessionPreview(String)
-    /// Screen History's settings (the page the Senses gear opens too) and Face ID & Passcode.
-    case screenHistorySettings, lockSettings
+    case model, connectors, mac, history, conversations, screenHistory, voice, connection, advanced, agents, updates, approvals, appearance, language, interfaceSize, composer, about
+    // Keep the selected message with this read-only destination after its one-shot scroll.
+    case sessionPreview(String, entryID: UUID?)
+    /// Screen History's settings (the page the Senses gear opens too), Face ID & Passcode, and Automatic Unlock.
+    case screenHistorySettings, lockSettings, autoUnlock
     /// Models, with the OpenAI key's form open (or Live Voice, when the key is there but turned off):
     /// where Talk with Poki without a key leads.
     case voiceKey
@@ -429,14 +472,20 @@ enum ConversationSearchIndex {
     }
 
     /// Reattach result IDs to current saved records after background search completes.
-    /// Both the live search view and tests use this resolver, so deleted sessions never appear.
+    /// Both the live search view and tests use this resolver: a deleted session or replaced
+    /// message must not leave a result that cannot be opened.
     static func resolve(_ matches: [Match], in sessions: [SavedSession]) -> [ConversationSearchHit] {
         let saved = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { current, _ in current })
         return matches.compactMap { match in
-            guard let session = saved[match.sessionID] else { return nil }
+            guard let session = saved[match.sessionID], hasTarget(match.entryID, in: session) else { return nil }
             return ConversationSearchHit(session: session, entryID: match.entryID,
                                          detail: match.detail, author: match.author, at: match.at)
         }
+    }
+
+    static func hasTarget(_ entryID: UUID?, in session: SavedSession) -> Bool {
+        guard let entryID else { return true }
+        return session.entries.contains { $0.id == entryID }
     }
 
     static func searchableText(_ entry: ChatEntry) -> String? {
@@ -491,60 +540,48 @@ private struct ConversationsSettingsView: View {
 
     @State private var matches: [ConversationSearchHit] = []
     @State private var cachedSnapshot: [ConversationSearchIndex.IndexedSession] = []
-    @State private var cachedRevision: Int?
+    @State private var cachedRevision: UInt64?
     @State private var cachedLocale: String?
-    @State private var searching = false
+    @State private var publishedKey: SearchKey?
 
     private struct SearchKey: Equatable {
         let query: String
-        let revision: Int
+        let revision: UInt64
         let locale: String
     }
 
-    /// Observing just a cheap fingerprint also notices archive/rename/new-message changes.
-    /// Do not read all message bodies every time SwiftUI evaluates the list.
-    private var historyRevision: Int {
-        var hasher = Hasher()
-        for session in store.sessions {
-            hasher.combine(session.id)
-            hasher.combine(session.updated)
-            hasher.combine(session.entries.count)
-            hasher.combine(session.entries.last?.id)
-            hasher.combine(session.name)
-            hasher.combine(session.archived)
-            hasher.combine(session.unarchived)
-        }
-        return hasher.finalize()
+    private var searchKey: SearchKey {
+        SearchKey(query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                  revision: store.searchRevision, locale: viewLocale.identifier)
     }
 
-    @MainActor private func refreshMatches() async {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else {
+    @MainActor private func refreshMatches(for key: SearchKey) async {
+        guard !Task.isCancelled, key == searchKey else { return }
+        guard !key.query.isEmpty else {
             matches = []
-            searching = false
+            publishedKey = key
             return
         }
-        searching = true
-        matches = []
-        let revision = historyRevision
-        if cachedRevision != revision || cachedLocale != viewLocale.identifier {
-            // Chunk the one-time main-actor snapshot across run-loop turns.
+        // Debounce before rebuilding the snapshot: a live task can save several
+        // updates in quick succession, and a typed query need not rebuild the index.
+        do { try await Task.sleep(for: .milliseconds(180)) }
+        catch { return }
+        guard !Task.isCancelled, key == searchKey else { return }
+
+        if cachedRevision != key.revision || cachedLocale != key.locale {
             var updated: [ConversationSearchIndex.IndexedSession] = []
             for (index, session) in store.ordered.enumerated() {
-                if Task.isCancelled { return }
+                guard !Task.isCancelled, key == searchKey else { return }
                 updated.append(contentsOf: ConversationSearchIndex.snapshot(in: [session]))
                 if index % 8 == 7 { await Task.yield() }
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, key == searchKey else { return }
             cachedSnapshot = updated
-            cachedRevision = revision
-            cachedLocale = viewLocale.identifier
+            cachedRevision = key.revision
+            cachedLocale = key.locale
         }
         let source = cachedSnapshot
-        do { try await Task.sleep(for: .milliseconds(180)) }
-        catch { return }
-        guard !Task.isCancelled else { return }
-
+        let text = key.query
         let work = Task.detached(priority: .userInitiated) {
             ConversationSearchIndex.search(source, query: text)
         }
@@ -553,9 +590,10 @@ private struct ConversationsSettingsView: View {
         } onCancel: {
             work.cancel()
         }
-        guard !Task.isCancelled else { return }
+        // A key change can precede SwiftUI cancelling the previous task.
+        guard !Task.isCancelled, key == searchKey else { return }
         matches = ConversationSearchIndex.resolve(hits, in: store.ordered)
-        searching = false
+        publishedKey = key
     }
 
     /// A static resource key lets SwiftUI resolve the current environment locale at render time.
@@ -571,8 +609,11 @@ private struct ConversationsSettingsView: View {
     }
 
     var body: some View {
+        let key = searchKey
+        let searching = publishedKey != key
+        let currentMatches = searching ? [] : matches
         List {
-            if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            if key.query.isEmpty {
                 let archived = store.archivedSessions
                 Section {
                     ForEach(archived) { session in
@@ -599,8 +640,12 @@ private struct ConversationsSettingsView: View {
                         .listRowBackground(Color.clear)
                 }
             } else {
-                ForEach(matches) { hit in
-                    Button { openSession(hit.session.id, hit.entryID) } label: {
+                ForEach(currentMatches) { hit in
+                    Button {
+                        guard publishedKey == searchKey, let session = store.session(hit.session.id),
+                              ConversationSearchIndex.hasTarget(hit.entryID, in: session) else { return }
+                        openSession(hit.session.id, hit.entryID)
+                    } label: {
                         HStack(alignment: .top, spacing: 12) {
                             SessionAvatar(session: hit.session, size: 36)
                             VStack(alignment: .leading, spacing: 4) {
@@ -633,10 +678,10 @@ private struct ConversationsSettingsView: View {
                         Text("Searching messages…", tableName: "ConversationSearch")
                     }
                     .frame(maxWidth: .infinity, minHeight: 64)
-                } else if matches.isEmpty {
+                } else if currentMatches.isEmpty {
                     ContentUnavailableView.search(text: query)
                 }
-                if !searching && matches.count == ConversationSearchIndex.displayLimit {
+                if !searching && currentMatches.count == ConversationSearchIndex.displayLimit {
                     Text("Showing the first 150 results. Refine the search to see more.",
                          tableName: "ConversationSearch")
                         .font(.allo(.footnote)).foregroundStyle(.secondary)
@@ -646,8 +691,8 @@ private struct ConversationsSettingsView: View {
         .navigationTitle(AppLocalization.text("Archived Conversations"))
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: Text("Search all messages", tableName: "ConversationSearch"))
-        .task(id: SearchKey(query: query, revision: historyRevision, locale: viewLocale.identifier)) {
-            await refreshMatches()
+        .task(id: key) {
+            await refreshMatches(for: key)
         }
     }
 }
@@ -704,7 +749,6 @@ struct SetupSettingsPage: View {
     @Environment(AppModel.self) private var model
     @Environment(ChatModel.self) private var chat
     @Binding var path: NavigationPath
-    @State private var showsAutoUnlockPasscode = false
 
     /// Why Poki could not start. A local task can start it; an outside agent can connect only once it is on.
     private var failure: Text? {
@@ -735,11 +779,6 @@ struct SetupSettingsPage: View {
                 .accessibilityIdentifier("connection.problem")
             }
 
-            if model.supportsAutoUnlock {
-                AutoUnlockSection(setting: model.autoUnlock, canEnable: model.supportsAutoUnlock,
-                                  showsPasscode: $showsAutoUnlockPasscode)
-            }
-
             // The setup list the guide's last page shows, with Guide Me (onboarding). Show Ready is gone
             // (Security, Nov 21 2026: no Show Ready switch).
             SetupSections(path: $path, guideMe: true)
@@ -747,9 +786,6 @@ struct SetupSettingsPage: View {
         .navigationTitle(AppLocalization.text("Setup"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { model.loopback.resume(); model.diskImage.notice() }
-        .sheet(isPresented: $showsAutoUnlockPasscode) {
-            AutoUnlockPasscodeForm(setting: model.autoUnlock)
-        }
     }
 }
 
@@ -760,11 +796,18 @@ struct SetupSettingsPage: View {
 /// the hood (diagnostics, the log, testing options).
 struct AdvancedSettingsView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(ActivityController.capturePermissionKey) private var allowAgentToHideLiveActivity = true
 
     var body: some View {
         @Bindable var model = model
         let voice = model.voice
         List {
+            Section {
+                Toggle("Let Poki Hide the Live Activity", isOn: $allowAgentToHideLiveActivity)
+            } footer: {
+                Text("Poki can hide its Live Activity for a screenshot or recording. It returns after the task ends and you reopen Poki. Approvals and hand-offs still appear in notifications.")
+            }
+
             // Main's Runner section. The in-process path has no Poki Runner to start or stop (ESP-152).
             if model.automationPath == .runner {
                 Section {
@@ -1058,6 +1101,7 @@ struct AboutSettingsView: View {
             } footer: {
                 if matchingRelease != nil {
                     Text("Review what’s new in this version anytime.")
+                        .settingsFooter()
                 }
             }
         }
@@ -1157,21 +1201,28 @@ struct SecurityApprovalSections: View {
     }
 }
 
-/// Settings › Approvals: what Poki and agents may do without asking, and Automatic Unlock with it
-/// (what Poki may do by itself, the owner, Nov 21 2026).
+/// Settings › Approvals: what Poki and agents may do without asking.
 struct ApprovalsSettingsView: View {
+    var body: some View {
+        List {
+            SecurityApprovalSections()
+        }
+        .navigationTitle(AppLocalization.text("Approvals"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Settings › Automatic Unlock: opt-in passcode storage for tasks the owner starts in Poki.
+struct AutoUnlockSettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var showsAutoUnlockPasscode = false
 
     var body: some View {
         List {
-            SecurityApprovalSections()
-            if model.supportsAutoUnlock || model.autoUnlock.enabled {
-                AutoUnlockSection(setting: model.autoUnlock, canEnable: model.supportsAutoUnlock,
-                                  showsPasscode: $showsAutoUnlockPasscode)
-            }
+            AutoUnlockSection(setting: model.autoUnlock, canEnable: model.supportsAutoUnlock,
+                              showsPasscode: $showsAutoUnlockPasscode)
         }
-        .navigationTitle(AppLocalization.text("Approvals"))
+        .navigationTitle(AppLocalization.text("Automatic Unlock"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showsAutoUnlockPasscode) {
             AutoUnlockPasscodeForm(setting: model.autoUnlock)

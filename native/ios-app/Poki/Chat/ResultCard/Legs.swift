@@ -43,22 +43,29 @@ struct ResultCardLeg: Equatable {
 struct ResultCardChanges: View {
     var legs: [ResultCardLeg]
     var warning: Color
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(Array(legs.dropFirst().enumerated()), id: \.offset) { index, leg in
                 let before = legs[index]
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                changeLayout {
                     Image(systemName: "arrow.triangle.swap").font(.allo(.caption2)).foregroundStyle(Color(.tertiaryLabel))
                     Text(verbatim: ResultCardParts.line([before.to ?? leg.from, times(before, leg), leg.wait]) ?? "")
-                        .font(.allo(.caption)).foregroundStyle(Color(.secondaryLabel)).lineLimit(1)
+                        .font(.allo(.caption)).foregroundStyle(Color(.secondaryLabel)).lineLimit(typeSize.isAccessibilitySize ? nil : 1).fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
                     if let change = leg.change {
-                        Text(verbatim: change).font(.allo(.caption)).foregroundStyle(warning).lineLimit(1)
+                        Text(verbatim: change).font(.allo(.caption)).foregroundStyle(warning).lineLimit(typeSize.isAccessibilitySize ? nil : 1).fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
                     }
                 }
                 .accessibilityElement(children: .combine)
             }
         }
+    }
+
+    private var changeLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
     }
 
     private func times(_ before: ResultCardLeg, _ leg: ResultCardLeg) -> String? {

@@ -6,9 +6,102 @@ struct Layout {
     let all: [Element]
     let screen: Rect
 
+    private let isDocumentOrdered: Bool
+    private let hasTextDescendant: [Bool]
+    private let hasAnyDescendant: [Bool]
+    private let scrollerElements: [Element]
+    private let barCoverCandidates: [(index: Int, element: Element)]
+    private let nonBarCoverCandidates: [(index: Int, element: Element)]
+
     init(all: [Element], screen: ScreenSize) {
         self.all = all
-        self.screen = Rect(x: 0, y: 0, width: screen.width, height: screen.height)
+        let rect = Rect(x: 0, y: 0, width: screen.width, height: screen.height)
+        self.screen = rect
+
+        let n = all.count
+        var ordered = n > 0
+        if n > 1 {
+            for i in 1..<n {
+                if all[i - 1].node >= all[i].node {
+                    ordered = false
+                    break
+                }
+            }
+        }
+
+        var textDesc = [Bool](repeating: false, count: n)
+        var anyDesc = [Bool](repeating: false, count: n)
+        var properlyNested = ordered
+
+        if ordered {
+            var stack: [Int] = []
+            stack.reserveCapacity(32)
+            for i in 0..<n {
+                let e = all[i]
+                while let last = stack.last, all[last].end < e.node {
+                    stack.removeLast()
+                }
+                if let parent = stack.last {
+                    if all[parent].end < e.end {
+                        properlyNested = false
+                        break
+                    }
+                    anyDesc[parent] = true
+                    if e.hasText {
+                        var k = stack.count - 1
+                        while k >= 0 {
+                            let anc = stack[k]
+                            if textDesc[anc] { break }
+                            textDesc[anc] = true
+                            k -= 1
+                        }
+                    }
+                }
+                if e.end > e.node {
+                    stack.append(i)
+                }
+            }
+        }
+
+        if !properlyNested {
+            textDesc = [Bool](repeating: false, count: n)
+            anyDesc = [Bool](repeating: false, count: n)
+            for i in 0..<n {
+                let c = all[i]
+                if c.end <= c.node { continue }
+                for j in 0..<n where c.contains(all[j]) {
+                    anyDesc[i] = true
+                    if all[j].hasText {
+                        textDesc[i] = true
+                        break
+                    }
+                }
+            }
+        }
+
+        self.isDocumentOrdered = properlyNested
+        self.hasTextDescendant = textDesc
+        self.hasAnyDescendant = anyDesc
+
+        var scrollers: [Element] = []
+        var barCands: [(index: Int, element: Element)] = []
+        var nonBarCands: [(index: Int, element: Element)] = []
+        let halfScreenArea = 0.5 * rect.area
+        for i in 0..<n {
+            let c = all[i]
+            let isBar = Self.bars.contains(c.type)
+            let isScroller = Self.scrollers.contains(c.type)
+            if isScroller { scrollers.append(c) }
+            guard c.hasText || textDesc[i] else { continue }
+            if isBar {
+                barCands.append((i, c))
+            } else if !isScroller && c.frame.area < halfScreenArea {
+                nonBarCands.append((i, c))
+            }
+        }
+        self.scrollerElements = scrollers
+        self.barCoverCandidates = barCands
+        self.nonBarCoverCandidates = nonBarCands
     }
 
     /// Bars sit on top of the content wherever they are in the tree.
@@ -16,6 +109,34 @@ struct Layout {
     static let scrollers: Set<String> = ["ScrollView", "Table", "CollectionView", "WebView"]
     /// What a bar at the bottom of the screen is made of; a Cell or a text there is a row.
     static let chromeTypes: Set<String> = ["Other", "Group", "Image", "Button", "Toolbar", "TabBar", "NavigationBar", "SegmentedControl"]
+
+    private func indexOf(node: Int) -> Int? {
+        if isDocumentOrdered {
+            var lo = 0, hi = all.count
+            while lo < hi {
+                let mid = (lo + hi) >> 1
+                let v = all[mid].node
+                if v == node { return mid }
+                if v < node { lo = mid + 1 } else { hi = mid }
+            }
+            return nil
+        }
+        return all.firstIndex { $0.node == node }
+    }
+
+    private func firstNonBarAfter(_ endNode: Int) -> Int {
+        guard isDocumentOrdered else { return 0 }
+        var lo = 0, hi = nonBarCoverCandidates.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if nonBarCoverCandidates[mid].element.node <= endNode {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
 
     /// The elements drawn over `target`: bars, and elements later in the tree that are neither inside
     /// it nor around it and that are not big containers (half the screen or more holds things, it
@@ -25,18 +146,71 @@ struct Layout {
     /// a Send button in an input bar or a keyboard, listed apart from it), and a textless frame with
     /// nothing listed inside it (a transparent host view).
     func covers(_ target: Element) -> [Element] {
-        all.filter { c in
-            guard c.node != target.node, !c.contains(target), !target.contains(c), c.frame.intersects(target.frame) else { return false }
-            let encloses = c.frame.x <= target.frame.x + 0.5 && c.frame.y <= target.frame.y + 0.5 && c.frame.maxX >= target.frame.maxX - 0.5 && c.frame.maxY >= target.frame.maxY - 0.5
-            if encloses && (Self.bars.contains(c.type) || c.text.isEmpty) { return false }
-            if c.text.isEmpty && !all.contains(where: { c.contains($0) && !$0.text.isEmpty }) { return false }
-            if Self.bars.contains(c.type) { return true }
-            guard c.node > target.end, !Self.scrollers.contains(c.type) else { return false }
-            // What scrolls inside a list is drawn under everything outside that list (a floating
-            // button, a search field, a Select button over a photo grid), wherever it comes in the tree.
-            if all.contains(where: { Self.scrollers.contains($0.type) && $0.contains(c) && !$0.contains(target) }) { return false }
-            return c.frame.area < 0.5 * screen.area
+        var matched: [(index: Int, element: Element)] = []
+        let tf = target.frame
+        let tx = tf.x, ty = tf.y, tmaxX = tf.maxX, tmaxY = tf.maxY
+
+        for entry in barCoverCandidates {
+            let c = entry.element
+            guard c.node != target.node, !c.contains(target), !target.contains(c), c.frame.intersects(tf) else { continue }
+            let cf = c.frame
+            let encloses = cf.x <= tx + 0.5 && cf.y <= ty + 0.5 && cf.maxX >= tmaxX - 0.5 && cf.maxY >= tmaxY - 0.5
+            if encloses { continue }
+            matched.append(entry)
         }
+
+        let start = firstNonBarAfter(target.end)
+        if start < nonBarCoverCandidates.count {
+            for idx in start..<nonBarCoverCandidates.count {
+                let entry = nonBarCoverCandidates[idx]
+                let c = entry.element
+                guard c.node > target.end, c.node != target.node, !c.contains(target), !target.contains(c), c.frame.intersects(tf) else { continue }
+                if !c.hasText {
+                    let cf = c.frame
+                    let encloses = cf.x <= tx + 0.5 && cf.y <= ty + 0.5 && cf.maxX >= tmaxX - 0.5 && cf.maxY >= tmaxY - 0.5
+                    if encloses { continue }
+                }
+                // What scrolls inside a list is drawn under everything outside that list (a floating
+                // button, a search field, a Select button over a photo grid), wherever it comes in the tree.
+                var insideForeignScroller = false
+                for s in scrollerElements {
+                    if s.contains(c) && !s.contains(target) {
+                        insideForeignScroller = true
+                        break
+                    }
+                }
+                if insideForeignScroller { continue }
+                matched.append(entry)
+            }
+        }
+
+        if matched.count > 1 {
+            matched.sort { $0.index < $1.index }
+        }
+        return matched.map(\.element)
+    }
+
+    private static let nonCollapsedTypes: Set<String> = ["StaticText", "TextView", "TextField", "SecureTextField", "Keyboard"]
+    private static let soloCoverTypes: Set<String> = ["Button", "Cell", "Image", "Link", "Other"]
+
+    /// Fast O(log N) equivalent of `isCollapsed(_:in:)` using precomputed subtree flags.
+    func isCollapsed(_ e: Element) -> Bool {
+        guard !e.fromPicture, e.frame.height >= 40, !Self.nonCollapsedTypes.contains(e.type) else { return false }
+        guard e.type == "WebView" || e.text.count >= 60 else { return false }
+        if let idx = indexOf(node: e.node), all[idx].end == e.end {
+            return !hasTextDescendant[idx]
+        }
+        return !all.contains { e.contains($0) && $0.hasText }
+    }
+
+    /// Fast O(log N) equivalent of `coversScreenAlone(_:in:screen:)` using precomputed subtree flags.
+    func coversScreenAlone(_ e: Element) -> Bool {
+        guard !e.fromPicture, Self.soloCoverTypes.contains(e.type), screen.width < 10_000 else { return false }
+        guard e.frame.width * e.frame.height >= screen.width * screen.height / 3 else { return false }
+        if let idx = indexOf(node: e.node), all[idx].end == e.end {
+            return !hasAnyDescendant[idx]
+        }
+        return !all.contains { e.contains($0) }
     }
 
     /// Where to touch `target`: its centre when that is on screen and under nothing in the tree,

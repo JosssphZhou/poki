@@ -69,6 +69,9 @@ struct ChatEntry: Identifiable, Equatable, Codable {
     /// The item you selected on a result card; nil while it is the one Poki suggested.
     var chosen: String?
     init(_ kind: Kind) { id = UUID(); self.kind = kind }
+    /// A voice transcript is rebuilt from its lines as the call progresses.
+    /// Reuse the line's identity so earlier messages keep their search targets.
+    init(_ kind: Kind, id: UUID) { self.id = id; self.kind = kind }
 
     /// The same delimited owner request for the model, consent evidence and task routing.
     var requestText: String {
@@ -301,7 +304,13 @@ struct ApprovalNote: Equatable, Codable {
 @MainActor
 @Observable
 final class ChatModel {
-    private(set) var entries: [ChatEntry] = [] { didSet { persist() } }
+    @ObservationIgnored private(set) var entriesRevision: UInt64 = 0
+    private(set) var entries: [ChatEntry] = [] {
+        didSet {
+            entriesRevision &+= 1
+            persist()
+        }
+    }
     /// The browser card that shows the live page: the one this conversation's latest browsing task added.
     private(set) var liveBrowser: UUID?
     private(set) var running = false
@@ -510,6 +519,7 @@ final class ChatModel {
 
     /// Set while `conversationLeft` ends a removed conversation, so its last lines do not save it back.
     private var leavingRemoved = false
+    private var preservingArchiveForClarification = false
 
     private func applyRestoredSession(_ session: SavedSession) {
         userChoseConversation = true
@@ -533,7 +543,7 @@ final class ChatModel {
     /// The conversation as the Sessions list keeps it. Greeting-only conversations are not saved.
     private func persist() {
         guard !isSample, !leavingRemoved, hasUserMessages else { return }
-        store.save(chat: self)
+        store.save(chat: self, preservingArchive: preservingArchiveForClarification)
     }
 
     var savedCalls: [CallRecord] { calls }
@@ -666,7 +676,7 @@ final class ChatModel {
             return
         }
         let isContinuation = replyingTo == nil && kind == .poki && thumbnails.isEmpty && lastImages.isEmpty
-            && (ChatContinuation.isRequest(text) || entries.last?.continuationChoices != nil)
+            && (ChatContinuation.mayNeedSavedSessions(text) || entries.last?.continuationChoices != nil)
         if kind == .poki, !store.isInitialReady || (isContinuation && !store.isLoaded) {
             running = true
             awaitingModel = !app.hasVisibleDuoCompanion
@@ -749,6 +759,9 @@ final class ChatModel {
                 resumedTask = session.continuationTask
                 if session.id != sessionID { applyRestoredSession(session) }
             case .clarify(let sessions):
+                // Recording a clarification must not make an archived task eligible to resume.
+                preservingArchiveForClarification = true
+                defer { preservingArchiveForClarification = false }
                 entries.append(ChatEntry(.you(text, delivered: true)))
                 let question = AppLocalization.text(LocalizedStringResource("Which task would you like to continue?"))
                 let explanation: String
@@ -770,9 +783,10 @@ final class ChatModel {
         let answeredRequest = entries.first { $0.id == answeredID }
         let linkedTask: String?
         var countedScrollRequestID: UUID?
-        var countedScroll = MessageScrollTarget.parse(text)?.messageCount.map(MessageScroll.init(target:))
+        var countedScroll: MessageScroll?
         let continuation: String?
         if let resumedTask {
+            countedScroll = MessageScroll(request: resumedTask)
             linkedTask = resumedTask
             continuation = "The owner selected this saved task to resume: \(resumedTask). Recheck the current screen and continue from the saved progress; do not substitute a task from long-term memory."
         } else if let answeredRequest, case .you(let requestedText, _) = answeredRequest.kind {
@@ -782,10 +796,11 @@ final class ChatModel {
                 countedScroll = pendingCountedScroll.progress
                 countedScroll?.rereadAfterReply()
             } else {
-                countedScroll = MessageScrollTarget.parse(requestedText)?.messageCount.map(MessageScroll.init(target:))
+                countedScroll = MessageScroll(request: requestedText)
             }
             continuation = "The owner's latest message answers your question about this task: \(requestedText). Recheck the current screen before continuing. Verify the requested count before completing it."
         } else {
+            countedScroll = MessageScroll(request: text)
             linkedTask = nil
             continuation = nil
         }
@@ -876,12 +891,19 @@ final class ChatModel {
     }
 
     private func executePreparedSend(_ prepared: PreparedSend, token: Int) async {
+        await PhoneOperationCancellation.$automation.withValue(app.host.automationCancellation) {
+            await executePreparedSendInAutomationScope(prepared, token: token)
+        }
+    }
+
+    private func executePreparedSendInAutomationScope(_ prepared: PreparedSend, token: Int) async {
         persist()
         store.flush(sessionID: sessionID)
         let localTask = "\(prepared.runSession)#\(token)"
         switch prepared.engine {
         case .direct(let client, let instructions, let notes):
-            await began("direct", prepared.provider, prepared.model, task: prepared.text, countedScroll: prepared.countedScroll, isRetry: prepared.isRetry)
+            let captureTaskID = await began("direct", prepared.provider, prepared.model, task: prepared.text, countedScroll: prepared.countedScroll, isRetry: prepared.isRetry)
+            defer { app.chatCaptureTaskEnded(captureTaskID) }
             guard runToken == token, !Task.isCancelled else { app.finishTask(switching: false, localTask: localTask); return }
             offeredMemories = notes
             taskAsks = prepared.asking
@@ -893,7 +915,7 @@ final class ChatModel {
             finishTaskSaves(completed: completed, stopped: stopAsked || countedScrollReplyQuestion != nil, token: token)
             if current { finishPlan(stopped: stopAsked) }
             // The direct engine does not say when its task ends: the quiet wait finishes the run.
-            if !current || app.drivesDuoCompanion { app.finishTask(localTask: localTask) } else {
+            if !current || app.drivesDuoCompanion { app.finishTask(switching: current && !stopAsked, localTask: localTask) } else {
                 app.chatReleasesRun()
                 app.clearTaskScreenshots(localTask: localTask)
             }
@@ -929,8 +951,9 @@ final class ChatModel {
                 }
             }
             let splitSession = splitViewSession
-            await began("pi", prepared.provider, prepared.model, task: prepared.text,
+            let captureTaskID = await began("pi", prepared.provider, prepared.model, task: prepared.text,
                         countedScroll: prepared.countedScroll, isRetry: prepared.isRetry, splitViewSession: splitSession)
+            defer { app.chatCaptureTaskEnded(captureTaskID) }
             guard runToken == token, !Task.isCancelled else { app.finishTask(switching: false, localTask: localTask); return }
             awaitingModel = true
             if let splitSession, pair.count == 2 {
@@ -938,14 +961,17 @@ final class ChatModel {
                 let preparation = await openSplitViewPair(pair, session: splitSession, token: token)
                 phoneStepUnderWay = false
                 guard runToken == token, preparation == .confirmed else {
-                    let declined = preparation == .authorizationDeclined
+                    let declined = preparation == .authorizationDeclined || preparation == .manualUnlockRequired
                     await app.finishSplitViewTask(localSession: splitSession, pairConfirmed: false, authorizationDeclined: declined) {
                         self.runToken != token || Task.isCancelled
                     }
                     if runToken == token {
-                        let outcome: PiLoop.Outcome = declined
-                            ? .authorizationDeclined
-                            : .failed(Self.splitViewSetupMessage(pair[0], pair[1]))
+                        let outcome: PiLoop.Outcome
+                        switch preparation {
+                        case .manualUnlockRequired: outcome = .manualUnlockRequired
+                        case .authorizationDeclined: outcome = .authorizationDeclined
+                        default: outcome = .failed(Self.splitViewSetupMessage(pair[0], pair[1]))
+                        }
                         ended(outcome, delivered: prepared.you.id)
                         logEnd("pi", outcome: outcome, session: prepared.runSession, text: prepared.text, stopped: declined)
                         running = false
@@ -996,19 +1022,19 @@ final class ChatModel {
                 if self.messageScroll == nil { self.add(.poki(text)) }
             }
             if let splitSession {
-                await app.finishSplitViewTask(localSession: splitSession, authorizationDeclined: outcome == .authorizationDeclined) {
+                await app.finishSplitViewTask(localSession: splitSession, authorizationDeclined: outcome == .authorizationDeclined || outcome == .manualUnlockRequired) {
                     self.runToken != token || Task.isCancelled || outcome == .stopped
                 }
             }
             let current = runToken == token
             if current { _ = finishMessageScroll(outcome) }
             finishTaskSaves(completed: outcome == .done,
-                            stopped: outcome == .stopped || outcome == .authorizationDeclined || outcome == .waitingForReply,
+                            stopped: outcome == .stopped || outcome == .authorizationDeclined || outcome == .manualUnlockRequired || outcome == .waitingForReply,
                             token: token)
             if current { ended(outcome, delivered: prepared.you.id, localTask: localTask) }
-            else if splitSession == nil { app.finishTask(localTask: localTask) }
+            else if splitSession == nil { app.finishTask(switching: false, localTask: localTask) }
             else { app.clearTaskScreenshots(localTask: localTask) }
-            logEnd("pi", outcome: outcome, session: prepared.runSession, text: prepared.text, stopped: !current || outcome == .authorizationDeclined)
+            logEnd("pi", outcome: outcome, session: prepared.runSession, text: prepared.text, stopped: !current || outcome == .authorizationDeclined || outcome == .manualUnlockRequired)
             guard current else { return }
             running = false
             awaitingModel = false
@@ -1018,7 +1044,13 @@ final class ChatModel {
 
     private enum WorkspaceChoice { case split([String]), normal, failed(String) }
 
-    private enum PairCheck { case confirmed, unavailable, differentPair, stopped, authorizationDeclined }
+    private enum PairCheck { case confirmed, unavailable, differentPair, stopped, authorizationDeclined, manualUnlockRequired }
+
+    private func phoneSetupInterruption(_ answer: PokiCore.ToolAnswer) -> PairCheck? {
+        if answer.automationAuthorizationDeclined { return .authorizationDeclined }
+        if answer.manualUnlockRequired { return .manualUnlockRequired }
+        return nil
+    }
 
     private func openSplitViewPair(_ pair: [String], session: String, token: Int) async -> PairCheck {
         guard await app.reserveSplitViewWorkspace(session: session), !Task.isCancelled else { return .unavailable }
@@ -1030,23 +1062,23 @@ final class ChatModel {
         // destination, then open the source beside it, preserving the destination's last window.
         let anchor = pair[1]
         let source = pair[0]
-        if (await activateForSplitView(anchor, session: session)).automationAuthorizationDeclined { return .authorizationDeclined }
+        if let reason = phoneSetupInterruption(await activateForSplitView(anchor, session: session)) { return reason }
         let initial = await confirmSplitViewPair(expected, session: session, token: token, seconds: 12)
         switch initial {
-        case .confirmed, .stopped, .authorizationDeclined: return initial
+        case .confirmed, .stopped, .authorizationDeclined, .manualUnlockRequired: return initial
         case .unavailable, .differentPair: break
         }
         guard runToken == token, !Task.isCancelled, let target = KnownApps.find(anchor) else { return .unavailable }
         guard await app.clearSplitViewPaneForSetup(session: session), runToken == token, !Task.isCancelled else { return .unavailable }
         AppLog.shared.add("chat", "opening the requested apps through the system Split View menu")
-        if (await activateForSplitView("com.apple.springboard", session: session)).automationAuthorizationDeclined { return .authorizationDeclined }
+        if let reason = phoneSetupInterruption(await activateForSplitView("com.apple.springboard", session: session)) { return reason }
         do {
             guard try await selectLauncherItem([target.english, target.simplified, target.traditional], menu: false, session: session) else { return .unavailable }
             guard try await selectLauncherItem(["Open in Split View", "以分屏浏览打开", "以分割顯示方式打開", "以分割顯示打開"], menu: true, session: session) else { return .unavailable }
             try await Task.sleep(for: .seconds(1))
         } catch { return .unavailable }
         guard runToken == token, !Task.isCancelled else { return .stopped }
-        if (await activateForSplitView(source, session: session)).automationAuthorizationDeclined { return .authorizationDeclined }
+        if let reason = phoneSetupInterruption(await activateForSplitView(source, session: session)) { return reason }
         return await confirmSplitViewPair(expected, session: session, token: token, seconds: 35)
     }
 
@@ -1074,7 +1106,7 @@ final class ChatModel {
         var pane = "left"
         while runToken == token, !Task.isCancelled, ContinuousClock.now < deadline {
             let read = await app.runTool("look", arguments: "{\"pane\":\"\(pane)\"}", localSession: session, expectedApps: pair)
-            if read.automationAuthorizationDeclined { return .authorizationDeclined }
+            if let reason = phoneSetupInterruption(read) { return reason }
             if read.text.contains("screen: locked") { return .stopped }
             if read.text.contains("do not match the planned Split View pair") { return .differentPair }
             // Keep the initial layout so a rotation before the model's first read also triggers recovery.
@@ -1149,8 +1181,12 @@ final class ChatModel {
     /// instead; that code goes once the phone acceptance with the owner's OpenAI key has passed on pi.
     private static var direct: Bool { UserDefaults.standard.string(forKey: "chatEngine") == "direct" }
 
+    private var captureTaskID = UUID()
+
     private func began(_ engine: String, _ provider: ModelProvider, _ model: String, task: String,
-                       countedScroll: MessageScroll?, isRetry: Bool, splitViewSession: String? = nil) async {
+                       countedScroll: MessageScroll?, isRetry: Bool, splitViewSession: String? = nil) async -> UUID {
+        let taskID = UUID()
+        captureTaskID = taskID
         taskStart = Date(); toolCalls = 0; taskResult = nil; taskText = task
         countedScrollReplyQuestion = nil
         pendingCountedScroll = nil
@@ -1169,6 +1205,7 @@ final class ChatModel {
         // find_app and the task's icons see the phone's current apps.
         InstalledApps.shared.refreshSoon()
         AppLog.shared.add("chat", "task started: \(engine), \(provider.rawValue)/\(model)")
+        return taskID
     }
 
     private func finishTaskSaves(completed: Bool, stopped: Bool, token: Int) {
@@ -1332,7 +1369,7 @@ final class ChatModel {
     static var delegatedBusy: String?
 
     private func ended(_ outcome: PiLoop.Outcome, delivered youID: UUID, localTask: String? = nil) {
-        let stopped = outcome == .stopped || outcome == .authorizationDeclined
+        let stopped = outcome == .stopped || outcome == .authorizationDeclined || outcome == .manualUnlockRequired
         // The turn is over: the phone goes back to the app the task began in (Poki's chat, where the
         // reply is), or stays where it is and the reply goes out as a notification that can be answered
         // there (Advanced › When a Task Ends).
@@ -1352,6 +1389,9 @@ final class ChatModel {
                 reply = entries.reversed().lazy.compactMap { entry -> String? in if case .poki(let text) = entry.kind { return text }; return nil }.first
             case .waitingForReply: break
             case .stopped, .authorizationDeclined: add(.poki(AppLocalization.text(LocalizedStringResource("Stopped."))))
+            case .manualUnlockRequired:
+                reply = Self.manualUnlockMessage
+                add(.poki(Self.manualUnlockMessage))
             case .overTurns:
                 reply = AppLocalization.text(LocalizedStringResource("I stopped after \(Self.maxTurns) steps. Tell me how to go on."))
                 add(.poki(reply ?? ""))
@@ -1366,7 +1406,8 @@ final class ChatModel {
         finishPlan(stopped: stopped || waitingForReply)
         if stopped {
             app.chatTaskStopped()
-            if !usesSplitView { app.finishTask(switching: outcome != .authorizationDeclined, localTask: localTask) }
+            if outcome == .manualUnlockRequired { app.stopForManualUnlock(Self.manualUnlockMessage) }
+            if !usesSplitView { app.finishTask(switching: outcome == .stopped, localTask: localTask) }
             else if let localTask { app.clearTaskScreenshots(localTask: localTask) }
         } else {
             // A finished run on the Live Activity says what it came to: finish_task's summary when the
@@ -1385,6 +1426,7 @@ final class ChatModel {
         case .done: reason = nil
         case .waitingForReply: return nil
         case .stopped, .authorizationDeclined: reason = AppLocalization.text(LocalizedStringResource("The task was stopped."))
+        case .manualUnlockRequired: reason = Self.manualUnlockMessage
         case .overTurns: reason = AppLocalization.text(LocalizedStringResource("I stopped after \(Self.maxTurns) steps."))
         case .stuck: reason = stuckWords()
         case .failed(let words): reason = words
@@ -1392,6 +1434,10 @@ final class ChatModel {
         let result = TaskResult(success: verified, summary: messageScroll.summary(success: verified, reason: reason))
         recordTaskResult(result)
         return result.summary
+    }
+
+    private static var manualUnlockMessage: String {
+        AppLocalization.text(LocalizedStringResource("Poki could not confirm the unlock. Unlock your iPhone manually and check your saved passcode."))
     }
 
     /// Where the task is stuck: the app it was working in, when it is one Poki can name.
@@ -1406,7 +1452,9 @@ final class ChatModel {
     /// is sent to the model or the phone. A step under way stops before its next action; the action
     /// the phone is doing finishes, and until then the chat says Stopping, not Stopped. The next task
     /// waits for it.
-    func stop() {
+    func stop() { stop(endingAutomation: true) }
+
+    func stop(endingAutomation: Bool) {
         if isDemo { stopDemo(); return }
         guard running else { return }
         stopAsked = true
@@ -1425,6 +1473,7 @@ final class ChatModel {
         runToken += 1
         running = false
         awaitingModel = false
+        if endingAutomation { app.pauseRunner(fromOutside: true) }
         let stoppedText = finishMessageScroll(.stopped) ?? AppLocalization.text(LocalizedStringResource("Stopped."))
         guard phoneStepUnderWay else { add(.poki(stoppedText)); return }
         let stopping = ChatEntry(.poki(AppLocalization.text(LocalizedStringResource("Stopping…"))))
@@ -1487,9 +1536,9 @@ final class ChatModel {
             if messageScroll == nil { for text in turn.texts { add(.poki(text)) } }
             switch turn.ending {
             case .tools:
-                var authorizationDeclined = false
+                var phoneStop: PiLoop.Outcome?
                 for call in turn.calls {
-                    if stopped || authorizationDeclined {
+                    if stopped || phoneStop != nil {
                         client.answer(call, PokiCore.ToolAnswer(text: "Task stopped. Action not executed.", jpeg: nil, isError: true))
                         continue
                     }
@@ -1501,7 +1550,8 @@ final class ChatModel {
                     let answer = await perform(call)
                     client.answer(call, call.name == "screen_history"
                         ? HistoryCapture.validateAgentAnswer(answer, revision: revision) : answer)
-                    authorizationDeclined = answer.automationAuthorizationDeclined
+                    if answer.automationAuthorizationDeclined { phoneStop = .authorizationDeclined }
+                    if answer.manualUnlockRequired { phoneStop = .manualUnlockRequired }
                 }
                 if stopped { return false }
                 if countedScrollReplyQuestion != nil {
@@ -1509,9 +1559,9 @@ final class ChatModel {
                     finishPlan(stopped: true)
                     return false
                 }
-                if authorizationDeclined {
+                if let phoneStop {
                     stopAsked = true
-                    ended(.authorizationDeclined, delivered: youID)
+                    ended(phoneStop, delivered: youID)
                     return false
                 }
             case .again:
@@ -1582,7 +1632,7 @@ final class ChatModel {
     }
 
     private func performCall(_ call: ToolCall) async -> PokiCore.ToolAnswer {
-        guard !Task.isCancelled else { return PokiCore.ToolAnswer(text: "Task stopped. Action not executed.", jpeg: nil, isError: true) }
+        guard !PhoneOperationCancellation.stopped else { return PokiCore.ToolAnswer(text: "Task stopped. Action not executed.", jpeg: nil, isError: true) }
         toolCalls += 1
         if countedScrollReplyQuestion != nil {
             return PokiCore.ToolAnswer(text: "Waiting for the owner's reply. No action was sent.", jpeg: nil, isError: true)
@@ -1610,12 +1660,17 @@ final class ChatModel {
                 if args["finish"] as? Bool == true || actions.contains(where: { $0["launch"] != nil || $0["run"] != nil || $0["path"] != nil || $0["button"] != nil }) {
                     return splitViewRefusal("Keep both apps in place. Do not launch apps, use hardware buttons, or run skills. Finish with finish_task.")
                 }
-            case "report_plan", "finish_task", "count_messages", Harness.countedScrollReplyTool, "status", SensesContext.name: break
+            case "report_plan", "finish_task", "count_messages", Harness.countedScrollReplyTool, "status", SensesContext.name, Harness.hideLiveActivity.name: break
             default:
                 return splitViewRefusal("Use the two visible apps with look and do for this task.")
             }
         }
         switch call.name {
+        case Harness.hideLiveActivity.name:
+            guard running, !stopAsked, !Task.isCancelled else {
+                return .init(text: "Task stopped. Action not executed.", jpeg: nil, isError: true)
+            }
+            return await app.hideLiveActivityForCapture(task: .chat(captureTaskID))
         case Harness.countedScrollReplyTool:
             guard kind == .poki, messageScroll != nil, taskResult == nil,
                   let question = (args["question"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1732,12 +1787,15 @@ final class ChatModel {
                 phoneArgs["actions"] = actions
             }
             var countedDistance: Double?
-            if call.name == "do", let messageScroll, messageScroll.started, !actions.isEmpty || args["finish"] as? Bool == true {
+            if call.name == "do", args["finish"] as? Bool == true, let scroll = messageScroll {
+                return scroll.progress(error: true)
+            }
+            if call.name == "do", let messageScroll, messageScroll.started, !actions.isEmpty {
                 if messageScroll.reachedTarget || messageScroll.reachedTop || messageScroll.needsCount {
                     return messageScroll.progress(error: true)
                 }
                 let skipsReads = actions.contains { $0["run"] != nil || $0["path"] != nil }
-                if actions.count > 1 || skipsReads || args["finish"] as? Bool == true {
+                if actions.count > 1 || skipsReads {
                     return PokiCore.ToolAnswer(text: "Send one scroll at a time and verify the next screen before continuing.", jpeg: nil, isError: true)
                 }
                 if let scroll = scrolls.first {
@@ -1899,7 +1957,7 @@ final class ChatModel {
             let pane = otherRead == nil ? otherSide : side
             let read = await app.runTool("look", arguments: #"{"pane":"\#(pane)","full":true}"#,
                                          localSession: session, expectedApps: expected, localTask: "\(sessionID)#\(token)")
-            if read.automationAuthorizationDeclined { return read }
+            if read.automationAuthorizationDeclined || read.manualUnlockRequired { return read }
             guard runToken == token, !Task.isCancelled else { break }
             guard !read.isError, read.jpeg != nil, let observed = read.splitView, observed.side == pane else {
                 otherRead = nil

@@ -18,11 +18,43 @@ import PiSwiftAI
 /// start of the server's words, with the key replaced. A stream's contents (the model's words) are
 /// never kept, only how many events it had and whether it ended.
 final class CustomEndpointClient: ProviderHTTPClient, @unchecked Sendable {
+    enum TransportIssue: Equatable, Sendable {
+        case insecureHTTP, tls, reachability
+
+        init?(_ code: URLError.Code) {
+            switch code {
+            case .appTransportSecurityRequiresSecureConnection:
+                self = .insecureHTTP
+            case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected,
+                 .clientCertificateRequired:
+                self = .tls
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet,
+                 .networkConnectionLost, .cannotLoadFromNetwork:
+                self = .reachability
+            default:
+                return nil
+            }
+        }
+
+        var words: String {
+            switch self {
+            case .insecureHTTP:
+                AppLocalization.text("iOS blocked plain HTTP to this address. Use the server’s HTTPS address.")
+            case .tls:
+                AppLocalization.text("Poki couldn’t establish a secure connection. Use the hostname on the server’s certificate and check that iOS trusts it.")
+            case .reachability:
+                AppLocalization.text("Check the server address and port. If you use Tailscale, make sure it’s connected on this iPhone. Starting Poki’s local VPN can disconnect it.")
+            }
+        }
+    }
+
     struct Seen: Equatable, Sendable {
         var url: String
         var status: Int?
         var contentType: String?
         var failure: String?
+        var transportIssue: TransportIssue?
         var errorBody = ""
         var events = 0
         var repaired = 0
@@ -134,9 +166,9 @@ final class CustomEndpointClient: ProviderHTTPClient, @unchecked Sendable {
         return true
     }
 
-    /// Strips OpenAI session-cache fields and headers when an outgoing request targets a
-    /// non-official endpoint (for example, when failing over from `api.openai.com` to a
-    /// third-party backup address).
+    /// Strips OpenAI-only metadata for each non-official destination, including backups.
+    /// Chat Completions gateways may reject `store` even when they accept the rest of the
+    /// OpenAI format. Responses keeps its separate storage contract.
     static func scopedForDestination(_ request: URLRequest) -> URLRequest {
         guard !acceptsSessionCache(url: request.url) else { return request }
         var updated = request
@@ -148,9 +180,12 @@ final class CustomEndpointClient: ProviderHTTPClient, @unchecked Sendable {
             }
         }
         if let body = updated.httpBody,
-           var payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
-           payload.removeValue(forKey: "prompt_cache_key") != nil,
-           let encoded = try? JSONSerialization.data(withJSONObject: payload) {
+           var payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] {
+            let removedCacheKey = payload.removeValue(forKey: "prompt_cache_key") != nil
+            let removedStore = updated.url?.path.hasSuffix("/chat/completions") == true
+                ? payload.removeValue(forKey: "store") != nil : false
+            guard removedCacheKey || removedStore,
+                  let encoded = try? JSONSerialization.data(withJSONObject: payload) else { return updated }
             updated.httpBody = encoded
             if let fields = updated.allHTTPHeaderFields {
                 for key in fields.keys where key.lowercased() == "content-length" {
@@ -191,8 +226,7 @@ final class CustomEndpointClient: ProviderHTTPClient, @unchecked Sendable {
                 response = answer
                 break
             } catch {
-                let failure = (error as? URLError).map { "URLError \($0.code.rawValue)" } ?? String(describing: type(of: error))
-                lock.withLock { last?.failure = failure }
+                let failure = noteFailure(error)
                 if isLast || !Self.movable(error) || Task.isCancelled { throw error }
                 tried.append(Self.shown(attempt.url) + " (\(failure))")
             }
@@ -226,12 +260,23 @@ final class CustomEndpointClient: ProviderHTTPClient, @unchecked Sendable {
                     }
                     continuation.finish()
                 } catch {
+                    _ = self.noteFailure(error)
                     continuation.finish(throwing: error)
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
         return ProviderHTTPResponse(statusCode: response.statusCode, headers: response.headers, body: repairedBody)
+    }
+
+    private func noteFailure(_ error: Error) -> String {
+        let code = (error as? URLError)?.code
+        let failure = code.map { "URLError \($0.rawValue)" } ?? String(describing: type(of: error))
+        lock.withLock {
+            last?.failure = failure
+            last?.transportIssue = code.flatMap(TransportIssue.init)
+        }
+        return failure
     }
 
     private func note(_ repair: SSERepair) {
