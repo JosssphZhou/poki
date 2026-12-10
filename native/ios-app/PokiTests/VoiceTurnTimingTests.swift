@@ -519,17 +519,18 @@ final class VoiceTurnTimingTests: XCTestCase {
         let time = FakeTime()
         let entered = expectation(description: "Old tool entered")
         var release: CheckedContinuation<PhoneAnswer, Never>?
-        let (voice, getLink) = makeModel(time: time, phoneTool: { _, _ in
+        let h = makeHarness(time: time, phoneTool: { _, _ in
             await withCheckedContinuation { continuation in
                 release = continuation
                 entered.fulfill()
             }
         })
+        let voice = h.voice
         XCTAssertTrue(voice.setBridge(BridgeStub.address))
         voice.muted = true
         await voice.start(microphone: false)
         defer { release?.resume(returning: ("Old read", false, nil)); voice.stop() }
-        let link = getLink()
+        let link = h.link
         link.play(["type": "session.created"])
         voice.say(pcm24k: Data(repeating: 0, count: 1_200))
         link.play(
