@@ -6,7 +6,7 @@ import XCTest
 
 @MainActor
 final class PokiMenuTests: XCTestCase {
-    private var window: UIWindow?
+    private let host = TestWindowHost()
     private var hostLocalization: HostLocalizationSnapshot!
     private var storage: IsolatedTestStorage!
 
@@ -17,8 +17,7 @@ final class PokiMenuTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        window?.isHidden = true
-        window = nil
+        host.hide()
         hostLocalization.restore()
         hostLocalization.assertUnchanged()
         if let storage {
@@ -28,7 +27,7 @@ final class PokiMenuTests: XCTestCase {
     }
 
     func testMountingClosedMenusDoesNotProbeTheAccountStore() throws {
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage.storage)
+        let app = TestAppFactory.makeApp(storage: storage.storage)
         ModelKeys.setSelectedProvider(.chatgpt, in: storage.storage)
         let directory = storage.codexHome
         for index in 0..<3 {
@@ -36,12 +35,13 @@ final class PokiMenuTests: XCTestCase {
                 try FileManager.default.removeItem(at: directory)
             }
             let identifier = "closed-menu-\(index)"
-            let window = try show(
+            let window = try host.show(
                 PokiMenu(openModel: {}, accessibilityIdentifier: identifier) { Text("Poki") }
-                    .environment(app)
+                    .environment(app),
+                accessibilityEnabled: false
             )
-            settle { self.menuButton(in: window, identifier: identifier)?.menu != nil }
-            XCTAssertNotNil(menuButton(in: window, identifier: identifier)?.menu)
+            TestWindowHost.settle { TestMenuInspector.menuButton(in: window, identifier: identifier)?.menu != nil }
+            XCTAssertNotNil(TestMenuInspector.menuButton(in: window, identifier: identifier)?.menu)
             // Looking up this account recreates its home before querying the keychain.
             XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path),
                            "Mounting closed menu \(index) probed the account store")
@@ -51,13 +51,16 @@ final class PokiMenuTests: XCTestCase {
     }
 
     func testReopeningMenuReusesAvailabilityUntilTheKeyChanges() throws {
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage.storage)
+        let app = TestAppFactory.makeApp(storage: storage.storage)
         let identifier = "account-menu"
-        let window = try show(PokiMenu(openModel: {}, accessibilityIdentifier: identifier) { Text("Poki") }.environment(app))
-        settle { self.menuButton(in: window, identifier: identifier) != nil }
-        let button = try XCTUnwrap(menuButton(in: window, identifier: identifier))
+        let window = try host.show(
+            PokiMenu(openModel: {}, accessibilityIdentifier: identifier) { Text("Poki") }.environment(app),
+            accessibilityEnabled: false
+        )
+        TestWindowHost.settle { TestMenuInspector.menuButton(in: window, identifier: identifier) != nil }
+        let button = try XCTUnwrap(TestMenuInspector.menuButton(in: window, identifier: identifier))
         func modelItem() throws -> String? {
-            flattenMenuElements(try openedMenu(on: button)).compactMap(\.accessibilityIdentifier)
+            TestMenuInspector.flatten(try TestMenuInspector.openedMenu(on: button)).compactMap(\.accessibilityIdentifier)
                 .first { $0 == "status.model" || $0 == "status.addModel" }
         }
         XCTAssertEqual(try modelItem(), "status.addModel")
@@ -73,9 +76,9 @@ final class PokiMenuTests: XCTestCase {
     }
 
     func testHomeBearMenuAnchorsBelowAvatarWithoutCoveringFace() throws {
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage.storage)
+        let app = TestAppFactory.makeApp(storage: storage.storage)
         let bearPlace = CGRect(x: 161, y: 260, width: 80, height: 80)
-        let window = try show(
+        let window = try host.show(
             PokiFlight(
                 status: PokiStatus(.ready),
                 home: true,
@@ -86,12 +89,13 @@ final class PokiMenuTests: XCTestCase {
                 openCustomization: {}
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .environment(app)
+            .environment(app),
+            accessibilityEnabled: false
         )
 
-        settle { self.menuButton(in: window, identifier: "home.poki") != nil }
+        TestWindowHost.settle { TestMenuInspector.menuButton(in: window, identifier: "home.poki") != nil }
         let button = try XCTUnwrap(
-            menuButton(in: window, identifier: "home.poki"),
+            TestMenuInspector.menuButton(in: window, identifier: "home.poki"),
             "Home bear avatar must host a native UIButton menu trigger so its attachment point can anchor below the bear."
         )
         XCTAssertTrue(button.showsMenuAsPrimaryAction)
@@ -133,13 +137,13 @@ final class PokiMenuTests: XCTestCase {
     }
 
     func testHomeBearMenuPreservesItemsActionsAndAccessibilityIdentifiers() throws {
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage.storage)
+        let app = TestAppFactory.makeApp(storage: storage.storage)
         app.approvalMode = .confirm
         var openedModel = 0
         var openedCustomization = 0
 
         let bearPlace = CGRect(x: 161, y: 260, width: 80, height: 80)
-        let window = try show(
+        let window = try host.show(
             PokiFlight(
                 status: PokiStatus(.ready),
                 home: true,
@@ -150,13 +154,14 @@ final class PokiMenuTests: XCTestCase {
                 openCustomization: { openedCustomization += 1 }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .environment(app)
+            .environment(app),
+            accessibilityEnabled: false
         )
 
-        settle { self.menuButton(in: window, identifier: "home.poki")?.menu != nil }
-        let button = try XCTUnwrap(menuButton(in: window, identifier: "home.poki"))
-        let menu = try openedMenu(on: button)
-        let elements = flattenMenuElements(menu)
+        TestWindowHost.settle { TestMenuInspector.menuButton(in: window, identifier: "home.poki")?.menu != nil }
+        let button = try XCTUnwrap(TestMenuInspector.menuButton(in: window, identifier: "home.poki"))
+        let menu = try TestMenuInspector.openedMenu(on: button)
+        let elements = TestMenuInspector.flatten(menu)
 
         let modelElement = elements.first {
             $0.accessibilityIdentifier == "status.model" || $0.accessibilityIdentifier == "status.addModel"
@@ -176,7 +181,7 @@ final class PokiMenuTests: XCTestCase {
         XCTAssertEqual(approvalSection.title, AppLocalization.text(ApprovalCopy.alwaysConfirm))
         XCTAssertTrue(approvalSection.title.contains("full screen details are unavailable"), approvalSection.title)
         XCTAssertTrue(approvalSection.title.contains("matching deletions"), approvalSection.title)
-        let approvalActions = flattenMenuElements(approvalsMenu).compactMap { $0 as? UIAction }
+        let approvalActions = TestMenuInspector.flatten(approvalsMenu).compactMap { $0 as? UIAction }
         XCTAssertEqual(approvalActions.count, ApprovalClassifier.Mode.allCases.count)
         let offAction = try XCTUnwrap(approvalActions.first { $0.title == ApprovalClassifier.Mode.off.title })
         offAction.performWithSender(nil, target: nil)
@@ -189,15 +194,16 @@ final class PokiMenuTests: XCTestCase {
         outfitsAction.performWithSender(nil, target: nil)
         XCTAssertEqual(openedCustomization, 1)
 
+        XCTAssertTrue(app.supportsAutoUnlock, "Automatic Unlock should be available on iPhone without a testing switch")
         let hasAutoUnlock = elements.contains { $0.accessibilityIdentifier == "status.autoUnlock" }
-        XCTAssertEqual(hasAutoUnlock, app.supportsAutoUnlock)
+        XCTAssertFalse(hasAutoUnlock, "Automatic Unlock lives only in Settings › Safety and Access, not in Poki's status menu")
     }
 
     func testHomeBearMenuWithConfiguredModelExposesStatusModelSubmenu() throws {
         try ModelKeys.saveCustom(address: "http://127.0.0.1:8765/v1", model: "poki-test-model", typedKey: "", storage: storage.storage)
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage.storage)
+        let app = TestAppFactory.makeApp(storage: storage.storage)
         let bearPlace = CGRect(x: 161, y: 260, width: 80, height: 80)
-        let window = try show(
+        let window = try host.show(
             PokiFlight(
                 status: PokiStatus(.ready),
                 home: true,
@@ -208,20 +214,21 @@ final class PokiMenuTests: XCTestCase {
                 openCustomization: {}
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .environment(app)
+            .environment(app),
+            accessibilityEnabled: false
         )
 
-        settle { self.menuButton(in: window, identifier: "home.poki")?.menu != nil }
-        let button = try XCTUnwrap(menuButton(in: window, identifier: "home.poki"))
-        let menu = try openedMenu(on: button)
-        let elements = flattenMenuElements(menu)
+        TestWindowHost.settle { TestMenuInspector.menuButton(in: window, identifier: "home.poki")?.menu != nil }
+        let button = try XCTUnwrap(TestMenuInspector.menuButton(in: window, identifier: "home.poki"))
+        let menu = try TestMenuInspector.openedMenu(on: button)
+        let elements = TestMenuInspector.flatten(menu)
 
         let modelMenu = try XCTUnwrap(
             elements.first(where: { $0.accessibilityIdentifier == "status.model" }) as? UIMenu,
             "Expected status.model submenu when a model is configured"
         )
         XCTAssertEqual(modelMenu.subtitle, ModelKeys.selectedModelName(in: storage.storage))
-        let modelActions = flattenMenuElements(modelMenu).compactMap { $0 as? UIAction }
+        let modelActions = TestMenuInspector.flatten(modelMenu).compactMap { $0 as? UIAction }
         XCTAssertTrue(modelActions.contains { $0.title == "poki-test-model" && $0.state == .on })
     }
 
@@ -247,18 +254,19 @@ final class PokiMenuTests: XCTestCase {
     }
 
     func testVoiceHeaderMenuAnchorsBelowAvatar() throws {
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage.storage)
-        let window = try show(
+        let app = TestAppFactory.makeApp(storage: storage.storage)
+        let window = try host.show(
             VStack(spacing: 0) {
                 MessageListHeader(dark: true, openModel: {})
                 Spacer()
             }
-            .environment(app)
+            .environment(app),
+            accessibilityEnabled: false
         )
 
-        settle { self.menuButton(in: window, identifier: "chat.header.details") != nil }
+        TestWindowHost.settle { TestMenuInspector.menuButton(in: window, identifier: "chat.header.details") != nil }
         let button = try XCTUnwrap(
-            menuButton(in: window, identifier: "chat.header.details"),
+            TestMenuInspector.menuButton(in: window, identifier: "chat.header.details"),
             "Voice header must host a native UIButton menu trigger anchored below the avatar header."
         )
         let configuration = UIContextMenuConfiguration(identifier: nil, previewProvider: nil, actionProvider: nil)
@@ -274,8 +282,8 @@ final class PokiMenuTests: XCTestCase {
     }
 
     func testChatTopBarCapsulePreservesDetailsAccessibilityIdentifier() throws {
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage.storage)
-        let window = try show(
+        let app = TestAppFactory.makeApp(storage: storage.storage)
+        let window = try host.show(
             PokiHead(
                 status: PokiStatus(.ready),
                 home: false,
@@ -284,20 +292,19 @@ final class PokiMenuTests: XCTestCase {
                 openCustomization: {}
             )
             .environment(app)
-            .environment(\.accessibilityEnabled, true)
         )
 
-        settle { self.hasAccessibilityIdentifier("chat.header.details", in: window) }
-        XCTAssertTrue(hasAccessibilityIdentifier("chat.header.details", in: window))
+        TestWindowHost.settle { TestAccessibility.element(identifier: "chat.header.details", in: window) != nil }
+        XCTAssertTrue(TestAccessibility.element(identifier: "chat.header.details", in: window) != nil)
     }
 
     /// The name pill in a conversation opens Poki's menu through the native button, whose opening is
     /// seen, so opening it there retires the hint on the home page as the picture does (a SwiftUI
     /// `Menu`'s tap gesture never fired on iOS 27.3).
     func testChatNamePillOpeningRunsTheMenusOpenAction() throws {
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage.storage)
+        let app = TestAppFactory.makeApp(storage: storage.storage)
         var opened = 0
-        let window = try show(
+        let window = try host.show(
             PokiHead(
                 status: PokiStatus(.ready),
                 home: false,
@@ -305,85 +312,18 @@ final class PokiMenuTests: XCTestCase {
                 openDetails: { opened += 1 },
                 openCustomization: {}
             )
-            .environment(app)
+            .environment(app),
+            accessibilityEnabled: false
         )
 
-        settle { self.menuButton(in: window, identifier: "chat.header.details") != nil }
+        TestWindowHost.settle { TestMenuInspector.menuButton(in: window, identifier: "chat.header.details") != nil }
         let button = try XCTUnwrap(
-            menuButton(in: window, identifier: "chat.header.details"),
+            TestMenuInspector.menuButton(in: window, identifier: "chat.header.details"),
             "The name pill must host the native menu button, whose opening calls onOpen."
         )
         XCTAssertNotNil(button.menu)
         let configuration = UIContextMenuConfiguration(identifier: nil, previewProvider: nil, actionProvider: nil)
         button.contextMenuInteraction(UIContextMenuInteraction(delegate: button), willDisplayMenuFor: configuration, animator: nil)
         XCTAssertEqual(opened, 1)
-    }
-
-    private func show(_ view: some View) throws -> UIWindow {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.frame = scene.screen.bounds
-        window.rootViewController = UIHostingController(rootView: view)
-        window.makeKeyAndVisible()
-        self.window = window
-        return window
-    }
-
-    private func settle(for seconds: TimeInterval = 2, until done: () -> Bool) {
-        let end = Date().addingTimeInterval(seconds)
-        while !done(), Date() < end {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-    }
-
-    private func menuButton(in root: UIView, identifier: String) -> UIButton? {
-        if let button = root as? UIButton,
-           button.showsMenuAsPrimaryAction,
-           button.accessibilityIdentifier == identifier {
-            return button
-        }
-        for subview in root.subviews {
-            if let found = menuButton(in: subview, identifier: identifier) { return found }
-        }
-        return nil
-    }
-
-    private func openedMenu(on button: UIButton) throws -> UIMenu {
-        let interaction = try XCTUnwrap(button.contextMenuInteraction)
-        _ = try XCTUnwrap(button.contextMenuInteraction(interaction, configurationForMenuAtLocation: .zero))
-        return try XCTUnwrap(button.menu)
-    }
-
-    private func flattenMenuElements(_ menu: UIMenu) -> [UIMenuElement] {
-        var result: [UIMenuElement] = []
-        for child in menu.children {
-            result.append(child)
-            if let submenu = child as? UIMenu {
-                result.append(contentsOf: flattenMenuElements(submenu))
-            }
-        }
-        return result
-    }
-
-    private func hasAccessibilityIdentifier(_ identifier: String, in root: NSObject) -> Bool {
-        var pending = [root]
-        var visited = Set<ObjectIdentifier>()
-        let selector = NSSelectorFromString("accessibilityIdentifier")
-        while let item = pending.popLast() {
-            guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
-            let id = item.responds(to: selector) ? item.perform(selector)?.takeUnretainedValue() as? String : nil
-            if id == identifier { return true }
-            if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
-            if let children = item.accessibilityElements {
-                pending.append(contentsOf: children.compactMap { $0 as? NSObject })
-            }
-            let count = item.accessibilityElementCount()
-            if count > 0 && count < 1000 {
-                for index in 0..<count {
-                    if let child = item.accessibilityElement(at: index) as? NSObject { pending.append(child) }
-                }
-            }
-        }
-        return false
     }
 }

@@ -248,11 +248,10 @@ final class LiveActivityTests: XCTestCase {
     }
 
     func testCaptureHideWaitsForPendingQuestion() async throws {
-        let defaults = UserDefaults.standard
-        let saved = defaults.object(forKey: ActivityController.capturePermissionKey)
-        defaults.set(true, forKey: ActivityController.capturePermissionKey)
-        defer { defaults.set(saved, forKey: ActivityController.capturePermissionKey) }
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: FakeAutomation())
+        let snapshot = DefaultsSnapshot(keys: [ActivityController.capturePermissionKey])
+        UserDefaults.standard.set(true, forKey: ActivityController.capturePermissionKey)
+        defer { snapshot.restore() }
+        let app = TestAppFactory.makeApp(automation: FakeAutomation())
         app.chatQuestionAsked(id: "capture-question", text: "Which app?")
         defer { app.chatQuestionEnded(id: "capture-question", answered: true) }
         let answer = await app.hideLiveActivityForCapture(task: .chat(UUID()))
@@ -523,17 +522,15 @@ final class LiveActivityTests: XCTestCase {
     private func withSessionApp(
         _ test: (AppModel, @escaping () -> [Activity<PokiActivityAttributes>]) async throws -> Void
     ) async throws {
-        let defaults = UserDefaults.standard
-        let keys = ["relayAddress", "relayEnabled", "wantsOn", ActivityController.capturePermissionKey]
-        let saved = keys.map { defaults.object(forKey: $0) }
+        let snapshot = DefaultsSnapshot(keys: ["relayAddress", "relayEnabled", "wantsOn", ActivityController.capturePermissionKey])
         let setup = SetupState.load()
         let existingIDs = Set(Activity<PokiActivityAttributes>.activities.map(\.id))
         let automation = FakeAutomation()
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: automation)
+        let app = TestAppFactory.makeApp(automation: automation)
         defer {
             automation.answer(nil)
             if app.sessionOn { app.stopSession() }
-            for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) }
+            snapshot.restore()
             setup.save()
         }
         app.loopback.simulate(.working(ms: 9))
@@ -841,7 +838,7 @@ final class LiveActivityTests: XCTestCase {
                     "profile_expires_at": Int64(Date().addingTimeInterval(7 * 86_400).timeIntervalSince1970),
                     "prepared_at": Int64(Date().timeIntervalSince1970),
                 ]
-                try JSONSerialization.data(withJSONObject: manifest).write(to: readyDir.appendingPathComponent("manifest.json"))
+                try TestJSON.encodeObject(manifest).write(to: readyDir.appendingPathComponent("manifest.json"))
 
                 let hold = try LocalPortHold()
                 poki_set_remote_pairing_port(hold.port)
@@ -933,18 +930,16 @@ final class LiveActivityTests: XCTestCase {
     func testNonDynamicIslandApprovalIntentResolvesBeforeReturningAndSchedulesFallbackNotice() async throws {
         try await withFinishWindow(dynamicIsland: false) {
             InProcessWDA.gate.withLock { $0 = InProcessWDA.OpenGate() }
-            let defaults = UserDefaults.standard
-            let keys = ["relayAddress", "relayEnabled", "wantsOn", ApprovalClassifier.modeKey]
-            let saved = keys.map { defaults.object(forKey: $0) }
+            let snapshot = DefaultsSnapshot(keys: ["relayAddress", "relayEnabled", "wantsOn", ApprovalClassifier.modeKey])
             let setup = SetupState.load()
             let automation = FakeAutomation()
             // Ordinary-page Delete is allowed under ESP-1328; use a payment button so approval always triggers.
             let transport = SessionScreenTransport(session: automation, screenLabel: { "Pay" })
-            let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: automation, transport: transport)
+            let app = TestAppFactory.makeApp(automation: automation, transport: transport)
             defer {
                 automation.answer(nil)
                 if app.sessionOn { app.stopSession() }
-                for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) }
+                snapshot.restore()
                 setup.save()
             }
             UserDefaults.standard.set(ApprovalClassifier.Mode.confirm.rawValue, forKey: ApprovalClassifier.modeKey)
@@ -1017,13 +1012,11 @@ final class LiveActivityTests: XCTestCase {
             return session
         }
         Self.runningSession?.stop()
-        let defaults = UserDefaults.standard
-        let keys = ["relayAddress", "relayEnabled", "wantsOn"]
-        let saved = keys.map { defaults.object(forKey: $0) }
+        let snapshot = DefaultsSnapshot(keys: ["relayAddress", "relayEnabled", "wantsOn"])
         let setup = SetupState.load()
         let existingIDs = Set(Activity<PokiActivityAttributes>.activities.map(\.id))
         let automation = FakeAutomation()
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: automation)
+        let app = TestAppFactory.makeApp(automation: automation)
         app.loopback.simulate(.working(ms: 9))
         app.setup.loopback = .proxy
         XCTAssertTrue(app.setRelay("https://relay.invalid"))
@@ -1032,7 +1025,7 @@ final class LiveActivityTests: XCTestCase {
         await app.chatTaskBegan()
         let session = RunningSession(app: app, existingIDs: existingIDs) {
             automation.answer(nil)
-            for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) }
+            snapshot.restore()
             setup.save()
         }
         Self.runningSession = session

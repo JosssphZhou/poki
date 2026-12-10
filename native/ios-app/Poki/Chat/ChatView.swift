@@ -69,6 +69,7 @@ struct ChatView: View {
     @State private var restarts = 0
     /// The page's height, for how far your first words rise.
     @State private var pageHeight: CGFloat = 0
+    @State private var shownCache = ShownEntriesCache()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.coveredByDrawer) private var coveredByDrawer
@@ -93,7 +94,7 @@ struct ChatView: View {
 
     /// The conversation without the greeting's lines, which the home page said itself.
     private var shown: [ChatEntry] {
-        Self.transcriptEntries(chat.entries, revealed: searchJump?.entryID ?? revealedSearchEntryID)
+        shownCache.entries(from: chat.entries, revealed: searchJump?.entryID ?? revealedSearchEntryID)
     }
 
     private static func containsSearchEntry(_ entries: [ChatEntry], id: UUID?) -> Bool {
@@ -237,13 +238,14 @@ struct ChatView: View {
                                       scrollReplyQuestion = nil
                                       chat.send(text, attachments: attachments, replyingTo: reply)
                                   }, stop: chat.stop, openVoice: openVoice, openChatGPTSignIn: openChatGPTSignIn, openVoiceKey: openVoiceKey,
-                                  openModel: openModel, noticeHeight: max(120, pageHeight * 0.6))
+                                  openModel: openModel, onDraftActivityChanged: { chat.setDraftActivity($0) },
+                                  noticeHeight: max(120, pageHeight * 0.6))
                     .logStartupAppearance(.composer)
             }
             .padding(.horizontal, 18).padding(.top, 6).padding(.bottom, 10)
             .frame(maxWidth: 720) }
         }
-        .background { HomeBackdrop(home: home, working: busy, frozen: bare) }
+        .background { HomeBackdrop(home: home, working: busy, frozen: bare, paused: writing) }
         .overlayPreferenceValue(PicturePlaceKey.self) { anchors in
             GeometryReader { proxy in
                 if !bare {
@@ -261,12 +263,12 @@ struct ChatView: View {
             }
             .animation(TalkMotion.glow, value: voice.talkState)
         }
+        #if DEBUG
+        .overlay(alignment: .top) { ComposerDraftCleanupControl() }
+        #endif
         // The bear says hi as a talk begins.
         .onChange(of: voice.isOn) { _, on in if on { pokes += 1 } }
         .onChange(of: writing) { _, focused in if focused { model.prepareForTask() } }
-        .onChange(of: draft.wrappedValue) { _, text in
-            chat.setDraftActivity(!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { pageHeight = $0 }
         .animation(.snappy, value: voice.isOn)
         .animation(.snappy, value: model.approvals.first?.id)
@@ -738,6 +740,26 @@ struct TranscriptLayout {
     }
 }
 
+/// Caches the filtered transcript array so identical `chat.entries` buffers preserve array identity
+/// and keep `TranscriptLayoutCache.isTriviallyIdentical` hitting across unrelated view updates.
+final class ShownEntriesCache {
+    private var source: [ChatEntry] = []
+    private var revealed: UUID?
+    private var hasCached = false
+    private var cached: [ChatEntry] = []
+
+    func entries(from entries: [ChatEntry], revealed: UUID?) -> [ChatEntry] {
+        if hasCached, self.revealed == revealed, source.isTriviallyIdentical(to: entries) {
+            return cached
+        }
+        source = entries
+        self.revealed = revealed
+        hasCached = true
+        cached = ChatView.transcriptEntries(entries, revealed: revealed)
+        return cached
+    }
+}
+
 private final class TranscriptLayoutCache {
     private var entries: [ChatEntry] = []
     private var cached = TranscriptLayout([])
@@ -795,6 +817,13 @@ struct ChatTranscript<Footer: View>: View {
 
     @State private var position = ScrollPosition(idType: UUID.self)
     @State private var follow = ChatFollow.newest
+    @State private var visibleSearchEntries: Set<UUID> = []
+    @State private var finishedSearchJump: UUID?
+
+    private var seekingSearchEntry: Bool {
+        guard let jump else { return false }
+        return finishedSearchJump != jump.requestID
+    }
 
     private var tracksScroll: Bool { !entries.isEmpty || typing || canRetry || live || Footer.self != EmptyView.self }
 
@@ -857,10 +886,16 @@ struct ChatTranscript<Footer: View>: View {
         // nothing moves under you (ESP-468). The bottom anchor alone did neither: a new conversation,
         // still shorter than the screen, stayed at its top while the keyboard and the approval card
         // covered its task card, and a reader further up was dragged down by every reply.
-        .defaultScrollAnchor(tracksScroll && follow != .reading ? .bottom : nil, for: .sizeChanges)
+        .defaultScrollAnchor(tracksScroll && follow != .reading && !seekingSearchEntry ? .bottom : nil, for: .sizeChanges)
+        .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.1) { ids in
+            visibleSearchEntries = Set(ids)
+        }
         .onScrollGeometryChange(for: ChatFollow.Frame.self, of: ChatFollow.Frame.init) { old, new in
             scrollGeometry.frame = new
-            guard tracksScroll else { return }
+            // The keyboard and navigation transition can resize the transcript
+            // while an exact-message jump is still settling. Do not follow the
+            // bottom in competition with that one-shot request.
+            guard tracksScroll, !seekingSearchEntry else { return }
             let next = follow.after(old, new)
             follow = next.follow
             if next.scroll { scrollToBottom(in: new) }
@@ -868,19 +903,41 @@ struct ChatTranscript<Footer: View>: View {
         // Your finger stops the chat on its way down to the newest: from there on you are reading.
         .onScrollPhaseChange { _, phase, context in
             guard tracksScroll else { return }
+            if phase == .interacting, seekingSearchEntry, let jump {
+                // Once the reader takes over, never fight their gesture.
+                finishedSearchJump = jump.requestID
+                follow = .reading
+                return
+            }
             if phase == .interacting, follow == .reaching, !ChatFollow.Frame(context.geometry).atEnd { follow = .reading }
         }
         .task(id: jump) {
             // Only read the exact saved entry; never create or send a new action.
             guard let jump, entries.contains(where: { $0.id == jump.entryID }) else { return }
             await Task.yield()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, finishedSearchJump != jump.requestID else { return }
             follow = .reading
-            position.scrollTo(id: jump.entryID, anchor: .center)
-            onSearchJumpApplied(jump.requestID)
+            // SwiftUI can accept scrollTo before the new transcript is laid out.
+            // Confirm the real target enters the viewport before acknowledging
+            // the jump, with bounded retries only during the transition.
+            for _ in 0..<12 {
+                guard !Task.isCancelled, finishedSearchJump != jump.requestID else { return }
+                position.scrollTo(id: jump.entryID, anchor: .center)
+                do { try await Task.sleep(for: .milliseconds(125)) }
+                catch { return }
+                guard !Task.isCancelled, finishedSearchJump != jump.requestID else { return }
+                if visibleSearchEntries.contains(jump.entryID) {
+                    finishedSearchJump = jump.requestID
+                    onSearchJumpApplied(jump.requestID)
+                    return
+                }
+            }
+            // Leave the request unacknowledged if the target never appeared.
+            // Stop retrying so normal reading and subsequent sends still work.
+            finishedSearchJump = jump.requestID
         }
         .onChange(of: layout.lastSent) { _, sent in
-            if sent != nil { toNewest(animated: false) }
+            if sent != nil, !seekingSearchEntry { toNewest(animated: false) }
         }
         // Reserve the scroll-to-bottom button's height in the bottom bar while reading back so it
         // never sits over a result card's action button.
@@ -1502,7 +1559,8 @@ struct ComposerInputView: View {
     /// Settings, where the OpenAI key that Talk with Poki needs is added (or Live Voice turned on).
     var openVoiceKey: () -> Void = {}
     var openModel: () -> Void = {}
-    @State private var taskSettings: ComposerTaskSettings.Kind?
+    var onDraftActivityChanged: ((Bool) -> Void)? = nil
+    @State private var taskSettings = ComposerTaskSettings.Kind.simulatorPreview
     @State private var modelPreviewSelection = ComposerTaskSettings.ModelSelection.simulatorPreview
     @State private var resumeEditing: Bool = false
     @State private var showModelSetupAfterDismiss = false
@@ -1564,8 +1622,6 @@ struct ComposerInputView: View {
     @ScaledMetric(relativeTo: .body) private var fieldHeight = 112.0
 
     private var buttonDiameter: CGFloat { min(56, max(36, scaledButtonDiameter)) }
-    /// The approval icons in the model sheet, as large as the composer's glyphs.
-    private var shortcutGlyphSide: CGFloat { buttonHitSide / 2 }
     private var buttonHitSide: CGFloat { max(44, buttonDiameter) }
     private var controlInset: CGFloat { min(8, max(4, scaledControlInset)) }
     private var controlSpacing: CGFloat { min(12, max(6, scaledControlSpacing)) }
@@ -1594,11 +1650,11 @@ struct ComposerInputView: View {
 
     /// Talk with Poki with no voice key (or Live Voice off): what it is missing, and where to add it.
     private func postVoiceKeyNotice() {
-        let off = ModelKeys.hasKey(.openai) && VoiceDirect.account == nil
+        let off = (ModelKeys.hasKey(.openai) || ModelKeys.hasKey(.gemini)) && VoiceDirect.account == nil
         notices.post(Notice(id: Self.voiceKeyNotice, style: .warning,
                             title: AppLocalization.text(off ? LocalizedStringResource("Live Voice Is Off") : LocalizedStringResource("No Voice Key Set Up")),
                             message: AppLocalization.text(off ? LocalizedStringResource("Turn it on in Settings. Dictate works without it.")
-                                                              : LocalizedStringResource("Talk needs an OpenAI key. Dictate works without one.")),
+                                                              : LocalizedStringResource("Talk needs ChatGPT, an OpenAI key, or a Gemini key. Dictate works without one.")),
                             actionTitle: AppLocalization.text(off ? LocalizedStringResource("Open Settings") : LocalizedStringResource("Add Key"))),
                      action: { needsKey = false; openVoiceKey() }, onDismiss: { needsKey = false })
     }
@@ -1704,8 +1760,7 @@ struct ComposerInputView: View {
             .coordinateSpace(.named("composer"))
             .animation(.snappy(duration: 0.22), value: mentions.query == nil)
             .sheet(item: $taskSettings, onDismiss: finishTaskSettings) { kind in
-                ComposerTaskSettings(kind: kind, approvalIconSize: shortcutGlyphSide,
-                                     previewSelection: $modelPreviewSelection) {
+                ComposerTaskSettings(kind: kind, previewSelection: $modelPreviewSelection) {
                     showModelSetupAfterDismiss = true
                     resumeEditing = false
                     taskSettings = nil
@@ -1730,6 +1785,7 @@ struct ComposerInputView: View {
         .onChange(of: talking) { _, talking in if talking { focused = false; needsKey = false } }
         // A suggestion picked or a task starting puts the key's message away.
         .onChange(of: input) { _, text in if !text.isEmpty, !dictation.on { needsKey = false } }
+        .onChange(of: hasText, initial: true) { _, active in onDraftActivityChanged?(active) }
         // The keyboard asked for (a suggestion, New Conversation) while the talk's bar stands in the
         // field's place has no field to go to; over the key's message it brings the field back.
         .onChange(of: focused) { _, now in
@@ -1813,12 +1869,14 @@ struct ComposerInputView: View {
             )
         }
         .onChange(of: conversationID) {
+            sent = nil
             resumeEditing = false
             taskSettings = nil
             withAnimation(.snappy) { attachmentDraft.reset() }
             problem = nil
         }
         .onChange(of: restarts) {
+            sent = nil
             resumeEditing = false
             taskSettings = nil
             let hadDraft = !input.isEmpty || !attachments.isEmpty
@@ -2251,8 +2309,15 @@ struct ComposerInputView: View {
         sent = (text, Date())
         input = ""
         // Once more after the keyboard has settled, for a commit that arrives in pieces.
+        // A new conversation or another send owns a different draft by then.
+        let generation = attachmentDraft.generation
         Task { @MainActor in
+            #if DEBUG
+            await ComposerDraftUITestFixture.cleanup.wait()
+            defer { ComposerDraftUITestFixture.cleanup.finished = true }
+            #endif
             try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, attachmentDraft.generation == generation else { return }
             if input == text { input = "" }
         }
     }
@@ -2363,7 +2428,7 @@ struct LiveVoiceTranscript: View {
     var body: some View {
         if voice.isOn || !voice.lines.isEmpty {
             let lines = voice.lines
-            VStack(spacing: 4) {
+            LazyVStack(spacing: 4) {
                 Label(voice.isOn ? LocalizedStringKey("Talk with Poki") : LocalizedStringKey("Voice conversation"), systemImage: "waveform")
                     .font(.allo(.caption, .medium)).foregroundStyle(ChatColor.secondary)
                     .padding(.top, 12).padding(.bottom, 4).frame(maxWidth: .infinity)
@@ -2382,7 +2447,7 @@ struct LiveVoiceTranscript: View {
                     MessageBubble(direction: .outgoing, text: AppLocalization.text(LocalizedStringResource("Listening…")), tail: true).opacity(hearing)
                 }
             }
-            .animation(PlanMotion.enter, value: voice.lines)
+            .animation(PlanMotion.enter, value: voice.lines.count)
         }
     }
 }

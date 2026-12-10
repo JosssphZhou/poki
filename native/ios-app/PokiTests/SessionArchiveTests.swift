@@ -5,20 +5,17 @@ import XCTest
 /// before it in the archive, once, and archiving keeps every line.
 @MainActor
 final class SessionArchiveTests: XCTestCase {
-    private var folder: URL!
-    private var defaults: UserDefaults!
-    private let suite = "SessionArchiveTests"
+    private var env: IsolatedDefaultsSuite!
+    private var folder: URL { env.folder! }
+    private var defaults: UserDefaults { env.defaults }
 
     override func setUp() async throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("SessionArchiveTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        UserDefaults().removePersistentDomain(forName: suite)
-        defaults = UserDefaults(suiteName: suite)
+        env = try IsolatedDefaultsSuite(prefix: "SessionArchiveTests", withFolder: true)
     }
 
     override func tearDown() async throws {
-        try? FileManager.default.removeItem(at: folder)
-        UserDefaults().removePersistentDomain(forName: suite)
+        env?.tearDown()
+        env = nil
     }
 
     /// A session as an earlier version wrote it: no archived field.
@@ -34,11 +31,53 @@ final class SessionArchiveTests: XCTestCase {
                                    entries: lines.enumerated().map { ChatEntry($0.offset.isMultiple(of: 2) ? .you($0.element, delivered: true) : .poki($0.element)) },
                                    calls: [])
         session.archived = archived
-        try JSONEncoder().encode(session).write(to: folder.appendingPathComponent("\(id).json"))
+        try TestJSON.writeEncoded(session, to: folder.appendingPathComponent("\(id).json"))
         return session
     }
 
     private func launch() -> SessionStore { SessionStore(folder: folder, defaults: defaults) }
+
+    func testLateStopInvalidatesSearchWithoutChangingConversationOrder() throws {
+        defaults.set(true, forKey: SessionStore.archivedEarlierKey)
+        let saved = try save("stopped-search", lines: ["Find the museum", "Stopping…"],
+                             updated: Date(timeIntervalSinceReferenceDate: 800_000_000))
+        let store = launch()
+        let entry = try XCTUnwrap(saved.entries.last)
+        let before = store.searchRevision
+        let oldSnapshot = ConversationSearchIndex.snapshot(in: store.ordered)
+        XCTAssertEqual(ConversationSearchIndex.search(oldSnapshot, query: "Stopping").first?.entryID, entry.id)
+
+        store.finishStopping(entry.id, in: saved.id, text: "Stopped.")
+        XCTAssertNotEqual(store.searchRevision, before)
+        let current = try XCTUnwrap(store.session(saved.id))
+        XCTAssertEqual(current.updated, saved.updated, "Finishing an old stop must not move the conversation")
+        XCTAssertEqual(current.entries.map(\.id), saved.entries.map(\.id))
+        let newSnapshot = ConversationSearchIndex.snapshot(in: store.ordered)
+        XCTAssertTrue(ConversationSearchIndex.search(newSnapshot, query: "Stopping").isEmpty)
+        XCTAssertEqual(ConversationSearchIndex.search(newSnapshot, query: "Stopped").first?.entryID, entry.id)
+        store.flush()
+    }
+
+    func testVoiceSearchTargetSurvivesTranscriptSaveAndReload() throws {
+        defaults.set(true, forKey: SessionStore.archivedEarlierKey)
+        let store = launch()
+        let started = Date()
+        let first = VoiceLine(role: .you, text: "Find the lighthouse")
+        let second = VoiceLine(role: .poki, text: "I'll look for it.")
+        store.save(voice: "voice-search", started: started, lines: [first], live: true)
+        let initial = try XCTUnwrap(store.session("voice-search"))
+        let hits = ConversationSearchIndex.search(ConversationSearchIndex.snapshot(in: [initial]), query: "lighthouse")
+        let target = try XCTUnwrap(hits.first(where: { $0.entryID != nil })?.entryID)
+        XCTAssertEqual(target, first.id)
+
+        store.save(voice: "voice-search", started: started, lines: [first, second], live: false)
+        let updated = try XCTUnwrap(store.session("voice-search"))
+        XCTAssertEqual(Array(updated.entries.dropFirst().map(\.id)), [first.id, second.id])
+        XCTAssertEqual(ConversationSearchIndex.resolve(hits, in: [updated]).first(where: { $0.entryID != nil })?.entryID, target)
+        store.flush()
+        let reopened = try XCTUnwrap(launch().session("voice-search"))
+        XCTAssertEqual(Array(reopened.entries.dropFirst().map(\.id)), [first.id, second.id])
+    }
 
     func testUpgradeArchivesEveryEarlierConversationOnce() throws {
         let first = try saveEarlier("old-1", lines: ["Add oat milk to my list", "Added."])

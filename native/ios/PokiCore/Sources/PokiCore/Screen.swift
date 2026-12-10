@@ -23,7 +23,7 @@ public struct Rect: Equatable, Sendable {
     }
     public func intersects(_ o: Rect) -> Bool { !intersection(o).isEmpty }
     /// x, y, width and height rounded to whole points.
-    var described: String { "[\([x, y, width, height].map { String(Int($0.rounded())) }.joined(separator: ","))]" }
+    var described: String { "[\(Int(x.rounded())),\(Int(y.rounded())),\(Int(width.rounded())),\(Int(height.rounded()))]" }
 }
 
 /// One element of the accessibility tree, flattened.
@@ -75,12 +75,30 @@ public struct Element: Equatable, Sendable {
         return s
     }
     /// The states as a listing shows them, " (disabled, selected)", or "".
-    public var stateMark: String { states.isEmpty ? "" : " (\(states.joined(separator: ", ")))" }
+    public var stateMark: String {
+        let adjustable = Self.adjustableTypes.contains(type)
+        if enabled && !selected && !adjustable { return "" }
+        return " (\(states.joined(separator: ", ")))"
+    }
 
     func contains(_ other: Element) -> Bool { node < other.node && other.node <= end }
 
+    /// Allocation-free check for whether `text` is non-empty.
+    var hasText: Bool {
+        if let label, !label.isEmpty { return true }
+        if let value, !value.isEmpty { return true }
+        return false
+    }
+
     /// What the element says: its label, and its value when it has one.
-    public var text: String { [label, value].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " = ") }
+    public var text: String {
+        switch (label, value) {
+        case let (l?, v?) where !l.isEmpty && !v.isEmpty: return "\(l) = \(v)"
+        case let (l?, _) where !l.isEmpty: return l
+        case let (_, v?) where !v.isEmpty: return v
+        default: return ""
+        }
+    }
     /// The same element across two reads.
     public var key: String { "\(type)|\(text)" }
     public var isSecure: Bool { type == "SecureTextField" }
@@ -89,7 +107,12 @@ public struct Element: Equatable, Sendable {
 public struct Foreground: Equatable, Sendable {
     public var bundleID: String?
     public var name: String?
-    var pokiPane: String? = nil
+    public var pokiPane: String? = nil
+    public init(bundleID: String? = nil, name: String? = nil, pokiPane: String? = nil) {
+        self.bundleID = bundleID
+        self.name = name
+        self.pokiPane = pokiPane
+    }
     public var describe: String {
         if bundleID == "com.apple.springboard" { return "Home screen (SpringBoard: the home screen, the App Switcher, a banner or a system alert)" }
         if let name, !name.isEmpty { return name }
@@ -97,7 +120,13 @@ public struct Foreground: Equatable, Sendable {
     }
 }
 
-public struct ScreenSize: Equatable, Sendable { public var width, height: Double }
+public struct ScreenSize: Equatable, Sendable {
+    public var width, height: Double
+    public init(width: Double, height: Double) {
+        self.width = width
+        self.height = height
+    }
+}
 
 struct ScreenshotCompanion: Sendable {
     let identity: String
@@ -165,6 +194,11 @@ func flatten(_ root: JSON) -> [Element] {
 /// WDA's XML source (`<AppiumAUT><XCUIElementTypeApplication …><XCUIElementTypeButton name label
 /// value x y width height …/>…`) as the same flat list. The wrapper element is not counted.
 func flattenXML(_ data: Data) -> (elements: [Element], root: (label: String?, name: String?))? {
+    if let fast = flattenXMLFast(data) { return fast }
+    return flattenXMLFoundation(data)
+}
+
+private func flattenXMLFoundation(_ data: Data) -> (elements: [Element], root: (label: String?, name: String?))? {
     final class Walker: NSObject, XMLParserDelegate {
         var out: [Element] = []
         var counter = 0
@@ -205,28 +239,312 @@ func flattenXML(_ data: Data) -> (elements: [Element], root: (label: String?, na
     return (walker.out, walker.root)
 }
 
+/// Fast single-pass UTF-8 scanner for WDA/in-process accessibility XML. Falls back to `XMLParser`
+/// on comments, DTDs, CDATA, unknown entities, or malformed input.
+private func flattenXMLFast(_ data: Data) -> (elements: [Element], root: (label: String?, name: String?))? {
+    data.withUnsafeBytes { raw -> (elements: [Element], root: (label: String?, name: String?))? in
+        let buf = raw.bindMemory(to: UInt8.self)
+        let n = buf.count
+        guard n > 0 else { return nil }
+
+        @inline(__always) func isSpace(_ b: UInt8) -> Bool {
+            b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
+        }
+        @inline(__always) func equalsASCII(_ s: Int, _ e: Int, _ lit: StaticString) -> Bool {
+            let len = lit.utf8CodeUnitCount
+            guard e - s == len else { return false }
+            return lit.withUTF8Buffer { lbuf in
+                for k in 0..<len where buf[s + k] != lbuf[k] { return false }
+                return true
+            }
+        }
+        @inline(__always) func hasPrefixASCII(_ s: Int, _ e: Int, _ lit: StaticString) -> Bool {
+            let len = lit.utf8CodeUnitCount
+            guard e - s >= len else { return false }
+            return lit.withUTF8Buffer { lbuf in
+                for k in 0..<len where buf[s + k] != lbuf[k] { return false }
+                return true
+            }
+        }
+        func sliceString(_ s: Int, _ e: Int) -> String {
+            guard e > s else { return "" }
+            return String(decoding: UnsafeBufferPointer(rebasing: buf[s..<e]), as: UTF8.self)
+        }
+        func parseDouble(_ s: Int, _ e: Int) -> Double {
+            guard e > s else { return 0 }
+            var idx = s
+            var neg = false
+            if buf[idx] == 0x2D { neg = true; idx += 1 }
+            else if buf[idx] == 0x2B { idx += 1 }
+            guard idx < e else { return 0 }
+            var intPart: Int64 = 0
+            var digits = 0
+            while idx < e {
+                let c = buf[idx]
+                if c >= 0x30 && c <= 0x39 {
+                    if digits < 15 { intPart = intPart * 10 + Int64(c - 0x30) }
+                    digits += 1
+                    idx += 1
+                } else {
+                    break
+                }
+            }
+            if idx == e && digits > 0 && digits <= 15 {
+                return neg ? -Double(intPart) : Double(intPart)
+            }
+            return Double(sliceString(s, e)) ?? 0
+        }
+        func unescapeAttr(_ s: Int, _ e: Int) -> String? {
+            var hasAmp = false
+            var k = s
+            while k < e {
+                if buf[k] == 0x26 { hasAmp = true; break }
+                k += 1
+            }
+            if !hasAmp { return sliceString(s, e) }
+            var out: [UInt8] = []
+            out.reserveCapacity(e - s)
+            var cur = s
+            while cur < e {
+                let b = buf[cur]
+                if b != 0x26 {
+                    out.append(b)
+                    cur += 1
+                    continue
+                }
+                var semi = cur + 1
+                while semi < e && buf[semi] != 0x3B && semi - cur <= 12 { semi += 1 }
+                guard semi < e && buf[semi] == 0x3B else { return nil }
+                let es = cur + 1
+                let ee = semi
+                if equalsASCII(es, ee, "amp") { out.append(0x26) }
+                else if equalsASCII(es, ee, "lt") { out.append(0x3C) }
+                else if equalsASCII(es, ee, "gt") { out.append(0x3E) }
+                else if equalsASCII(es, ee, "quot") { out.append(0x22) }
+                else if equalsASCII(es, ee, "apos") { out.append(0x27) }
+                else if ee > es + 1 && buf[es] == 0x23 { // &#...;
+                    var cp: UInt32 = 0
+                    var ok = true
+                    if buf[es + 1] == 0x78 || buf[es + 1] == 0x58 { // hex
+                        guard ee > es + 2 else { return nil }
+                        for j in (es + 2)..<ee {
+                            let c = buf[j]
+                            let d: UInt32
+                            if c >= 0x30 && c <= 0x39 { d = UInt32(c - 0x30) }
+                            else if c >= 0x61 && c <= 0x66 { d = UInt32(c - 0x61 + 10) }
+                            else if c >= 0x41 && c <= 0x46 { d = UInt32(c - 0x41 + 10) }
+                            else { ok = false; break }
+                            cp = (cp << 4) | d
+                            if cp > 0x10FFFF { ok = false; break }
+                        }
+                    } else { // dec
+                        for j in (es + 1)..<ee {
+                            let c = buf[j]
+                            guard c >= 0x30 && c <= 0x39 else { ok = false; break }
+                            cp = cp * 10 + UInt32(c - 0x30)
+                            if cp > 0x10FFFF { ok = false; break }
+                        }
+                    }
+                    guard ok, let scalar = UnicodeScalar(cp) else { return nil }
+                    for u in scalar.utf8 { out.append(u) }
+                } else {
+                    return nil
+                }
+                cur = semi + 1
+            }
+            return String(decoding: out, as: UTF8.self)
+        }
+
+        var out: [Element] = []
+        out.reserveCapacity(max(32, n / 140))
+        var open: [Int?] = []
+        open.reserveCapacity(32)
+        var counter = 0
+        var depth = -1
+        var root: (label: String?, name: String?) = (nil, nil)
+        var sawElement = false
+        var i = 0
+
+        while i < n {
+            // Find next '<'
+            while i < n && buf[i] != 0x3C { i += 1 }
+            if i >= n { break }
+            i += 1 // past '<'
+            guard i < n else { return nil }
+            let next = buf[i]
+            if next == 0x3F { // <? ... ?>
+                i += 1
+                var closed = false
+                while i + 1 < n {
+                    if buf[i] == 0x3F && buf[i + 1] == 0x3E { i += 2; closed = true; break }
+                    i += 1
+                }
+                guard closed else { return nil }
+                continue
+            }
+            if next == 0x21 { // <! (comment, CDATA, DOCTYPE) -> fallback to XMLParser
+                return nil
+            }
+            if next == 0x2F { // </name>
+                i += 1
+                let nameStart = i
+                while i < n && buf[i] != 0x3E && !isSpace(buf[i]) { i += 1 }
+                let nameEnd = i
+                while i < n && buf[i] != 0x3E { i += 1 }
+                guard i < n else { return nil }
+                i += 1 // past '>'
+                if !equalsASCII(nameStart, nameEnd, "AppiumAUT") {
+                    guard !open.isEmpty else { return nil }
+                    if let index = open.removeLast() { out[index].end = counter }
+                    depth -= 1
+                }
+                continue
+            }
+
+            // Start tag <name ...>
+            let tagStart = i
+            while i < n && !isSpace(buf[i]) && buf[i] != 0x2F && buf[i] != 0x3E { i += 1 }
+            let tagEnd = i
+            guard tagEnd > tagStart else { return nil }
+            sawElement = true
+            let isWrapper = equalsASCII(tagStart, tagEnd, "AppiumAUT")
+
+            var x = 0.0, y = 0.0, w = 0.0, h = 0.0
+            var visible = true
+            var enabled = true
+            var selected = false
+            var attrLabel: String?
+            var attrName: String?
+            var attrValue: String?
+            var selfClosing = false
+
+            while i < n {
+                while i < n && isSpace(buf[i]) { i += 1 }
+                guard i < n else { return nil }
+                let b = buf[i]
+                if b == 0x3E { // '>'
+                    i += 1
+                    break
+                }
+                if b == 0x2F { // '/>'
+                    guard i + 1 < n && buf[i + 1] == 0x3E else { return nil }
+                    selfClosing = true
+                    i += 2
+                    break
+                }
+                let aStart = i
+                while i < n && buf[i] != 0x3D && !isSpace(buf[i]) && buf[i] != 0x3E { i += 1 }
+                let aEnd = i
+                while i < n && isSpace(buf[i]) { i += 1 }
+                guard i < n && buf[i] == 0x3D else { return nil }
+                i += 1 // past '='
+                while i < n && isSpace(buf[i]) { i += 1 }
+                guard i < n && (buf[i] == 0x22 || buf[i] == 0x27) else { return nil }
+                let quote = buf[i]
+                i += 1
+                let vStart = i
+                while i < n && buf[i] != quote { i += 1 }
+                guard i < n else { return nil }
+                let vEnd = i
+                i += 1 // past closing quote
+
+                if !isWrapper {
+                    let aLen = aEnd - aStart
+                    if aLen == 1 {
+                        if buf[aStart] == 0x78 { x = parseDouble(vStart, vEnd) } // x
+                        else if buf[aStart] == 0x79 { y = parseDouble(vStart, vEnd) } // y
+                    } else if aLen == 4 && equalsASCII(aStart, aEnd, "name") {
+                        guard let s = unescapeAttr(vStart, vEnd) else { return nil }
+                        attrName = s
+                    } else if aLen == 5 {
+                        if equalsASCII(aStart, aEnd, "width") { w = parseDouble(vStart, vEnd) }
+                        else if equalsASCII(aStart, aEnd, "label") {
+                            guard let s = unescapeAttr(vStart, vEnd) else { return nil }
+                            attrLabel = s
+                        } else if equalsASCII(aStart, aEnd, "value") {
+                            guard let s = unescapeAttr(vStart, vEnd) else { return nil }
+                            attrValue = s
+                        }
+                    } else if aLen == 6 && equalsASCII(aStart, aEnd, "height") {
+                        h = parseDouble(vStart, vEnd)
+                    } else if aLen == 7 {
+                        if equalsASCII(aStart, aEnd, "visible") {
+                            visible = equalsASCII(vStart, vEnd, "true")
+                        } else if equalsASCII(aStart, aEnd, "enabled") {
+                            enabled = !(equalsASCII(vStart, vEnd, "false") || equalsASCII(vStart, vEnd, "0"))
+                        }
+                    } else if aLen == 8 && equalsASCII(aStart, aEnd, "selected") {
+                        selected = equalsASCII(vStart, vEnd, "true")
+                    }
+                }
+            }
+
+            if !isWrapper {
+                depth += 1
+                counter += 1
+                let place = counter
+                if depth == 0 { root = (attrLabel, attrName) }
+                var index: Int?
+                if depth > 0, visible, w > 0, h > 0 {
+                    let typeStart = hasPrefixASCII(tagStart, tagEnd, "XCUIElementType") ? tagStart + 15 : tagStart
+                    let type: String
+                    if typeStart == tagStart {
+                        let rawType = sliceString(tagStart, tagEnd)
+                        type = rawType.contains("XCUIElementType") ? rawType.replacingOccurrences(of: "XCUIElementType", with: "") : rawType
+                    } else {
+                        type = sliceString(typeStart, tagEnd)
+                    }
+                    index = out.count
+                    out.append(Element(type: type, label: attrLabel ?? attrName, value: attrValue, identifier: attrName,
+                                       frame: Rect(x: x, y: y, width: w, height: h), depth: depth, node: place, end: place,
+                                       enabled: enabled, selected: selected))
+                }
+                if selfClosing {
+                    if let index { out[index].end = counter }
+                    depth -= 1
+                } else {
+                    open.append(index)
+                }
+            }
+        }
+        guard sawElement, open.isEmpty else { return nil }
+        return (out, root)
+    }
+}
+
+private struct ListableKey: Hashable {
+    let type: String
+    let text: String
+    let x: Int
+    let y: Int
+    let w: Int
+    let h: Int
+}
+
 func listable(_ elements: [Element], _ size: ScreenSize, includeUnlabeledImages: Bool = false) -> [Element] {
     // The same element twice (an app that mirrors a control into a second accessibility element at
     // the same place with the same text, seen in WeChat) is listed once.
-    var seen = Set<String>()
-    return elements.filter { e in
-        let key = "\(e.type)|\(e.text)|\(Int(e.frame.x))|\(Int(e.frame.y))|\(Int(e.frame.width))|\(Int(e.frame.height))"
-        guard seen.insert(key).inserted else { return false }
-        // A web view is listed even with nothing in it: its page is what the model is after, and
-        // WebKit's parts reach the tree late, or not at all under a reduced depth (seen in the gym:
-        // three looks at a WKWebView listed the nav bar and nothing of the page). Listed as
-        // [collapsed], its text is read from the picture.
-        let image = includeUnlabeledImages && e.type == "Image" && e.frame.width >= 44 && e.frame.height >= 44
-        guard !e.text.isEmpty || image || (e.type == "WebView" && e.frame.height >= 40) else { return false }
+    var seen = Set<ListableKey>()
+    seen.reserveCapacity(min(elements.count, 128))
+    var out: [Element] = []
+    out.reserveCapacity(min(elements.count, 128))
+    let maxW = size.width, maxH = size.height
+    for e in elements {
         let f = e.frame
-        guard f.x + f.width > 0 && f.y + f.height > 0 && f.x < size.width && f.y < size.height else { return false }
+        let hasText = e.hasText
+        let image = !hasText && includeUnlabeledImages && e.type == "Image" && f.width >= 44 && f.height >= 44
+        guard hasText || image || (e.type == "WebView" && f.height >= 40) else { continue }
+        guard f.x + f.width > 0 && f.y + f.height > 0 && f.x < maxW && f.y < maxH else { continue }
         // The Dynamic Island (and Poki's Live Activity in it) is never listed: a tap there opens Poki.
         // It is the top 64 points of the screen in the middle half of the width; no app content
         // lies there (the status bar ends at 62 on an iPhone 17 Pro).
         let centre = f.x + f.width / 2
-        if f.y + f.height <= 64, centre > size.width / 4, centre < size.width * 3 / 4, size.width < 1000 { return false }
-        return true
+        if f.y + f.height <= 64, centre > maxW / 4, centre < maxW * 3 / 4, maxW < 1000 { continue }
+        let key = ListableKey(type: e.type, text: hasText ? e.text : "", x: Int(f.x), y: Int(f.y), w: Int(f.width), h: Int(f.height))
+        guard seen.insert(key).inserted else { continue }
+        out.append(e)
     }
+    return out
 }
 
 extension Runner {
@@ -242,6 +560,9 @@ extension Runner {
               appAfterSource: Bool = false) async throws -> (elements: [Element], foreground: Foreground) {
         let xml = format.lowercased() == "xml"
         await ensureSettings(timeout: min(timeout, 3))
+        if let direct = try await runDirect(method: "GET", path: "/source", timeout: timeout, countsAsMiss: countsAsMiss, work: { try await $0.fetchDirectTree(timeout: timeout) }) {
+            return (direct.elements, direct.foreground)
+        }
         let started = now()
         async let source = raw("GET", "/source?format=\(xml ? "xml" : "json")&excluded_attributes=visible,accessible,enabled,index",
                                timeout: timeout, countsAsMiss: countsAsMiss)
@@ -281,6 +602,18 @@ extension Runner {
 
     func captureScreen(timeout: Double) async throws -> ScreenCapture {
         let startedAt = now()
+        if let direct = try await runDirect(method: "GET", path: "/screenshot", timeout: timeout, work: { try await $0.fetchDirectScreenshot(timeout: timeout) }) {
+            let finishedAt = now()
+            let companion: ScreenshotCompanion?
+            if let id = direct.companionIdentity, !id.isEmpty,
+               let bundle = direct.companionBundleID, !bundle.isEmpty,
+               let side = direct.companionPokiPane, side == "left" || side == "right" {
+                companion = ScreenshotCompanion(identity: id, bundleID: bundle, pokiPane: side)
+            } else {
+                companion = nil
+            }
+            return ScreenCapture(data: direct.data, companion: companion, startedAt: startedAt, finishedAt: finishedAt)
+        }
         let value = try await raw("GET", "/screenshot", timeout: timeout)
         let finishedAt = now()
         guard let base64 = value.string ?? value["image"]?.string,
@@ -298,6 +631,9 @@ extension Runner {
 
     /// /wda/screen needs no session; a session's window size fails once the app it was opened on is gone.
     func screenSize(timeout: Double = 3) async throws -> ScreenSize {
+        if let direct = try await runDirect(method: "GET", path: "/wda/screen", timeout: timeout, work: { try await $0.fetchDirectScreenSize(timeout: timeout) }) {
+            return direct
+        }
         let value = try await raw("GET", "/wda/screen", timeout: timeout)
         guard let w = value["screenSize"]?["width"]?.double, let h = value["screenSize"]?["height"]?.double else {
             throw RunnerError(message: "the runner did not say the screen size", delivery: .notSent)
@@ -311,17 +647,25 @@ extension Runner {
     /// out (seen in the gym: a 1,500-cell screen timed out twice at 4 s and answered nothing, while
     /// the depth-12 read after came in 0.2 s; a shallow tree now beats 4 s of nothing).
     func read(timeout: Double, extra: Double = 0, wantPicture: Bool = true, format: String = "json", callEnds: Double? = nil,
-              allowHostPicture: Bool = true, workspace: Bool = false, appAfterSource: Bool = false) async -> Reading {
+              allowHostPicture: Bool = true, workspace: Bool = false, appAfterSource: Bool = false,
+              preferLightTree: Bool = false, targetBundleID: String? = nil) async -> Reading {
         let started = now()
         let pictureAt = LockedBox<Double?>(nil)
-        // After a read that timed out, the next asks for half the tree's depth (a huge tree is what
-        // takes long); a read that came fast restores the full depth for the one after it.
-        let wanted = nextLimits.value
+        // After a read that timed out, the next asks for fewer children / depth (a huge tree is what
+        // takes long); heavy-list apps and the first read after an app launch start with a lightweight
+        // tree (at most 300 children) so they never lock the foreground app's main thread for 7+ s.
+        let effectiveBundle = targetBundleID ?? lastForegroundBundleID.value
+        let shouldPreferLight = preferLightTree || SnapshotLimits.isHeavyListApp(effectiveBundle)
+        var wanted = nextLimits.value
+        if shouldPreferLight, wanted.children > SnapshotLimits.light.children {
+            wanted = SnapshotLimits(depth: wanted.depth, children: SnapshotLimits.light.children)
+        }
         if wanted != limits.value { await useLimits(wanted) }
         let readLimits = limits.value
+        let initialTreeTimeout = (!workspace && readLimits.isFull) ? min(timeout, fullTreeTimeout) : timeout
         async let treePart: Result<(elements: [Element], foreground: Foreground), Error> = {
             do {
-                return .success(try await self.tree(timeout: timeout, format: format, workspace: workspace, appAfterSource: appAfterSource))
+                return .success(try await self.tree(timeout: initialTreeTimeout, format: format, workspace: workspace, appAfterSource: appAfterSource))
             } catch { return .failure(error) }
         }()
         async let picturePart: Result<ScreenCapture, Error>? = wantPicture ? {
@@ -356,12 +700,12 @@ extension Runner {
                 } else {
                     reading.notes.append("no element tree: \(e); a second try within the read's time was refused too")
                 }
-            } else if extra > 2, readLimits.smaller != readLimits, "\(e)".contains("did not finish within") || "\(e)".contains("did not answer") {
+            } else if (extra > 2 || (started + timeout + extra - now()) > 1.5), readLimits.smaller != readLimits, "\(e)".contains("did not finish within") || "\(e)".contains("did not answer") {
                 // Timed out: a smaller re-read within this call, once the runner is through with the
                 // slow one (nothing is sent to a busy runner). Fewer children per element first: a
                 // dense screen (1,500 cells side by side in the gym) is wide, not deep.
                 let smaller = readLimits.smaller
-                let retryUntil = now() + extra
+                let retryUntil = max(started + timeout, now()) + extra
                 reading.notes.append("no element tree (\(readLimits.isFull ? "full" : readLimits.described)): \(e)")
                 if await waitUntilFree(timeout: min(3, retryUntil - now() - 1.5)) {
                     await useLimits(smaller)
@@ -377,11 +721,18 @@ extension Runner {
             }
         }
         let treeAt = now()
+        if let observedBundle = reading.foreground?.bundleID, !observedBundle.isEmpty {
+            lastForegroundBundleID.value = observedBundle
+        }
         if treeCame {
             let noteSaysLimits = reading.notes.last?.contains("within this call") ?? false
             let read = limits.value
-            if !read.isFull, !noteSaysLimits { reading.notes.append("the tree was read with \(read.described) (the read before timed out with more); \(read.caveat)") }
-            if treeAt - started < 1.5, !read.isFull { nextLimits.value = read.larger }
+            if !read.isFull, !noteSaysLimits, !(shouldPreferLight && read == .light) {
+                reading.notes.append("the tree was read with \(read.described) (the read before timed out with more); \(read.caveat)")
+            }
+            if treeAt - started < 1.5, !read.isFull {
+                nextLimits.value = read.larger.capped(for: reading.foreground?.bundleID ?? effectiveBundle)
+            }
         } else if let last = reading.notes.last, last.contains("did not finish within") || last.contains("did not answer") {
             nextLimits.value = readLimits.smaller
         }

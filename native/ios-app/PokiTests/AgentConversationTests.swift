@@ -4,22 +4,19 @@ import XCTest
 
 @MainActor
 final class AgentConversationTests: XCTestCase {
-    private var folder: URL!
-    private var defaults: UserDefaults!
-    private let suite = "AgentConversationTests"
+    private var env: IsolatedDefaultsSuite!
+    private var folder: URL { env.folder! }
+    private var defaults: UserDefaults { env.defaults }
 
     override func setUp() async throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("AgentConversationTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        UserDefaults().removePersistentDomain(forName: suite)
-        defaults = UserDefaults(suiteName: suite)
+        env = try IsolatedDefaultsSuite(prefix: "AgentConversationTests", withFolder: true)
         // Not the first launch of the version that archives: saved conversations stay in the list.
         defaults.set(true, forKey: SessionStore.archivedEarlierKey)
     }
 
     override func tearDown() async throws {
-        try? FileManager.default.removeItem(at: folder)
-        UserDefaults().removePersistentDomain(forName: suite)
+        env?.tearDown()
+        env = nil
     }
 
     private func launch() -> SessionStore { SessionStore(folder: folder, defaults: defaults) }
@@ -175,7 +172,7 @@ final class AgentConversationTests: XCTestCase {
                                        entries: [ChatEntry(.time(time)), ChatEntry(.step("Earlier tap in \(id)", ok: true))], calls: [])
             earlier.connector = "work"
             earlier.archived = archived
-            try JSONEncoder().encode(earlier).write(to: folder.appendingPathComponent("\(id).json"))
+            try TestJSON.writeEncoded(earlier, to: folder.appendingPathComponent("\(id).json"))
         }
         for n in 1...3 { try saveEarlier("earlier-\(n)", at: hourAgo) }
         try saveEarlier("put-away", at: minuteAgo, archived: minuteAgo)

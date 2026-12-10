@@ -41,14 +41,15 @@ struct MemoryView: View {
     /// page's foot searches the page as it is typed in, and sending asks Poki. It is the page's only
     /// search (it replaced the system's search field, so there are not two).
     var asked: Binding<String>? = nil
-    private var library: MemoryLibrary { .shared }
+    private let library: MemoryLibrary
     @State private var page = MemoryPageState()
     @State private var typed = ""
     private var query: String { asked?.wrappedValue ?? typed }
 
-    init(back: @escaping () -> Void, query: Binding<String>? = nil) {
+    init(back: @escaping () -> Void, query: Binding<String>? = nil, library: MemoryLibrary = .shared) {
         self.back = back
         self.asked = query
+        self.library = library
     }
     @State private var importing = false
     @State private var confirmClear = false
@@ -60,6 +61,9 @@ struct MemoryView: View {
         let about = library.about
         let apps = library.apps
         List {
+            if let message = library.message {
+                Section { Text(verbatim: message).font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel)) }
+            }
             if library.items.isEmpty {
                 Section { MemoryEmptyCard(title: "No Memories Yet", message: "The preferences and habits Poki notes will appear here.", bear: true, add: startAdding) }
                 // Senses' provisional memories wait for a yes even before the first note is kept.
@@ -99,9 +103,6 @@ struct MemoryView: View {
                 }
                 // Provisional memories Senses made from Screen History, apart from notes.
                 SensesMemorySection()
-                if let message = library.message {
-                    Section { Text(verbatim: message).font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel)) }
-                }
             }
         }
         .navigationTitle(AppLocalization.text("Memory"))

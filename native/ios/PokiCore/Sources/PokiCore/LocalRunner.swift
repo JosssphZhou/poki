@@ -25,6 +25,7 @@ public final class LocalRunner: HTTPTransport, @unchecked Sendable {
         public var session: String?
         public var element: String?
         public var body: JSON?
+        public internal(set) var isStopped: @Sendable () -> Bool = { false }
         /// An earlier request is held: a screenshot then takes the picture and nothing more (no
         /// lookup of the app in front, which would wait behind the held request).
         public var whileHeld = false
@@ -109,13 +110,42 @@ public final class LocalRunner: HTTPTransport, @unchecked Sendable {
         var request = Self.request(method: method, path: url.path, body: body)
         let key = request.key
         if key == "GET /status" { return status() }
+        let stopped = PhoneOperationCancellation.stopCheck()
+        request.isStopped = stopped
+        // Pure in-process lock state query never touches testmanagerd; answer directly without
+        // queuing behind a slow accessibility snapshot.
+        if key == "GET /wda/locked" {
+            guard !stopped() else { throw CancellationError() }
+            return serve(request)
+        }
         let picture = key == "GET /screenshot"
+        let snapshot = request
+        return try await execute(key: key, picture: picture, timeout: timeout) { whileHeld in
+            var req = snapshot
+            req.whileHeld = whileHeld
+            return self.serve(req)
+        } onRefused: { message in
+            Self.refused(message)
+        }
+    }
+
+    /// Runs an arbitrary in-process operation on the exact same serialization, held-request, and
+    /// timeout lanes as HTTP `send(...)`. Used by `DirectAutomationTransport` implementations.
+    public func execute<T: Sendable>(
+        key: String,
+        picture: Bool = false,
+        timeout: Double,
+        work: @escaping @Sendable (_ whileHeld: Bool) throws -> T,
+        onRefused: @escaping @Sendable (_ message: String) throws -> T
+    ) async throws -> T {
         let lane = picture ? pictures : queue
+        let stopped = PhoneOperationCancellation.stopCheck()
         let asked = now()
         // The moment the caller gives up (Runner waits for its timeout and half a second).
         let givesUp = asked + timeout + 0.5
         return try await withCheckedThrowingContinuation { continuation in
             lane.async { [self] in
+                guard !stopped() else { continuation.resume(throwing: CancellationError()); return }
                 let began = now()
                 // Its caller gave up while it waited its turn: nobody would read the answer, and an
                 // action would land after the agent was told it failed.
@@ -132,20 +162,37 @@ public final class LocalRunner: HTTPTransport, @unchecked Sendable {
                 }
                 let s = state.value
                 if picture, let h = s.heldPicture, began - h.since < heldFor {
-                    continuation.resume(returning: Self.refused("no screenshot: an earlier one has been under way for \(Int((began - h.since).rounded())) s"))
+                    do {
+                        continuation.resume(returning: try onRefused("no screenshot: an earlier one has been under way for \(Int((began - h.since).rounded())) s"))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
                     return
                 }
                 let holder = holding(s, at: began)
                 if !picture, !Self.local.contains(key), let holder {
-                    continuation.resume(returning: Self.refused("not sent: the app in front has not answered \(holder.what) for \(Int(holder.seconds.rounded())) s (its main thread is busy), and the phone serves one such request at a time; nothing is read or touched until it answers, so nothing lands late"))
+                    do {
+                        continuation.resume(returning: try onRefused("not sent: the app in front has not answered \(holder.what) for \(Int(holder.seconds.rounded())) s (its main thread is busy), and the phone serves one such request at a time; nothing is read or touched until it answers, so nothing lands late"))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
                     return
                 }
-                request.whileHeld = holder != nil
+                let whileHeld = holder != nil
                 if !picture { state.update { $0.inFlight = (key, began) } }
                 let done = DispatchSemaphore(value: 0)
-                let out = LockedBox<(status: Int, body: Data)?>(nil)
-                DispatchQueue.global(qos: .userInitiated).async { [request] in
-                    let answer = self.serve(request)
+                let out = LockedBox<Result<T, Error>?>(nil)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let answer: Result<T, Error>
+                    do {
+                        if stopped() {
+                            answer = .success(try onRefused("Task stopped. Nothing was sent."))
+                        } else {
+                            answer = .success(try work(whileHeld))
+                        }
+                    } catch {
+                        answer = .failure(error)
+                    }
                     out.value = answer
                     // Through after its caller gave up: no longer held.
                     self.state.update { s in
@@ -170,7 +217,15 @@ public final class LocalRunner: HTTPTransport, @unchecked Sendable {
                     return
                 }
                 if waited > 5 || took > 5 { NSLog("%@", "PokiInProcess timing: \(key) \(took) ms\(waited > 5 ? " (queued \(waited) ms)" : "")") }
-                continuation.resume(returning: out.value ?? Self.refused("no answer"))
+                if let answer = out.value {
+                    continuation.resume(with: answer)
+                } else {
+                    do {
+                        continuation.resume(returning: try onRefused("no answer"))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
             }
         }
     }

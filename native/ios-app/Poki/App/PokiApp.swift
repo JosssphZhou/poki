@@ -35,6 +35,7 @@ struct PokiApp: App {
         // Only a dedicated UI-test launch flag installs the disposable Memory
         // source records; production launches never write synthetic conversations.
         MemorySourceUITestFixture.installIfRequested()
+        ComposerDraftUITestFixture.installIfRequested()
         #endif
         // Whether this phone gets the first run: not when an earlier version was used here. Read before
         // anything this version writes, like the line above.
@@ -63,7 +64,11 @@ struct PokiApp: App {
         // Started by iOS in the background (a change of place, a shortcut) with Screen History on:
         // reading starts without waiting for Poki to be opened.
         HistoryCapture.shared.monitor(model: model)
-        BackgroundRefresh.register { model.background.woke("background refresh") }
+        BackgroundRefresh.register(shouldContinue: {
+            model.background.isOn || HistoryCapture.isEnabled
+        }, onWake: {
+            model.background.woke("background refresh")
+        })
         _model = State(initialValue: model)
         let chat = ChatModel(app: model)
         _chat = State(initialValue: chat)
@@ -330,7 +335,6 @@ struct RootView: View {
             openSession: { id, entryID in openRun(id, entryID: entryID) },
             searchJump: searchJump,
             onSearchJumpApplied: consumeSearchJump,
-            revealedSearchEntryID: { id in searchNavigation.revealedEntry(in: id) },
             sessionStore: sessionStore,
             path: $detailsPath
         )
@@ -631,7 +635,7 @@ struct RootView: View {
             detailsOpen = true
             searchNavigation.open(entryID.map { ConversationSearchJump(sessionID: id, entryID: $0) }, preview: true)
             // A preview is separate from the active chat; don't perturb its transcript selection.
-            detailsPath.append(DetailsRoute.sessionPreview(id))
+            detailsPath.append(DetailsRoute.sessionPreview(id, entryID: entryID))
             return
         }
         detailsOpen = false
@@ -682,6 +686,8 @@ struct RootView: View {
             openDetails([DetailsRoute.connection])
         case "rules", "approvals":
             openDetails([DetailsRoute.approvals])
+        case "autoUnlock":
+            openDetails([DetailsRoute.autoUnlock])
         case "health", "advanced":
             openDetails([DetailsRoute.advanced])
         case "connect", "settings", "agents":

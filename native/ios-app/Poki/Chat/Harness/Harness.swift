@@ -127,6 +127,8 @@ enum Harness {
             screen: answer.screen,
             waitingForOwner: answer.waitingForOwner,
             automationAuthorizationDeclined: answer.automationAuthorizationDeclined,
+            manualUnlockRequired: answer.manualUnlockRequired,
+            replayedSkills: answer.replayedSkills,
             numberedScreen: answer.numberedScreen,
             offeredMemories: answer.offeredMemories,
             readApp: answer.readApp

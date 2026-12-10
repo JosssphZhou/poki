@@ -91,13 +91,14 @@ enum InProcessSession: Equatable {
 /// The session id carries the daemon session's generation. A request for an older generation is
 /// refused as WDA refuses an unknown session, so an action meant for a session that ended is never
 /// sent; `Runner` opens a new session and sends it there once.
-final class InProcessWDA: HTTPTransport, @unchecked Sendable {
+final class InProcessWDA: DirectAutomationTransport, @unchecked Sendable {
     private typealias Route = (_ body: JSON?, _ element: String?) throws -> JSON
     private let native = PKInProcess.shared()
     /// When each request runs: one action or read at a time, screenshots beside them (PokiCore).
     private var lanes: LocalRunner!
     let usesDynamicScreenSize = true
     let supportsPaneSelection = true
+    let reportsLockBeforeSession = true
     private let readGeometry = OSAllocatedUnfairLock<(display: PKDisplayGeometry, pane: CGRect)?>(initialState: nil)
     private var routes: [String: Route] = [:]
     /// The focused field from the latest `/element/active`, for the value and frame asked right after.
@@ -144,7 +145,7 @@ final class InProcessWDA: HTTPTransport, @unchecked Sendable {
         return result
     }
 
-    init() {
+    init(openingSessions: DispatchGroup? = nil) {
         routes = [
             "POST /session": { [unowned self] _, _ in
                 // The owner cancelled iOS's passcode screen: no new open (and no new screen) until they
@@ -226,7 +227,7 @@ final class InProcessWDA: HTTPTransport, @unchecked Sendable {
             "GET /element/active": { [unowned self] _, _ in
                 var code: NSString?
                 var focus: NSDictionary?
-                guard self.native.sourceXML(&focus, maxDepth: self.maxDepth, maxChildren: self.maxChildren, code: &code) != nil else { throw Refusal("unknown error", "no element tree: \(code ?? "unknown")") }
+                guard self.native.sourceSnapshot(nil, focused: &focus, maxDepth: self.maxDepth, maxChildren: self.maxChildren, code: &code) != nil else { throw Refusal("unknown error", "no element tree: \(code ?? "unknown")") }
                 guard let focus else { throw Refusal("no such element", "no element has the keyboard focus") }
                 self.focused = focus as? [AnyHashable: Any]
                 return ["ELEMENT": "focused"]
@@ -315,7 +316,13 @@ final class InProcessWDA: HTTPTransport, @unchecked Sendable {
         // The phone side's own request it gave up on (a pid that has not answered), which testmanagerd
         // still serves: LocalRunner sends nothing that needs testmanagerd until it is through.
         lanes = LocalRunner(serve: { [unowned self] request in
-            self.answer(request.key, session: request.session, element: request.element, body: request.body, route: self.routes[request.key], refreshViewport: !request.whileHeld)
+            let opening = request.key == "POST /session" ? openingSessions : nil
+            opening?.enter()
+            defer { opening?.leave() }
+            guard !request.isStopped() else {
+                return (500, (["value": ["error": "unknown error", "message": "Task stopped. Nothing was sent."]] as JSON).data())
+            }
+            return self.answer(request.key, session: request.session, element: request.element, body: request.body, route: self.routes[request.key], refreshViewport: !request.whileHeld)
         }, unanswered: { [unowned self] in
             guard let held = self.native.unanswered(), let seconds = held["seconds"] as? Double else { return nil }
             let pid = held["pid"] as? Int ?? 0
@@ -327,6 +334,92 @@ final class InProcessWDA: HTTPTransport, @unchecked Sendable {
         var code: String
         var message: String
         init(_ code: String, _ message: String) { self.code = code; self.message = message }
+    }
+
+    var holdsARequest: Bool { lanes.holdsARequest }
+
+    func fetchDirectLocked(timeout: Double) async throws -> Bool {
+        native.screenLocked()
+    }
+
+    func fetchDirectScreenSize(timeout: Double) async throws -> ScreenSize {
+        try await lanes.execute(key: "GET /wda/screen", picture: false, timeout: timeout) { [unowned self] _ in
+            let geometry = self.native.readDisplayGeometry()
+            guard !geometry.routesDisplay.boolValue || !geometry.bounds.isEmpty else {
+                throw RunnerError(message: "the runner refused GET /wda/screen: target_display_unavailable: read the active screen again", delivery: .notSent, status: 500, code: "unknown error")
+            }
+            let viewport = self.native.viewport
+            let size = viewport.isNull ? geometry.bounds.size : viewport.size
+            self.readGeometry.withLock { $0 = (geometry, viewport) }
+            return ScreenSize(width: size.width, height: size.height)
+        } onRefused: { message in
+            throw RunnerError(message: "the runner refused GET /wda/screen: \(message)", delivery: .notSent, status: 500, code: "unknown error")
+        }
+    }
+
+    func fetchDirectScreenshot(timeout: Double) async throws -> DirectScreenCapture {
+        try await lanes.execute(key: "GET /screenshot", picture: true, timeout: timeout) { [unowned self] whileHeld in
+            var code: NSString?
+            var observation: NSDictionary?
+            guard let png = self.native.screenshot(&code, refreshViewport: !whileHeld, observation: &observation) else {
+                throw RunnerError(message: "the runner refused GET /screenshot: no screenshot: \(code ?? "unknown")", delivery: .notSent, status: 500, code: "unable to capture screen")
+            }
+            if let companion = observation as? [String: String] {
+                return DirectScreenCapture(
+                    data: png,
+                    companionIdentity: companion["identity"],
+                    companionBundleID: companion["bundleId"],
+                    companionPokiPane: companion["pokiPane"]
+                )
+            }
+            return DirectScreenCapture(data: png)
+        } onRefused: { message in
+            throw RunnerError(message: "the runner refused GET /screenshot: \(message)", delivery: .notSent, status: 500, code: "unknown error")
+        }
+    }
+
+    func fetchDirectTree(timeout: Double) async throws -> DirectTreeResult {
+        try await lanes.execute(key: "GET /source", picture: false, timeout: timeout) { [unowned self] _ in
+            var frontInfo: NSDictionary?
+            var code: NSString?
+            guard let nodes = self.native.sourceSnapshot(&frontInfo, focused: nil, maxDepth: self.maxDepth, maxChildren: self.maxChildren, code: &code) else {
+                var error = RunnerError(message: "the runner refused GET /source: no element tree: \(code ?? "unknown")", delivery: .notSent, status: 500, code: "unknown error")
+                if let info = frontInfo as? [String: Any] {
+                    let bundleID = (info["bundleId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    let name = (info["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    if bundleID != nil || name != nil {
+                        error.foreground = Foreground(bundleID: bundleID, name: name)
+                    }
+                }
+                throw error
+            }
+            let readAt = ProcessInfo.processInfo.systemUptime
+            Task { @MainActor in AppLog.shared.add("session-timing", String(format: "screen_read_succeeded uptime=%.6f", readAt)) }
+            var elements: [Element] = []
+            elements.reserveCapacity(nodes.count)
+            for n in nodes {
+                let r = n.frame
+                elements.append(Element(
+                    type: n.type,
+                    label: n.label,
+                    value: n.value,
+                    identifier: n.identifier,
+                    frame: Rect(x: r.origin.x, y: r.origin.y, width: r.size.width, height: r.size.height),
+                    depth: n.depth,
+                    node: n.node,
+                    end: n.end,
+                    enabled: n.enabled,
+                    selected: n.selected
+                ))
+            }
+            let info = frontInfo as? [String: Any]
+            let bundleID = (info?["bundleId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let appName = (info?["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let pokiPane = info?["pokiPane"] as? String
+            return DirectTreeResult(elements: elements, foreground: Foreground(bundleID: bundleID, name: appName, pokiPane: pokiPane))
+        } onRefused: { message in
+            throw RunnerError(message: "the runner refused GET /source: \(message)", delivery: .notSent, status: 500, code: "unknown error")
+        }
     }
 
     func send(method: String, url: URL, body: Data?, timeout: Double) async throws -> (status: Int, body: Data) {
@@ -406,8 +499,7 @@ final class InProcessWDA: HTTPTransport, @unchecked Sendable {
     /// the front app), a touch or text is refused here, the last place before it would be sent.
     /// Opening an app and the Home button stay: they are how a task leaves Poki.
     private func refuseInPoki() throws {
-        if native.hasDuoCompanionTask { return }
-        guard let own = Bundle.main.bundleIdentifier, native.frontApp()["bundleId"] as? String == own else { return }
+        guard native.isPokiFrontApp() else { return }
         throw Refusal("unknown error", "not sent: Poki itself is in front, and nothing is tapped or typed in Poki. Open the task's app first (launch)")
     }
 
