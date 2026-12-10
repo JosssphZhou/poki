@@ -474,6 +474,7 @@ final class AppModel {
         else { SetupVault.mirrorPairingFromContainer(storage: resolvedStorage) }
         let core = LiveCore(host: host, transport: transport ?? (automationPath == .inProcess ? InProcessWDA(openingSessions: inProcessOpens) : URLSessionTransport()), storage: resolvedStorage)
         self.core = core
+        if storage == nil { BackgroundLab.shared.onEnd = { [weak core] in core?.endBackgroundSession() } }
         // Voice taps get the same rules and approval card as an agent's `do`.
         // Production instances (`storage == nil`) bind the live singleton CodexVoice bridge; isolated storage
         // instances must inject an explicit SubscriptionVoice bridge instead of falling back to `.shared`.
@@ -1557,6 +1558,7 @@ final class AppModel {
 
     private func invalidateAutomation() {
         host.invalidateAutomation()
+        BackgroundLab.shared.end()
         autoUnlock.cancelAttempt()
         if case .closing(reopen: true) = inProcessSession {
             inProcessSession = .closing(reopen: false)
@@ -1779,6 +1781,7 @@ final class AppModel {
     /// The runner is off and starts on the next agent request.
     private func standBy(reason: String?, keepingDone: Bool = false) {
         preparingCellularImage = false
+        BackgroundLab.shared.end()
         runnerPaused = true
         endLiveActivityTaskGeneration()
         runner = RunnerStatus(state: "standby", detail: reason.map { "\($0). It starts again when an agent asks." } ?? "It starts when an agent asks.")

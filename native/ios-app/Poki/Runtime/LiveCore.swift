@@ -37,6 +37,8 @@ final class LiveCore: CoreSession {
         config.appNames = { SpeedOptions.appNames }
         config.quickRead = { SpeedOptions.quickRead }
         config.screenHistory = HistoryStore.agentSource
+        // Background Lab: off unless the owner turned it on in Testing Options.
+        config.background = { BackgroundLabSwitch.shared.isOn }
         core = PokiCore(config: config, host: host, transport: transport)
         (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(64))
         let continuation = self.continuation
@@ -84,6 +86,8 @@ final class LiveCore: CoreSession {
     func accessChanged() { core.accessChanged() }
     /// The app's own MCP tools (ask_poki), after look, do and status.
     func setHostTools(_ tools: [HostTool]) { core.setHostTools(tools) }
+    /// Background Lab: forgets every background look.
+    func endBackgroundSession() { core.endBackgroundSession() }
     func saveTaskMemories(_ writes: [TaskMemoryWrite], conversation: String, task: String) -> [Int] {
         core.saveTaskMemories(writes, conversation: conversation, task: task)
     }

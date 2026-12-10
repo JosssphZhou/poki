@@ -1168,6 +1168,7 @@ final class ChatModel {
                           tools: Harness.toolSpecs(inSplitView: inSplitView, includeScreenHistory: true,
                                                    includeMemoryAttribution: true,
                                                    includeAskUser: asks && !inSplitView,
+                                                   includeBackground: true,
                                                    resultCardMode: .all),
                           inSplitView: inSplitView, carrying: changedWorkspace ? [] : loop?.messages ?? []) { [weak self] call in
             guard let self else { return PokiCore.ToolAnswer(text: "Task stopped. Action not executed.", jpeg: nil, isError: true) }
@@ -1849,6 +1850,11 @@ final class ChatModel {
                 recordSplitViewRead(read)
             }
             return response
+        case PokiCore.backgroundToolName:
+            if let refusal = selectRoute(.app) { return refusal }
+            let answer = await app.runTool(call.name, arguments: call.arguments, localTask: localTask)
+            if answer.text.hasPrefix("background_unavailable") { BackgroundLab.shared.markUnavailable() }
+            return answer
         case "screen_history":
             return PokiCore.ToolAnswer(text: "This tool is not available. Ask through personal_context when the owner lets you.", jpeg: nil, isError: true)
         default:

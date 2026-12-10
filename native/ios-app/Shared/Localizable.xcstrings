@@ -14601,6 +14601,29 @@
         }
       }
     },
+    "End Background Session": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End Background Session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结束后台会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結束背景工作階段"
+          }
+        }
+      }
+    },
     "End Live Activity": {
       "localizations": {
         "zh-Hans": {
@@ -20350,6 +20373,29 @@
         }
       }
     },
+    "Lab": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实验室"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "實驗室"
+          }
+        }
+      }
+    },
     "Language": {
       "extractionState": "manual",
       "localizations": {
@@ -25459,6 +25505,29 @@
         }
       }
     },
+    "Not available on this iPhone yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not available on this iPhone yet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 暂不支持"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這部 iPhone 暫不支援"
+          }
+        }
+      }
+    },
     "Not enough quota or permission. Check the account’s billing and the key’s permissions.": {
       "localizations": {
         "en": {
@@ -25958,6 +26027,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "關閉"
+          }
+        }
+      }
+    },
+    "Off by default. Poki can read an open app and use a few of its controls while you use another app.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default. Poki can read an open app and use a few of its controls while you use another app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认关闭。你使用其他应用时，Poki 可以读取一个已打开的应用，并使用它的少量控件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "預設關閉。你使用其他 App 時，Poki 可以讀取一個已開啟的 App，並使用它的少量控制項目。"
           }
         }
       }
@@ -50318,6 +50410,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "魔法長袍"
+          }
+        }
+      }
+    },
+    "Work in the Background": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Work in the Background"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在后台工作"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在背景工作"
           }
         }
       }

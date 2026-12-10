@@ -152,6 +152,8 @@ struct TestingOptionsView: View {
     var body: some View {
         @Bindable var model = model
         Form {
+            // Background Lab: reads and a few actions in an app behind the one in front, off by default.
+            BackgroundLabSection()
             Section {
                 Toggle("ask_poki Tool", isOn: $model.askPokiTool)
             } header: {
