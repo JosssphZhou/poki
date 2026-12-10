@@ -75,6 +75,9 @@ public struct CoreConfig: Sendable {
     /// Background Lab: the in-app chat's background tool works only while this answers true. Read at
     /// each call. Nil (off) unless the host's off-by-default switch is wired in.
     public var background: (@Sendable () -> Bool)?
+    /// Background Lab: the host's session number, read when a background request is created and sent
+    /// with it, so the phone runs it only in the session that made it.
+    public var backgroundSession: (@Sendable () -> Int)?
 
     public init(runnerURL: URL = URL(string: "http://127.0.0.1:8100")!, sensitive: SensitivityRules = SensitivityRules(), approvalWait: Double = 115, toolDeadline: Double = 25, actionCap: Double = 6, readTimeout: Double = 4, busyWait: Double = 2, runnerWait: Double = 15, treeFormat: String = "xml", ownApps: [String] = ["nz.zheha.poki"], accessibilityDeadline: Double = 2, taskGap: Double = 300, humanize: Bool? = nil, screenHistory: ScreenHistorySource? = nil) {
         self.accessibilityDeadline = accessibilityDeadline
@@ -424,6 +427,12 @@ public final class PokiCore: @unchecked Sendable {
     /// Background Lab: the elements of each app's latest background look, by number, so that an action
     /// is checked against the policy and the approval rules before anything is sent.
     let backgroundLooks = LockedBox<[String: [Int: BackgroundTarget]]>([:])
+    /// Background Lab: changes when a background session ends. A request made under an earlier one sends nothing.
+    let backgroundEpoch = LockedBox(0)
+    /// Background Lab: the approval a background request is waiting on, withdrawn when its session ends.
+    let backgroundApprovalID = LockedBox<String?>(nil)
+    /// Background Lab: why this iPhone answered that it cannot do background steps, until the session ends.
+    let backgroundUnsupported = LockedBox<String?>(nil)
     private var itemPictureSources = ItemPictureSources()
     private let taskScreenshots = TaskScreenshotStore()
     private let sessions = LockedBox<Set<String>>([])

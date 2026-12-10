@@ -57,6 +57,10 @@ static BOOL PKBGIsContainer(NSUInteger type) { return type == 19 || type == 22 |
     return shared;
 }
 
++ (BOOL)isUnsupportedCode:(NSString *)code {
+    return code && [@[@"no_element_api", @"snapshot_api_unavailable", @"action_api_unavailable"] containsObject:code];
+}
+
 - (void)endSession {
     @synchronized (self) { [_held removeAllObjects]; [_known removeAllObjects]; }
 }
@@ -114,7 +118,7 @@ static BOOL PKBGIsContainer(NSUInteger type) { return type == 19 || type == 22 |
     NSString *given = nil;
     id root = [[PKInProcess shared] backgroundSnapshotForPID:pid code:&given];
     // A snapshot that never got an answer once can be the app just moving behind another: one more read.
-    if (!root && ![given isEqualToString:@"no_element_api"]) { usleep(500000); given = nil; root = [[PKInProcess shared] backgroundSnapshotForPID:pid code:&given]; }
+    if (!root && ![PKBackground isUnsupportedCode:given]) { usleep(500000); given = nil; root = [[PKInProcess shared] backgroundSnapshotForPID:pid code:&given]; }
     if (!root && code) *code = given ?: @"snapshot_failed";
     return root;
 }
@@ -175,7 +179,8 @@ static void PKBGWalk(id snapshot, NSUInteger container, NSMutableArray<PKBackgro
     id element = [snapshot valueForKey:@"accessibilityElement"];
     SEL s = NSSelectorFromString(@"performAction:onElement:value:error:");
     Class actionClass = NSClassFromString(@"XCUIAccessibilityAction");
-    if (!ax || !element || !actionClass || ![ax respondsToSelector:s]) return [PKBackgroundOutcome refused:@"unavailable"];
+    if (!ax || !actionClass || ![ax respondsToSelector:s]) return [PKBackgroundOutcome refused:@"action_api_unavailable"];
+    if (!element) return [PKBackgroundOutcome refused:@"no_element"];
     id actionObject = ((id (*)(id, SEL, NSInteger))objc_msgSend)([actionClass alloc], NSSelectorFromString(@"initWithAXAction:"), action);
     NSError *error = nil;
     BOOL ok = ((BOOL (*)(id, SEL, id, id, id, NSError **))objc_msgSend)(ax, s, actionObject, element, value, &error);
@@ -195,7 +200,8 @@ static void PKBGWalk(id snapshot, NSUInteger container, NSMutableArray<PKBackgro
     id ax = [self axClient];
     id target = [element.snapshot valueForKey:@"accessibilityElement"];
     SEL s = NSSelectorFromString(@"setAttribute:value:element:outError:");
-    if (!ax || !target || ![ax respondsToSelector:s]) return [PKBackgroundOutcome refused:@"unavailable"];
+    if (!ax || ![ax respondsToSelector:s]) return [PKBackgroundOutcome refused:@"action_api_unavailable"];
+    if (!target) return [PKBackgroundOutcome refused:@"no_element"];
     NSError *error = nil;
     BOOL ok = ((BOOL (*)(id, SEL, id, id, id, NSError **))objc_msgSend)(ax, s, @"XC_kAXXCAttributeValue", value, target, &error);
     return ok ? [PKBackgroundOutcome accepted] : [PKBackgroundOutcome refused:[NSString stringWithFormat:@"ax_refused_%ld", (long)error.code]];

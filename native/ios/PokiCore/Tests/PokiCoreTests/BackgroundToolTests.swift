@@ -211,10 +211,31 @@ final class BackgroundToolTests: XCTestCase {
         let denied = await core.call("background", ["op": "look", "app": .string(Self.app)], local: true)
         XCTAssertTrue(denied.text.hasPrefix("background_unavailable"), denied.text)
         XCTAssertTrue(denied.text.contains("not available on this iPhone yet"), denied.text)
+        core.endBackgroundSession()
         wda.set("POST /poki/background") { _ in (200, ["value": ["status": "not_readable", "detail": "kAXErrorServerNotFound"]]) }
         let once = await core.call("background", ["op": "look", "app": .string(Self.app)], local: true)
         XCTAssertTrue(once.text.hasPrefix("error:") && once.text.contains("look again once"), "a missed read is not this iPhone saying no: \(once.text)")
         XCTAssertTrue(wda.bodies("POST /wda/tap").isEmpty && wda.bodies("POST /wda/apps/activate").isEmpty, "no foreground input as a fallback")
+    }
+
+    func testUnsupportedStopsTheRequestWithoutAForegroundFallback() async {
+        let (wda, sent) = fixture(controls, answers: ["look": ["status": "unavailable", "detail": "snapshot_api_unavailable"]])
+        let core = onCore(wda, approvalWait: 5)
+        let first = await core.call("background", ["op": "look", "app": .string(Self.app)], local: true)
+        XCTAssertTrue(first.isError)
+        XCTAssertTrue(first.text.hasPrefix("background_unavailable") && first.text.contains("snapshot_api_unavailable"), first.text)
+        XCTAssertTrue(first.text.contains("stops here"), first.text)
+        XCTAssertFalse(first.text.contains("Use look and do") || first.text.contains("look again"), "an unsupported iPhone is no reason to go to the front or retry: \(first.text)")
+        let again = await core.call("background", ["op": "look", "app": .string(Self.app)], local: true)
+        XCTAssertTrue(again.text.hasPrefix("background_unavailable"), again.text)
+        let step = await core.call("background", ["op": "activate", "app": .string(Self.app), "ref": 7], local: true)
+        XCTAssertTrue(step.text.hasPrefix("background_unavailable"), step.text)
+        XCTAssertNil(core.pendingApproval, "a request that cannot run asks for no approval")
+        XCTAssertEqual(sent.value.count, 1, "after this iPhone said no, the session sends nothing more")
+        XCTAssertTrue(wda.bodies("POST /wda/tap").isEmpty && wda.bodies("POST /wda/apps/activate").isEmpty, "no foreground input as a fallback")
+        core.endBackgroundSession()
+        _ = await core.call("background", ["op": "look", "app": .string(Self.app)], local: true)
+        XCTAssertEqual(sent.value.count, 2, "a new session asks the iPhone again")
     }
 
     // MARK: Approvals
@@ -295,6 +316,38 @@ final class BackgroundToolTests: XCTestCase {
         let answer = await pending
         XCTAssertTrue(answer.text.hasPrefix("Task stopped"), answer.text)
         XCTAssertEqual(sent.value.count, 1)
+    }
+
+    func testEndingTheSessionBeforeApprovalWithdrawsItAndSendsNothing() async {
+        let (wda, sent) = fixture(controls)
+        let core = onCore(wda, approvalWait: 5)
+        _ = await core.call("background", ["op": "look", "app": .string(Self.app)], local: true)
+        async let pending = core.call("background", ["op": "activate", "app": .string(Self.app), "ref": 7], local: true)
+        let approval = await waitForApproval(core)
+        XCTAssertNotNil(approval)
+        // End Background Session, with the switch still on.
+        core.endBackgroundSession()
+        XCTAssertNil(core.pendingApproval, "the old request's approval is withdrawn with its session")
+        if let approval { core.resolveApproval(id: approval.id, approved: true) }
+        let answer = await pending
+        XCTAssertTrue(answer.text.hasPrefix("not_sent: the background session ended"), answer.text)
+        XCTAssertEqual(sent.value.count, 1, "the step approved after its session ended never reached the phone")
+        let reused = await core.call("background", ["op": "activate", "app": .string(Self.app), "ref": 7], local: true)
+        XCTAssertTrue(reused.text.contains("not in the latest background look"), reused.text)
+        XCTAssertEqual(sent.value.count, 1)
+    }
+
+    func testRequestsCarryTheSessionThatMadeThem() async {
+        let (wda, sent) = fixture(controls)
+        let host = LockedBox(3)
+        let core = makeCore(wda) { config in
+            config.background = { true }
+            config.backgroundSession = { host.value }
+        }.0
+        _ = await core.call("background", ["op": "look", "app": .string(Self.app)], local: true)
+        host.value = 4
+        _ = await core.call("background", ["op": "activate", "app": .string(Self.app), "ref": 1], local: true)
+        XCTAssertEqual(sent.value.map { $0["session"]?.int }, [3, 4], "the phone runs each request only in the session it names")
     }
 
     func testStepsShowOnTheLiveActivityWithoutAppContent() async {

@@ -54,7 +54,7 @@ struct BackgroundTarget: Sendable, Equatable {
 extension PokiCore {
     public static let backgroundToolName = "background"
 
-    public static let backgroundInstructions = "Lab: background reads an app that is open behind the one in front, and takes a few steps in it without bringing it forward, so the owner can keep using the phone. The app must have been in front once since Poki's session began. Start with background {op: \"look\", app}. Then scroll, back, set (a text field's value, never submitted) and activate (a control's own accessibility action) act on the numbers of that look. done_in_background means the change was read back from the app. needs_front means the step was not done in the background: do it with the normal do {app, actions}, which brings the app forward, and never repeat it in the background. There are no taps by position and no screenshots in the background."
+    public static let backgroundInstructions = "Lab: background reads an app that is open behind the one in front, and takes a few steps in it without bringing it forward, so the owner can keep using the phone. The app must have been in front once since Poki's session began. Start with background {op: \"look\", app}. Then scroll, back, set (a text field's value, never submitted) and activate (a control's own accessibility action) act on the numbers of that look. done_in_background means the change was read back from the app. needs_front means the step was not done in the background: do it with the normal do {app, actions}, which brings the app forward, and never repeat it in the background. background_unavailable means this iPhone cannot do background steps: stop that request and tell the owner, with no look or do in its place. There are no taps by position and no screenshots in the background."
 
     public static let backgroundTool: JSON = [
         "name": "background",
@@ -71,9 +71,18 @@ extension PokiCore {
 
     var isBackgroundEnabled: Bool { config.background?() == true }
 
-    /// The switch went off or Stop was pressed: the looks are forgotten, so no later action can use them.
+    /// The switch went off, Stop or End Background Session was pressed: the looks are forgotten and a
+    /// request still waiting on its approval is withdrawn, so nothing made in this session is sent.
     public func endBackgroundSession() {
+        backgroundEpoch.update { $0 += 1 }
         backgroundLooks.value = [:]
+        backgroundUnsupported.value = nil
+        let pending = backgroundApprovalID.update { id -> String? in
+            let old = id
+            id = nil
+            return old
+        }
+        if let pending { approvals.withdraw(id: pending) }
     }
 
     func backgroundCall(_ args: JSON, local: Bool) async -> ToolResult {
@@ -82,6 +91,7 @@ extension PokiCore {
         guard isBackgroundEnabled else {
             return ToolResult(text: "background_off: Work in the Background is off in Poki's Testing Options. Nothing was sent. Use look and do.", jpeg: nil, isError: true)
         }
+        let session = backgroundEpoch.value
         guard let opName = args["op"]?.string, let op = BackgroundPolicy.Op(rawValue: opName) else {
             return ToolResult(text: "error: op must be look, scroll, back, set or activate. There are no taps by position in the background. Nothing was sent.", jpeg: nil, isError: true)
         }
@@ -92,7 +102,9 @@ extension PokiCore {
         if config.isPoki(Foreground(bundleID: bundle, name: nil)) {
             return ToolResult(text: "error: background does not act on Poki itself. Nothing was sent.", jpeg: nil, isError: true)
         }
+        if let detail = backgroundUnsupported.value { return Self.unavailable(bundle, detail: detail) }
         var body: [String: JSON] = ["op": .string(op.rawValue), "bundle": .string(bundle)]
+        if let hostSession = config.backgroundSession?() { body["session"] = .number(Double(hostSession)) }
         var target: BackgroundTarget?
         if op == .scroll || op == .set || op == .activate {
             // A whole, finite number in range, or nothing is sent (Int() traps on the rest).
@@ -131,15 +143,17 @@ extension PokiCore {
                                                              action: body["action"]?.string, actions: target.actions) {
             return Self.needsFront(op, bundle, why, sent: false)
         }
-        if op != .look, let refusal = await backgroundApproval(op, bundle: bundle, target: target, text: body["text"]?.string, action: body["action"]?.string) {
+        if op != .look, let refusal = await backgroundApproval(op, bundle: bundle, target: target, text: body["text"]?.string, action: body["action"]?.string, session: session) {
             return refusal
         }
         guard !PhoneOperationCancellation.stopped, isBackgroundEnabled else { return Computer.stoppedResult }
+        guard backgroundEpoch.value == session else { return Self.sessionEnded(op, bundle) }
         guard await gate.enter(waiting: config.busyWait) else {
             return ToolResult(text: "busy: another call is still running (\(gate.current ?? "a tool")). Nothing was sent. Call again in a moment.", jpeg: nil, isError: true)
         }
         defer { gate.leave() }
         guard !PhoneOperationCancellation.stopped, isBackgroundEnabled else { return Computer.stoppedResult }
+        guard backgroundEpoch.value == session else { return Self.sessionEnded(op, bundle) }
         gate.current = "background: \(op.rawValue)"
         defer { gate.current = nil }
         let activity = ToolActivity(id: UUID().uuidString, name: Self.backgroundToolName,
@@ -150,18 +164,28 @@ extension PokiCore {
             answer = try await computer.runner.raw("POST", "/poki/background", .object(body), timeout: 30, countsAsMiss: false)
         } catch {
             let output: ToolResult
-            if let failure = error as? RunnerError, failure.delivery == .notSent || failure.status == 404 || failure.code == "unknown command" {
-                output = Self.unavailable(bundle, detail: failure.code ?? "not_sent")
+            let failure = error as? RunnerError
+            if let failure, failure.status == 404 || failure.code == "unknown command" {
+                // No background route on this runner: this iPhone cannot do background steps.
+                let detail = failure.code ?? "no_route"
+                if backgroundEpoch.value == session { backgroundUnsupported.value = detail }
+                output = Self.unavailable(bundle, detail: detail)
+            } else if let failure, failure.delivery == .notSent {
+                output = Self.notReadable(bundle, detail: failure.code ?? "not_sent")
             } else {
                 // A look sends nothing to the app; an action may have reached it.
-                output = op == .look ? Self.unavailable(bundle, detail: "no_answer")
+                output = op == .look ? Self.notReadable(bundle, detail: "no_answer")
                     : ToolResult(text: "needs_front: \(op.rawValue) was sent to \(bundle) but Poki got no answer, so whether it took effect is unknown. Call background look to check before anything else. Do not repeat it in the background.", jpeg: nil, isError: true)
             }
             emit(.toolFinished(activity, .failed("not answered"), ToolFacts(app: nil, thumbnail: nil)))
             return output
         }
         let value = answer["value"] ?? answer
-        if let elements = value["elements"]?.array {
+        let current = backgroundEpoch.value == session
+        if current, value["status"]?.string == "unavailable" { backgroundUnsupported.value = value["detail"]?.string ?? "no_session" }
+        if !current {
+            // The session ended while this was on its way: its numbers belong to no session.
+        } else if let elements = value["elements"]?.array {
             var byRef: [Int: BackgroundTarget] = [:]
             for e in elements {
                 guard let ref = e["ref"]?.int else { continue }
@@ -183,7 +207,7 @@ extension PokiCore {
     }
 
     /// The existing approval rules, as `do` applies them: a step they flag waits for the owner's OK.
-    private func backgroundApproval(_ op: BackgroundPolicy.Op, bundle: String, target: BackgroundTarget?, text: String?, action: String?) async -> ToolResult? {
+    private func backgroundApproval(_ op: BackgroundPolicy.Op, bundle: String, target: BackgroundTarget?, text: String?, action: String?, session: Int) async -> ToolResult? {
         let app = Foreground(bundleID: bundle, name: nil)
         let all = backgroundLooks.value[bundle].map { look in look.keys.sorted().compactMap { look[$0]?.element } }
         var reason = config.rules.reason(touching: target?.element, typing: op == .set, app: app, secureOnScreen: false, in: all)
@@ -207,7 +231,20 @@ extension PokiCore {
         case .back, .look: summary = "Go back"
         }
         let approval = approvals.request(app: app.describe, summary: summary, reason: reason, scope: ApprovalScope(actions: "background:\(UUID().uuidString)"))
-        switch await approvals.wait(id: approval.id, seconds: config.approvalWait) {
+        backgroundApprovalID.value = approval.id
+        defer { backgroundApprovalID.update { if $0 == approval.id { $0 = nil } } }
+        // The approval belongs to the session that asked for it: once that session ends, it and the
+        // step it covers are gone, whatever the owner answers.
+        guard backgroundEpoch.value == session else {
+            approvals.withdraw(id: approval.id)
+            return Self.sessionEnded(op, bundle)
+        }
+        let decision = await approvals.wait(id: approval.id, seconds: config.approvalWait)
+        guard backgroundEpoch.value == session else {
+            approvals.withdraw(id: approval.id)
+            return Self.sessionEnded(op, bundle)
+        }
+        switch decision {
         case .approved?:
             _ = approvals.consumeGrant(scope: approval.scope)
             return nil
@@ -226,8 +263,19 @@ extension PokiCore {
         return ToolResult(text: "needs_front: \(op.rawValue) cannot run with \(bundle) in the background (\(why)). \(what) Do this step with do {app: \"\(bundle)\", actions: [...]}, which brings the app forward. Do not retry it in the background.", jpeg: nil, isError: false)
     }
 
+    /// This iPhone cannot do background steps: the request stops here, with no foreground fallback.
     static func unavailable(_ bundle: String, detail: String) -> ToolResult {
-        ToolResult(text: "background_unavailable: background steps are not available on this iPhone yet (\(detail)). Nothing was sent to \(bundle). Use look and do.", jpeg: nil, isError: true)
+        ToolResult(text: "background_unavailable: background steps are not available on this iPhone yet (\(detail)). Nothing was sent to \(bundle). This background request stops here. Do not retry it in the background, and do not do it with look or do in its place. Tell the owner that this iPhone does not support Work in the Background yet.", jpeg: nil, isError: true)
+    }
+
+    /// The app's elements did not come this time: one more look, then the normal path.
+    static func notReadable(_ bundle: String, detail: String) -> ToolResult {
+        ToolResult(text: "error: \(bundle)'s elements were not read this time (\(detail)). Nothing was sent. Call background look again once; if it fails again, use look and do.", jpeg: nil, isError: true)
+    }
+
+    /// The background session that made this request ended before it was sent.
+    static func sessionEnded(_ op: BackgroundPolicy.Op, _ bundle: String) -> ToolResult {
+        ToolResult(text: "not_sent: the background session ended before \(op.rawValue) in \(bundle) was sent, so its approval and element numbers no longer hold. Nothing was sent. Do not repeat it in the background, and ask the owner before doing it another way.", jpeg: nil, isError: true)
     }
 
     /// The runner's answer as the model reads it.
@@ -251,7 +299,7 @@ extension PokiCore {
         case "unavailable":
             return unavailable(bundle, detail: detail.isEmpty ? "no_session" : detail)
         case "not_readable":
-            return ToolResult(text: "error: \(bundle)'s elements were not read this time (\(detail)). Nothing was sent. Call background look again once; if it fails again, use look and do.", jpeg: nil, isError: true)
+            return notReadable(bundle, detail: detail)
         default:
             return ToolResult(text: "error: the background answer was not understood. Nothing more was sent. Use look and do.", jpeg: nil, isError: true)
         }

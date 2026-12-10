@@ -33,10 +33,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface PKBackground : NSObject
 + (instancetype)shared;
+/// The automation session on this iPhone lacks an API background steps need (no_element_api,
+/// snapshot_api_unavailable, action_api_unavailable): nothing is retried or sent.
++ (BOOL)isUnsupportedCode:(nullable NSString *)code;
 
 /// Reads the app's tree, after keeping it running in the background. Elements are numbered in
 /// depth-first order. On failure `code` is not_seen (no running process Poki has read in front this
-/// session), session:<code> when the automation session cannot serve it, no_element_api, or the
+/// session), session:<code> when the automation session cannot serve it, an unsupported code, or the
 /// snapshot's own code.
 - (nullable NSArray<PKBackgroundElement *> *)elementsOf:(NSString *)bundleID code:(NSString *_Nullable *_Nullable)code;
 /// The element's own accessibility activate, or its named custom action when `action` is set.

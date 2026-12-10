@@ -39,6 +39,7 @@ final class LiveCore: CoreSession {
         config.screenHistory = HistoryStore.agentSource
         // Background Lab: off unless the owner turned it on in Testing Options.
         config.background = { BackgroundLabSwitch.shared.isOn }
+        config.backgroundSession = { BackgroundLabSwitch.shared.session }
         core = PokiCore(config: config, host: host, transport: transport)
         (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(64))
         let continuation = self.continuation

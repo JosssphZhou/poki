@@ -7,8 +7,10 @@ import PokiCore
 /// Answers carry a status: done, needs_front, unverified, stale, not_seen, unavailable, off or stopped.
 enum BackgroundRoute {
     static func answer(_ body: JSON?, lab: BackgroundLabSwitch = .shared) -> JSON {
-        let session = lab.session
+        // The session that made the request, as PokiCore read it then: once it has ended, nothing runs.
+        let session = body?["session"]?.int ?? lab.session
         guard lab.isOn else { return ["status": "off"] }
+        guard lab.session == session else { return ["status": "stopped"] }
         guard let op = body?["op"]?.string.flatMap(BackgroundPolicy.Op.init(rawValue:)),
               let bundle = body?["bundle"]?.string, !bundle.isEmpty else { return ["status": "invalid"] }
         let started = ProcessInfo.processInfo.systemUptime
@@ -68,6 +70,7 @@ enum BackgroundRoute {
             return done(before)
         }
         guard outcome.accepted else {
+            if PKBackground.isUnsupportedCode(outcome.failure) { return ["status": "unavailable", "detail": .string(outcome.failure ?? "")] }
             return ["status": "needs_front", "sent": true, "detail": .string("the app refused the accessibility action, \(outcome.failure ?? "refused")")]
         }
         // A push, pop or presentation in a background app waits for a layout pass: two, with time for
@@ -87,12 +90,13 @@ enum BackgroundRoute {
         return verified ? done(after) : ["status": "unverified"]
     }
 
-    /// A session that cannot serve background reads is this iPhone saying no: not available yet. A tree
-    /// that did not come this time is only not readable now.
+    /// A session that cannot serve background reads, or lacks an API they need, is this iPhone saying
+    /// no: not available yet, and the request stops. A tree that did not come this time is only not
+    /// readable now.
     static func failure(_ code: String) -> JSON {
         if code == "not_seen" { return ["status": "not_seen"] }
         let detail = JSON.string(String(code.prefix(80)))
-        if code.hasPrefix("session:") || code == "no_element_api" { return ["status": "unavailable", "detail": detail] }
+        if code.hasPrefix("session:") || PKBackground.isUnsupportedCode(code) { return ["status": "unavailable", "detail": detail] }
         return ["status": "not_readable", "detail": detail]
     }
 

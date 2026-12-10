@@ -2,7 +2,7 @@
 
 Background Lab lets the in-app chat read an app that is open behind the one in front, and take a small, allowlisted set of steps in it without bringing it forward. It is off by default.
 
-**Unproven on a physical iPhone.** Every result below comes from the iOS Simulator. The in-app route uses the testmanagerd session that Poki already opens in-process (`PKInProcess`). Earlier XCTest-runner probes on an iPhone 17 Pro read and operated background apps through testmanagerd, but they did not run inside Poki. The two earlier attempts to run an in-app Lab build on the phone never reached the safety gate. When this iPhone's session cannot serve a background read, the tool answers `background_unavailable` and Settings shows "Not available on this iPhone yet". There is no fallback of any kind.
+**Unproven on a physical iPhone.** Every result below comes from the iOS Simulator. The in-app route uses the testmanagerd session that Poki already opens in-process (`PKInProcess`). Earlier XCTest-runner probes on an iPhone 17 Pro read and operated background apps through testmanagerd, but they did not run inside Poki. The two earlier attempts to run an in-app Lab build on the phone never reached the safety gate. When this iPhone's session cannot serve a background read, or lacks the snapshot or action API that background steps use (`no_element_api`, `snapshot_api_unavailable`, `action_api_unavailable`), the tool answers `background_unavailable` and Settings shows "Not available on this iPhone yet". That request stops there. It is not retried, and the model is told not to do it with `look` or `do` instead. The rest of the session answers the same way without sending anything, until the session ends. A read that only failed this time (`not_readable`) is still tried once more, and a control that needs the app in front still answers `needs_front`.
 
 ## The switch
 
@@ -65,7 +65,8 @@ Foreground app changes during the background steps: 0.
 
 - **Approvals.** A step that the existing rules flag waits for the owner's approval on the card, the Live Activity and the notification before anything is sent. This covers payments, deletions, calls, messages, guarded apps and controls with no readable text.
 - **Indicator.** Each step shows on the Live Activity ("Read an app in the background", "Act in an app in the background"). Settings shows the app in use.
-- **Stop.** Stop, Turn Off, a task ending and the switch going off all end the session. Every later action needs a new look.
+- **Stop.** Stop, Turn Off, End Background Session, a task ending and the switch going off all end the session. Every later action needs a new look.
+- **Session binding.** Each request carries the session that made it. When that session ends, an approval it is still waiting on is withdrawn, and approving it afterwards sends nothing. The phone also refuses a request whose session has ended.
 - **Outside agents.** The tool is never listed over Poki MCP. A `tools/call` for it gets the same answer as any tool that does not exist. A task an outside agent hands to Poki through `ask_poki` does not get the tool either, so only the owner's own chat can use it.
 - **Logs.** The app log records the op, its status and its duration. It never records labels, values or typed text.
 

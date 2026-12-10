@@ -91,6 +91,28 @@ final class BackgroundLabTests: XCTestCase {
         XCTAssertEqual(BackgroundRoute.failure("Error getting main window kAXErrorServerNotFound")["status"]?.string, "not_readable")
     }
 
+    func testAMissingSnapshotOrActionAPIReadsAsUnsupported() {
+        for code in ["snapshot_api_unavailable", "action_api_unavailable", "no_element_api"] {
+            XCTAssertTrue(PKBackground.isUnsupportedCode(code), code)
+            XCTAssertEqual(BackgroundRoute.failure(code)["status"]?.string, "unavailable", "\(code) is this iPhone saying no, not a read to retry")
+        }
+        for code in ["no_snapshot", "snapshot_failed", "snapshot_unreadable", "no_element", "ax_refused_-25204"] {
+            XCTAssertFalse(PKBackground.isUnsupportedCode(code), code)
+        }
+        XCTAssertEqual(BackgroundRoute.failure("no_snapshot")["status"]?.string, "not_readable")
+    }
+
+    func testARequestFromAnEndedSessionRunsNothing() {
+        let lab = BackgroundLabSwitch(directory: directory)
+        lab.set(true)
+        let old = lab.session
+        lab.endSession()
+        for op in ["look", "activate", "set"] {
+            let answer = BackgroundRoute.answer(["op": .string(op), "bundle": "local.pokimcp.axfixture", "ref": 1, "text": "x", "session": .number(Double(old))], lab: lab)
+            XCTAssertEqual(answer["status"]?.string, "stopped", op)
+        }
+    }
+
     func testTypeNames() {
         XCTAssertEqual(BackgroundRoute.typeName(9), "Button")
         XCTAssertEqual(BackgroundRoute.typeName(21), "NavigationBar")
