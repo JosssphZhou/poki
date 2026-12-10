@@ -120,10 +120,14 @@ enum MacSettingsViewState: Equatable {
 }
 
 enum MacForwardProbeCopy {
+    static var localNetworkDeniedMessage: String {
+        AppLocalization.text(LocalizedStringResource("Local Network access is off for Poki. Turn on Local Network in Settings to find and connect to your Mac."))
+    }
+
     static func offlineBanner(for failure: MacForwardProbeFailure) -> String {
         switch failure {
         case .localNetworkDenied:
-            return AppLocalization.text(LocalizedStringResource("Local Network access is off for Poki. Turn on Local Network in Settings to find and connect to your Mac."))
+            return localNetworkDeniedMessage
         case .unauthorized:
             return unauthorizedBanner()
         case .forbidden:
@@ -275,10 +279,14 @@ final class MacPairingScanState {
         using voice: VoiceModel,
         onPaired: (() -> Void)? = nil
     ) async {
-        guard case .valid(let link) = MacForwardPairingLink.parse(url) else {
-            if case .invalid(let error) = MacForwardPairingLink.parse(url) {
-                scanError = .link(error)
-            }
+        let link: MacForwardPairingLink
+        switch MacForwardPairingLink.parse(url) {
+        case .valid(let parsed):
+            link = parsed
+        case .invalid(let error):
+            scanError = .link(error)
+            return
+        case .notPairingLink:
             return
         }
         isPairingFromScan = true
@@ -422,18 +430,14 @@ struct MacPairingSettingsView: View {
     @ViewBuilder
     private var unpairedContent: some View {
         if discovery.state == .permissionDenied {
-            Section {
-                MacAlertBanner(
-                    tone: .amber,
-                    symbol: MacSettingsSymbols.localNetworkDenied,
-                    message: AppLocalization.text(LocalizedStringResource("Local Network access is off for Poki. Turn on Local Network in Settings to find and connect to your Mac.")),
-                    showsSettingsAction: true,
-                    onRetry: { discovery.restart() }
-                )
-            }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-            .accessibilityIdentifier("mac.settings.localNetworkDenied")
+            MacBannerSection(
+                tone: .amber,
+                symbol: MacSettingsSymbols.localNetworkDenied,
+                message: MacForwardProbeCopy.localNetworkDeniedMessage,
+                showsSettingsAction: true,
+                onRetry: { discovery.restart() },
+                accessibilityIdentifier: "mac.settings.localNetworkDenied"
+            )
         }
 
         if let scanError = scanState.scanError {
@@ -469,9 +473,10 @@ struct MacPairingSettingsView: View {
                     }
                 }
 
-                MacPrimaryButton(
+                MacCapsuleButton(
                     title: "Scan QR Code to Pair",
                     symbol: MacSettingsSymbols.scanQR,
+                    style: .primary,
                     busy: scanState.isPairingFromScan,
                     disabled: scanState.isPairingFromScan
                 ) {
@@ -487,21 +492,7 @@ struct MacPairingSettingsView: View {
                 if !discovery.macs.isEmpty {
                     ForEach(discovery.macs) { mac in
                         NavigationLink(value: MacPairingRoute.manual(mac)) {
-                            HStack(spacing: SettingsRowMetrics.iconSpacing) {
-                                SettingsIcon(symbol: MacSettingsSymbols.mac)
-                                    .padding(.vertical, SettingsRowMetrics.iconLineInset)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: mac.displayName)
-                                        .font(.allo(.body, .medium))
-                                        .foregroundStyle(Color(.label))
-                                        .lineLimit(1)
-                                    Text(verbatim: mac.endpoint.displayHost)
-                                        .font(.allo(.footnote))
-                                        .foregroundStyle(Color(.secondaryLabel))
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                                Spacer(minLength: 8)
+                            MacNearbyRow(mac: mac) {
                                 Text("Pair")
                                     .font(.allo(.subheadline, .medium))
                                     .foregroundStyle(Tint.blueText)
@@ -547,7 +538,7 @@ struct MacPairingSettingsView: View {
 
         Section {
             NavigationLink(value: MacPairingRoute.manual(nil)) {
-                SettingsRow(title: "Enter Address and Code Manually", symbol: "keyboard")
+                SettingsRow(title: "Enter Address and Code Manually", symbol: MacSettingsSymbols.manualEntry)
             }
             .accessibilityIdentifier("mac.settings.manual")
         }
@@ -557,23 +548,7 @@ struct MacPairingSettingsView: View {
 
     @ViewBuilder
     private func pairedCheckingInitialContent(config: MacForwardConfig) -> some View {
-        Section {
-            pairedDeviceHeaderRow(
-                name: config.displayName,
-                iconTone: .accent,
-                badge: .checking
-            )
-            LabeledContent("Service Address") {
-                Text(verbatim: config.endpoint.displayHost)
-                    .font(.allo(.subheadline))
-                    .foregroundStyle(Color(.secondaryLabel))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-        } header: {
-            Group { SettingsHeader("Paired Device") }.settingsHeader()
-        }
-
+        pairedDeviceSection(config: config, iconTone: .accent, badge: .checking, toolCount: nil, checkedAt: nil)
         pairedManagementSection(isChecking: true)
         unpairSectionWithFooter
     }
@@ -588,13 +563,27 @@ struct MacPairingSettingsView: View {
         if let scanError = scanState.scanError {
             scanErrorSection(scanError)
         }
+        pairedDeviceSection(
+            config: config,
+            iconTone: .accent,
+            badge: isChecking ? .checking : .connected,
+            toolCount: toolCount,
+            checkedAt: checkedAt
+        )
+        pairedManagementSection(isChecking: isChecking)
+        unpairSectionWithFooter
+    }
 
+    @ViewBuilder
+    private func pairedDeviceSection(
+        config: MacForwardConfig,
+        iconTone: DeviceIconTone,
+        badge: StatusBadgeKind,
+        toolCount: Int?,
+        checkedAt: Date?
+    ) -> some View {
         Section {
-            pairedDeviceHeaderRow(
-                name: config.displayName,
-                iconTone: .accent,
-                badge: isChecking ? .checking : .connected
-            )
+            pairedDeviceHeaderRow(name: config.displayName, iconTone: iconTone, badge: badge)
             LabeledContent("Service Address") {
                 Text(verbatim: config.endpoint.displayHost)
                     .font(.allo(.subheadline))
@@ -602,24 +591,25 @@ struct MacPairingSettingsView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            LabeledContent("Available Tools") {
-                Text(verbatim: MacForwardProbeCopy.toolsReadyText(toolCount))
-                    .font(.allo(.subheadline, .medium))
-                    .foregroundStyle(Tint.greenInk)
+            if let toolCount {
+                LabeledContent("Available Tools") {
+                    Text(verbatim: MacForwardProbeCopy.toolsReadyText(toolCount))
+                        .font(.allo(.subheadline, .medium))
+                        .foregroundStyle(Tint.greenInk)
+                }
+                .accessibilityIdentifier("mac.settings.toolsCount")
             }
-            .accessibilityIdentifier("mac.settings.toolsCount")
-            LabeledContent("Last Checked") {
-                Text(verbatim: MacForwardProbeCopy.lastCheckedText(from: checkedAt, now: now))
-                    .font(.allo(.subheadline))
-                    .foregroundStyle(Color(.secondaryLabel))
+            if let checkedAt {
+                LabeledContent("Last Checked") {
+                    Text(verbatim: MacForwardProbeCopy.lastCheckedText(from: checkedAt, now: now))
+                        .font(.allo(.subheadline))
+                        .foregroundStyle(Color(.secondaryLabel))
+                }
+                .accessibilityIdentifier("mac.settings.lastChecked")
             }
-            .accessibilityIdentifier("mac.settings.lastChecked")
         } header: {
-            Group { SettingsHeader("Paired Device") }.settingsHeader()
+            SettingsHeader("Paired Device")
         }
-
-        pairedManagementSection(isChecking: isChecking)
-        unpairSectionWithFooter
     }
 
     @ViewBuilder
@@ -630,12 +620,14 @@ struct MacPairingSettingsView: View {
                 now = Date()
                 Task { await model.voice.probeMacForwardConnection() }
             } label: {
-                HStack(spacing: SettingsRowMetrics.iconSpacing) {
-                    SettingsIcon(symbol: "arrow.clockwise")
-                        .padding(.vertical, SettingsRowMetrics.iconLineInset)
-                    Text("Check Connection")
-                        .font(.allo(.body))
-                        .foregroundStyle(Tint.blueText)
+                HStack(spacing: 8) {
+                    SettingsLabel {
+                        Text("Check Connection")
+                            .font(.allo(.body))
+                            .foregroundStyle(Tint.blueText)
+                    } icon: {
+                        Image(systemName: MacSettingsSymbols.refresh)
+                    }
                     Spacer(minLength: 8)
                     if isChecking {
                         ProgressView()
@@ -647,11 +639,11 @@ struct MacPairingSettingsView: View {
             .accessibilityIdentifier("mac.settings.checkConnection")
 
             NavigationLink(value: MacPairingRoute.manual(nil)) {
-                SettingsRow(title: "Pair Again", symbol: "qrcode.viewfinder")
+                SettingsRow(title: "Pair Again", symbol: MacSettingsSymbols.scanQR)
             }
             .accessibilityIdentifier("mac.settings.pairAgain")
         } header: {
-            Group { SettingsHeader("Connection Management") }.settingsHeader()
+            SettingsHeader("Connection Management")
         }
     }
 
@@ -671,10 +663,8 @@ struct MacPairingSettingsView: View {
             }
             .accessibilityIdentifier("mac.settings.unpair")
         } footer: {
-            Group {
-                Text("Unpairing removes the saved Mac address and access credentials from this iPhone.")
-            }
-            .settingsFooter()
+            Text("Unpairing removes the saved Mac address and access credentials from this iPhone.")
+                .settingsFooter()
         }
     }
 
@@ -696,74 +686,52 @@ struct MacPairingSettingsView: View {
             scanErrorSection(scanError)
         }
 
-        Section {
-            MacAlertBanner(
-                tone: .amber,
-                symbol: localDenied ? "wifi.exclamationmark" : "wifi.slash",
-                message: MacForwardProbeCopy.offlineBanner(for: failure),
-                showsSettingsAction: localDenied,
-                onRetry: nil
-            )
-        }
-        .listRowInsets(EdgeInsets())
-        .listRowBackground(Color.clear)
-        .accessibilityIdentifier("mac.settings.offlineBanner")
+        MacBannerSection(
+            tone: .amber,
+            symbol: localDenied ? MacSettingsSymbols.localNetworkDenied : MacSettingsSymbols.offline,
+            message: MacForwardProbeCopy.offlineBanner(for: failure),
+            showsSettingsAction: localDenied,
+            onRetry: nil,
+            accessibilityIdentifier: "mac.settings.offlineBanner"
+        )
 
-        Section {
-            pairedDeviceHeaderRow(
-                name: config.displayName,
-                iconTone: .warning,
-                badge: isChecking ? .checking : .offline
-            )
-            LabeledContent("Service Address") {
-                Text(verbatim: config.endpoint.displayHost)
-                    .font(.allo(.subheadline))
-                    .foregroundStyle(Color(.secondaryLabel))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+        pairedDeviceSection(
+            config: config,
+            iconTone: .warning,
+            badge: isChecking ? .checking : .offline,
+            toolCount: nil,
+            checkedAt: checkedAt
+        )
+
+        MacActionSection {
+            MacCapsuleButton(
+                title: "Try Again",
+                symbol: MacSettingsSymbols.refresh,
+                style: .primary,
+                busy: isChecking,
+                disabled: isChecking
+            ) {
+                scanState.clearError()
+                now = Date()
+                Task { await model.voice.probeMacForwardConnection() }
             }
-            LabeledContent("Last Checked") {
-                Text(verbatim: MacForwardProbeCopy.lastCheckedText(from: checkedAt, now: now))
-                    .font(.allo(.subheadline))
-                    .foregroundStyle(Color(.secondaryLabel))
+            .accessibilityIdentifier("mac.settings.retry")
+
+            MacCapsuleButton(
+                title: "Scan QR Code to Pair",
+                symbol: MacSettingsSymbols.scanQR,
+                style: .secondary,
+                disabled: scanState.isPairingFromScan
+            ) {
+                scanState.beginScan()
             }
-        } header: {
-            Group { SettingsHeader("Paired Device") }.settingsHeader()
-        }
+            .accessibilityIdentifier("mac.settings.scan")
 
-        Section {
-            VStack(spacing: 12) {
-                MacPrimaryButton(
-                    title: "Try Again",
-                    symbol: "arrow.clockwise",
-                    busy: isChecking,
-                    disabled: isChecking
-                ) {
-                    scanState.clearError()
-                    now = Date()
-                    Task { await model.voice.probeMacForwardConnection() }
-                }
-                .accessibilityIdentifier("mac.settings.retry")
-
-                MacSecondaryButton(
-                    title: "Scan QR Code to Pair",
-                    symbol: "qrcode.viewfinder",
-                    disabled: scanState.isPairingFromScan
-                ) {
-                    scanState.beginScan()
-                }
-                .accessibilityIdentifier("mac.settings.scan")
-
-                MacDestructiveCardButton(title: "Unpair", symbol: MacSettingsSymbols.unpair) {
-                    unpairConfirmPresented = true
-                }
-                .accessibilityIdentifier("mac.settings.unpair")
+            MacCapsuleButton(title: "Unpair", symbol: MacSettingsSymbols.unpair, style: .destructive) {
+                unpairConfirmPresented = true
             }
-            .padding(.vertical, 2)
+            .accessibilityIdentifier("mac.settings.unpair")
         }
-        .listRowInsets(EdgeInsets())
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
     }
 
     // MARK: - State 4b: Credentials Expired (HTTP 401)
@@ -777,71 +745,49 @@ struct MacPairingSettingsView: View {
             scanErrorSection(scanError)
         }
 
-        Section {
-            MacAlertBanner(
-                tone: .red,
-                symbol: MacSettingsSymbols.warning,
-                message: MacForwardProbeCopy.unauthorizedBanner(),
-                showsSettingsAction: false,
-                onRetry: nil
-            )
-        }
-        .listRowInsets(EdgeInsets())
-        .listRowBackground(Color.clear)
-        .accessibilityIdentifier("mac.settings.unauthorizedBanner")
+        MacBannerSection(
+            tone: .red,
+            symbol: MacSettingsSymbols.warning,
+            message: MacForwardProbeCopy.unauthorizedBanner(),
+            showsSettingsAction: false,
+            onRetry: nil,
+            accessibilityIdentifier: "mac.settings.unauthorizedBanner"
+        )
 
-        Section {
-            pairedDeviceHeaderRow(
-                name: config.displayName,
-                iconTone: .destructive,
-                badge: .credentialsExpired
-            )
-            LabeledContent("Service Address") {
-                Text(verbatim: config.endpoint.displayHost)
-                    .font(.allo(.subheadline))
-                    .foregroundStyle(Color(.secondaryLabel))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+        pairedDeviceSection(
+            config: config,
+            iconTone: .destructive,
+            badge: .credentialsExpired,
+            toolCount: nil,
+            checkedAt: checkedAt
+        )
+
+        MacActionSection {
+            MacCapsuleButton(
+                title: "Scan QR Code to Pair",
+                symbol: MacSettingsSymbols.scanQR,
+                style: .primary,
+                busy: scanState.isPairingFromScan,
+                disabled: scanState.isPairingFromScan
+            ) {
+                scanState.beginScan()
             }
-            LabeledContent("Last Checked") {
-                Text(verbatim: MacForwardProbeCopy.lastCheckedText(from: checkedAt, now: now))
-                    .font(.allo(.subheadline))
-                    .foregroundStyle(Color(.secondaryLabel))
+            .accessibilityIdentifier("mac.settings.scan")
+
+            MacCapsuleButton(
+                title: "Enter Address and Code Manually",
+                symbol: MacSettingsSymbols.manualEntry,
+                style: .secondary
+            ) {
+                presentManualEntry = true
             }
-        } header: {
-            Group { SettingsHeader("Paired Device") }.settingsHeader()
-        }
+            .accessibilityIdentifier("mac.settings.manual")
 
-        Section {
-            VStack(spacing: 12) {
-                MacPrimaryButton(
-                    title: "Scan QR Code to Pair",
-                    symbol: MacSettingsSymbols.scanQR,
-                    busy: scanState.isPairingFromScan,
-                    disabled: scanState.isPairingFromScan
-                ) {
-                    scanState.beginScan()
-                }
-                .accessibilityIdentifier("mac.settings.scan")
-
-                MacSecondaryButton(
-                    title: "Enter Address and Code Manually",
-                    symbol: MacSettingsSymbols.manualEntry
-                ) {
-                    presentManualEntry = true
-                }
-                .accessibilityIdentifier("mac.settings.manual")
-
-                MacDestructiveCardButton(title: "Unpair", symbol: MacSettingsSymbols.unpair) {
-                    unpairConfirmPresented = true
-                }
-                .accessibilityIdentifier("mac.settings.unpair")
+            MacCapsuleButton(title: "Unpair", symbol: MacSettingsSymbols.unpair, style: .destructive) {
+                unpairConfirmPresented = true
             }
-            .padding(.vertical, 2)
+            .accessibilityIdentifier("mac.settings.unpair")
         }
-        .listRowInsets(EdgeInsets())
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
     }
 
     // MARK: - Helpers
@@ -913,24 +859,18 @@ struct MacPairingSettingsView: View {
 
     @ViewBuilder
     private func scanErrorSection(_ error: MacForwardPairingFailure) -> some View {
-        let localDenied = isLocalNetworkDenied(error)
-        Section {
-            MacAlertBanner(
-                tone: localDenied ? .amber : .red,
-                symbol: localDenied ? MacSettingsSymbols.localNetworkDenied : MacSettingsSymbols.warningFill,
-                message: MacForwardPairingCopy.failureReason(error),
-                showsSettingsAction: localDenied,
-                onRetry: localDenied && currentConfig == nil ? { discovery.restart() } : nil
-            )
-        }
-        .listRowInsets(EdgeInsets())
-        .listRowBackground(Color.clear)
-        .accessibilityIdentifier("mac.settings.scanError")
-    }
-
-    private func isLocalNetworkDenied(_ failure: MacForwardPairingFailure) -> Bool {
-        if case .localNetworkDenied = failure { return true }
-        return false
+        let localDenied: Bool = {
+            if case .localNetworkDenied = error { return true }
+            return false
+        }()
+        MacBannerSection(
+            tone: localDenied ? .amber : .red,
+            symbol: localDenied ? MacSettingsSymbols.localNetworkDenied : MacSettingsSymbols.warningFill,
+            message: MacForwardPairingCopy.failureReason(error),
+            showsSettingsAction: localDenied,
+            onRetry: localDenied && currentConfig == nil ? { discovery.restart() } : nil,
+            accessibilityIdentifier: "mac.settings.scanError"
+        )
     }
 
     private static func terminalCommandStepText() -> AttributedString {
@@ -957,7 +897,6 @@ struct MacPairingManualView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.colorScheme) private var colorScheme
     var discovery: MacForwardDiscovery
     @State private var manual: MacPairingManualModel
     @State private var discoveryToken: UUID?
@@ -982,22 +921,8 @@ struct MacPairingManualView: View {
                         Button {
                             manual.selectNearbyMac(mac)
                         } label: {
-                            HStack(spacing: SettingsRowMetrics.iconSpacing) {
-                                SettingsIcon(symbol: "laptopcomputer")
-                                    .padding(.vertical, SettingsRowMetrics.iconLineInset)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: mac.displayName)
-                                        .font(.allo(.body, .medium))
-                                        .foregroundStyle(Color(.label))
-                                        .lineLimit(1)
-                                    Text(verbatim: mac.endpoint.displayHost)
-                                        .font(.allo(.footnote))
-                                        .foregroundStyle(Color(.secondaryLabel))
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                                Spacer(minLength: 8)
-                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            MacNearbyRow(mac: mac) {
+                                Image(systemName: selected ? MacSettingsSymbols.selected : MacSettingsSymbols.unselected)
                                     .font(.alloRounded(.title3))
                                     .foregroundStyle(selected ? Tint.blue : Color(.tertiaryLabel))
                                     .accessibilityHidden(true)
@@ -1008,33 +933,31 @@ struct MacPairingManualView: View {
                         .accessibilityAddTraits(selected ? [.isSelected] : [])
                     }
                 } header: {
-                    Group { SettingsHeader("Nearby Macs") }.settingsHeader()
+                    SettingsHeader("Nearby Macs")
                 }
             }
 
             if discovery.state == .permissionDenied || manual.isLocalNetworkDenied {
-                Section {
-                    MacAlertBanner(
-                        tone: .amber,
-                        symbol: "wifi.exclamationmark",
-                        message: AppLocalization.text(LocalizedStringResource("Local Network access is off for Poki. Turn on Local Network in Settings to find and connect to your Mac.")),
-                        showsSettingsAction: true,
-                        onRetry: { discovery.restart() }
-                    )
-                }
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-                .accessibilityIdentifier("mac.manual.localNetworkDenied")
+                MacBannerSection(
+                    tone: .amber,
+                    symbol: MacSettingsSymbols.localNetworkDenied,
+                    message: MacForwardProbeCopy.localNetworkDeniedMessage,
+                    showsSettingsAction: true,
+                    onRetry: { discovery.restart() },
+                    accessibilityIdentifier: "mac.manual.localNetworkDenied"
+                )
             }
 
-            Section {
-                let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-                let idleStroke = Color(.separator).opacity(colorScheme == .dark ? 0.30 : 0.42)
-                HStack(spacing: 8) {
-                    TextField(
-                        "http://mac-studio.local:47210",
-                        text: $manual.serverAddress
-                    )
+            MacInputFieldSection(
+                header: "Service Address",
+                isError: manual.isAddressError,
+                showsClear: !manual.serverAddress.isEmpty,
+                onClear: {
+                    manual.serverAddress = ""
+                    manual.selectedMacName = nil
+                }
+            ) {
+                TextField("http://mac-studio.local:47210", text: $manual.serverAddress)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -1042,130 +965,63 @@ struct MacPairingManualView: View {
                     .foregroundStyle(Color(.label))
                     .onChange(of: manual.serverAddress) { _, _ in manual.didEditAddress() }
                     .accessibilityIdentifier("mac.manual.address")
-
-                    if !manual.serverAddress.isEmpty {
-                        Button {
-                            manual.serverAddress = ""
-                            manual.selectedMacName = nil
-                        } label: {
-                            Image(systemName: MacSettingsSymbols.clearField)
-                                .foregroundStyle(Color(.tertiaryLabel))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text("Close"))
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 13)
-                .background(Color(.secondarySystemGroupedBackground), in: shape)
-                .overlay(
-                    shape.strokeBorder(
-                        manual.isAddressError ? Tint.red.opacity(0.75) : idleStroke,
-                        lineWidth: manual.isAddressError ? 1.5 : 1
-                    )
-                )
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-            } header: {
-                Group { SettingsHeader("Service Address") }.settingsHeader()
             }
 
-            Section {
-                let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-                let idleStroke = Color(.separator).opacity(colorScheme == .dark ? 0.30 : 0.42)
-                HStack(spacing: 8) {
-                    TextField(
-                        "XXXX-XXXX-XXXX",
-                        text: $manual.pairingCode
-                    )
+            MacInputFieldSection(
+                header: "One-Time Pairing Code",
+                isError: manual.isCodeError,
+                badge: manual.codeFieldBadge,
+                showsClear: !manual.pairingCode.isEmpty,
+                onClear: {
+                    manual.pairingCode = ""
+                    manual.didEditCode()
+                }
+            ) {
+                TextField("XXXX-XXXX-XXXX", text: $manual.pairingCode)
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .font(.system(.subheadline, design: .monospaced).weight(.semibold))
                     .foregroundStyle(Color(.label))
                     .onChange(of: manual.pairingCode) { _, _ in manual.didEditCode() }
                     .accessibilityIdentifier("mac.manual.code")
-
-                    if let badge = manual.codeFieldBadge {
-                        Text(verbatim: badge)
-                            .font(.allo(.caption, .semibold))
-                            .foregroundStyle(Tint.redInk)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Tint.redSoft, in: .capsule)
-                    }
-
-                    if !manual.pairingCode.isEmpty {
-                        Button {
-                            manual.pairingCode = ""
-                            manual.didEditCode()
-                        } label: {
-                            Image(systemName: MacSettingsSymbols.clearField)
-                                .foregroundStyle(Color(.tertiaryLabel))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text("Close"))
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 13)
-                .background(Color(.secondarySystemGroupedBackground), in: shape)
-                .overlay(
-                    shape.strokeBorder(
-                        manual.isCodeError ? Tint.red.opacity(0.75) : idleStroke,
-                        lineWidth: manual.isCodeError ? 1.5 : 1
-                    )
-                )
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-            } header: {
-                Group { SettingsHeader("One-Time Pairing Code") }.settingsHeader()
             }
 
             if let errorMessage = manual.errorMessage, !manual.isLocalNetworkDenied {
-                Section {
-                    MacAlertBanner(
-                        tone: .red,
-                        symbol: "exclamationmark.triangle.fill",
-                        message: errorMessage,
-                        showsSettingsAction: false,
-                        onRetry: nil
-                    )
-                }
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-                .accessibilityIdentifier("mac.manual.error")
+                MacBannerSection(
+                    tone: .red,
+                    symbol: MacSettingsSymbols.warningFill,
+                    message: errorMessage,
+                    showsSettingsAction: false,
+                    onRetry: nil,
+                    accessibilityIdentifier: "mac.manual.error"
+                )
             }
 
-            Section {
-                VStack(spacing: 12) {
-                    MacPrimaryButton(
-                        title: "Connect",
-                        symbol: nil,
-                        busy: manual.isSubmitting,
-                        disabled: manual.isSubmitting
-                    ) {
-                        Task {
-                            if await manual.submit(using: model.voice) != nil {
-                                dismiss()
-                            }
+            MacActionSection {
+                MacCapsuleButton(
+                    title: "Connect",
+                    style: .primary,
+                    busy: manual.isSubmitting,
+                    disabled: manual.isSubmitting
+                ) {
+                    Task {
+                        if await manual.submit(using: model.voice) != nil {
+                            dismiss()
                         }
                     }
-                    .accessibilityIdentifier("mac.manual.connect")
-
-                    MacSecondaryButton(
-                        title: "Scan QR Code to Pair",
-                        symbol: "qrcode.viewfinder",
-                        disabled: manual.isSubmitting
-                    ) {
-                        scannerPresented = true
-                    }
-                    .accessibilityIdentifier("mac.manual.scan")
                 }
-                .padding(.vertical, 2)
+                .accessibilityIdentifier("mac.manual.connect")
+
+                MacCapsuleButton(
+                    title: "Scan QR Code to Pair",
+                    symbol: MacSettingsSymbols.scanQR,
+                    style: .secondary,
+                    disabled: manual.isSubmitting
+                ) {
+                    scannerPresented = true
+                }
+                .accessibilityIdentifier("mac.manual.scan")
             }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
         }
         .navigationTitle(AppLocalization.text("Pair Mac"))
         .navigationBarTitleDisplayMode(.inline)
@@ -1230,7 +1086,7 @@ struct MacPairingScannerSheet: View {
                 } else {
                     ContentUnavailableView(
                         "Camera Scanner Unavailable",
-                        systemImage: "qrcode.viewfinder",
+                        systemImage: MacSettingsSymbols.scanQR,
                         description: Text("Use manual entry to enter your Mac address and pairing code.")
                     )
                 }
@@ -1247,6 +1103,120 @@ struct MacPairingScannerSheet: View {
 }
 
 // MARK: - Reusable Visual Pieces (Matched to PokiSettingsKit & Paper Spec)
+
+private struct MacNearbyRow<Trailing: View>: View {
+    let mac: MacForwardDiscoveredMac
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: SettingsRowMetrics.iconSpacing) {
+            SettingsIcon(symbol: MacSettingsSymbols.mac)
+                .padding(.vertical, SettingsRowMetrics.iconLineInset)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: mac.displayName)
+                    .font(.allo(.body, .medium))
+                    .foregroundStyle(Color(.label))
+                    .lineLimit(1)
+                Text(verbatim: mac.endpoint.displayHost)
+                    .font(.allo(.footnote))
+                    .foregroundStyle(Color(.secondaryLabel))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 8)
+            trailing
+        }
+    }
+}
+
+private struct MacBannerSection: View {
+    let tone: MacAlertBanner.Tone
+    let symbol: String
+    let message: String
+    let showsSettingsAction: Bool
+    let onRetry: (() -> Void)?
+    let accessibilityIdentifier: String
+
+    var body: some View {
+        Section {
+            MacAlertBanner(
+                tone: tone,
+                symbol: symbol,
+                message: message,
+                showsSettingsAction: showsSettingsAction,
+                onRetry: onRetry
+            )
+        }
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+private struct MacActionSection<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        Section {
+            VStack(spacing: 12) {
+                content
+            }
+            .padding(.vertical, 2)
+        }
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+}
+
+private struct MacInputFieldSection<Field: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let header: LocalizedStringKey
+    let isError: Bool
+    var badge: String? = nil
+    let showsClear: Bool
+    let onClear: () -> Void
+    @ViewBuilder var field: Field
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let idleStroke = Color(.separator).opacity(colorScheme == .dark ? 0.30 : 0.42)
+        Section {
+            HStack(spacing: 8) {
+                field
+                if let badge {
+                    Text(verbatim: badge)
+                        .font(.allo(.caption, .semibold))
+                        .foregroundStyle(Tint.redInk)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Tint.redSoft, in: .capsule)
+                }
+                if showsClear {
+                    Button(action: onClear) {
+                        Image(systemName: MacSettingsSymbols.clearField)
+                            .foregroundStyle(Color(.tertiaryLabel))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Close"))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .background(Color(.secondarySystemGroupedBackground), in: shape)
+            .overlay(
+                shape.strokeBorder(
+                    isError ? Tint.red.opacity(0.75) : idleStroke,
+                    lineWidth: isError ? 1.5 : 1
+                )
+            )
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+        } header: {
+            SettingsHeader(header)
+        }
+    }
+}
 
 private struct MacStepRow<Content: View>: View {
     let number: String
@@ -1289,63 +1259,59 @@ private struct MacStatusPill: View {
     }
 }
 
-private struct MacPrimaryButton: View {
+private struct MacCapsuleButton: View {
+    enum Style { case primary, secondary, destructive }
+
+    @Environment(\.colorScheme) private var colorScheme
     let title: LocalizedStringKey
     var symbol: String? = nil
+    let style: Style
     var busy = false
     var disabled = false
     let action: () -> Void
 
+    private var symbolColor: Color {
+        switch style {
+        case .primary: Tint.onSolid
+        case .secondary: Tint.blueText
+        case .destructive: Tint.red
+        }
+    }
+
+    private var textColor: Color {
+        switch style {
+        case .primary: Tint.onSolid
+        case .secondary: Color(.label)
+        case .destructive: Tint.red
+        }
+    }
+
     var body: some View {
-        Button(action: action) {
+        Button(role: style == .destructive ? .destructive : nil, action: action) {
             HStack(spacing: 8) {
-                if busy {
+                if busy && style == .primary {
                     ProgressView()
                         .tint(Tint.onSolid)
                         .controlSize(.small)
                 } else if let symbol {
                     Image(systemName: symbol)
                         .font(.allo(.subheadline, .semibold))
+                        .foregroundStyle(symbolColor)
                 }
                 Text(title)
                     .font(.allo(.subheadline, .semibold))
+                    .foregroundStyle(textColor)
             }
-            .foregroundStyle(Tint.onSolid)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(Tint.solid, in: .capsule)
-            .opacity(disabled ? 0.55 : 1)
-            .contentShape(.capsule)
-        }
-        .buttonStyle(PressedDimStyle())
-        .disabled(disabled)
-    }
-}
-
-private struct MacSecondaryButton: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let title: LocalizedStringKey
-    var symbol: String? = nil
-    var disabled = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                if let symbol {
-                    Image(systemName: symbol)
-                        .font(.allo(.subheadline, .semibold))
-                        .foregroundStyle(Tint.blueText)
+            .frame(maxWidth: .infinity, minHeight: style == .primary ? 50 : 48)
+            .background(style == .primary ? Tint.solid : Color(.secondarySystemGroupedBackground), in: .capsule)
+            .overlay {
+                if style != .primary {
+                    Capsule().strokeBorder(
+                        Color(.separator).opacity(colorScheme == .dark ? 0.30 : 0.55),
+                        lineWidth: 1
+                    )
                 }
-                Text(title)
-                    .font(.allo(.subheadline, .semibold))
-                    .foregroundStyle(Color(.label))
             }
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background(Color(.secondarySystemGroupedBackground), in: .capsule)
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color(.separator).opacity(colorScheme == .dark ? 0.30 : 0.55), lineWidth: 1)
-            )
             .opacity(disabled ? 0.55 : 1)
             .contentShape(.capsule)
         }
@@ -1368,34 +1334,6 @@ private struct MacDestructiveIcon: View {
             .background(Tint.redSoft, in: .circle)
             .padding(.vertical, SettingsRowMetrics.iconLineInset)
             .accessibilityHidden(true)
-    }
-}
-
-private struct MacDestructiveCardButton: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let title: LocalizedStringKey
-    let symbol: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(role: .destructive, action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: symbol)
-                    .font(.allo(.subheadline, .semibold))
-                    .foregroundStyle(Tint.red)
-                Text(title)
-                    .font(.allo(.subheadline, .semibold))
-                    .foregroundStyle(Tint.red)
-            }
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background(Color(.secondarySystemGroupedBackground), in: .capsule)
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color(.separator).opacity(colorScheme == .dark ? 0.30 : 0.55), lineWidth: 1)
-            )
-            .contentShape(.capsule)
-        }
-        .buttonStyle(PressedDimStyle())
     }
 }
 

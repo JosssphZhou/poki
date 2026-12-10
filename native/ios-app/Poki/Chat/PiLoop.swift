@@ -13,7 +13,22 @@ import PokiCore
 /// carries the messages over; pi converts them between providers.
 @MainActor
 final class PiLoop {
-    enum Outcome: Equatable { case done, waitingForReply, stopped, authorizationDeclined, overTurns, stuck, failed(String) }
+    enum Outcome: Equatable { case done, waitingForReply, stopped, authorizationDeclined, manualUnlockRequired, overTurns, stuck, failed(String) }
+
+    enum GoogleMediaResolution: String, Equatable, Sendable {
+        case low = "MEDIA_RESOLUTION_LOW"
+        case medium = "MEDIA_RESOLUTION_MEDIUM"
+        case high = "MEDIA_RESOLUTION_HIGH"
+    }
+
+    struct RequestOptions: Equatable, Sendable {
+        var thinkingLevel: PiSwiftAgent.ThinkingLevel = .low
+        var maxToolResultImages: Int? = nil
+        var googleMediaResolution: GoogleMediaResolution? = nil
+        var includeThoughts: Bool = true
+
+        static let standard = RequestOptions()
+    }
 
     /// This many steps in a row with the same call and the same screen end the task as stuck.
     nonisolated static let stallSteps = 6
@@ -23,10 +38,12 @@ final class PiLoop {
     let model: Model
     let sessionID: String
     let inSplitView: Bool
+    let requestOptions: RequestOptions
     private let agent: Agent
     private let toolVariants: [ToolVariant]
     private let toolPolicy = ToolPolicy()
     private let gate = StopGate()
+    private let terminalBox = TerminalShortCircuitBox()
     /// A custom address's HTTP client, which repairs a doubled `data:` stream and keeps what the address
     /// answered for the log.
     private let endpoint: CustomEndpointClient?
@@ -135,25 +152,170 @@ final class PiLoop {
             return sessionID
         case .custom:
             return URL(string: model.baseUrl)?.host?.lowercased() == "api.openai.com" ? sessionID : nil
-        case .anthropic, .deepseek, .gemini, .openrouter:
+        case .deepseek:
+            // DeepSeek caches matching prefixes automatically, without a session key.
+            // Its Chat Completions API does not document OpenAI's prompt_cache_key.
+            // https://api-docs.deepseek.com/guides/kv_cache/
+            return nil
+        case .anthropic, .gemini, .openrouter:
             return nil
         }
     }
 
+    /// Keep four to seven results intact, one older batch brief, and the latest image
+    /// known at the batch boundary. Its text stays brief even after it leaves the window.
+    /// Positions distinguish repeated call IDs; call/result pairs are evicted together.
+    /// Batches change every four results so appending a turn keeps the sent prefix stable.
+    private nonisolated static func windowedToolResults(_ messages: [PiSwiftAI.Message]) -> [PiSwiftAI.Message] {
+        let results = messages.enumerated().compactMap { index, message -> (index: Int, result: ToolResultMessage)? in
+            if case .toolResult(let result) = message { return (index, result) }
+            return nil
+        }
+        let batchSize = 4
+        guard results.count >= batchSize * 2 else { return messages }
+        let fullStart = ((results.count - batchSize) / batchSize) * batchSize
+        let briefStart = max(0, fullStart - batchSize)
+        var evicted = Set(results.prefix(briefStart).map(\.index))
+        var abbreviated = Set(results[briefStart..<fullStart].map(\.index))
+        let imageIndex = results.prefix(fullStart + batchSize).last(where: { item in
+            item.result.content.contains { if case .image = $0 { return true }; return false }
+        })?.index
+        if let imageIndex, evicted.remove(imageIndex) != nil { abbreviated.insert(imageIndex) }
+
+        var pending: [String: [(message: Int, block: Int)]] = [:]
+        var evictedCalls: [Int: Set<Int>] = [:]
+        for (index, message) in messages.enumerated() {
+            switch message {
+            case .assistant(let assistant):
+                for (blockIndex, block) in assistant.content.enumerated() {
+                    if case .toolCall(let call) = block { pending[call.id, default: []].append((index, blockIndex)) }
+                }
+            case .toolResult(let result):
+                guard let call = pending[result.toolCallId]?.first else { continue }
+                pending[result.toolCallId]?.removeFirst()
+                if evicted.contains(index) { evictedCalls[call.message, default: []].insert(call.block) }
+            default:
+                break
+            }
+        }
+        return messages.enumerated().compactMap { index, message in
+            switch message {
+            case .assistant(var assistant):
+                if let removed = evictedCalls[index] {
+                    let content = assistant.content.enumerated().filter { !removed.contains($0.offset) }.map(\.element)
+                    if !content.contains(where: { if case .toolCall = $0 { return true }; return false }) { return nil }
+                    assistant.content = content
+                }
+                return .assistant(assistant)
+            case .toolResult(var result):
+                if evicted.contains(index) { return nil }
+                if abbreviated.contains(index) {
+                    let text = result.content.compactMap { block -> String? in
+                        if case .text(let text) = block { return text.text }
+                        return nil
+                    }.joined(separator: "\n")
+                    let brief = text.count > 512
+                        ? String(text.prefix(384)) + "\n[Older tool output abbreviated]\n" + String(text.suffix(128))
+                        : text
+                    let images = index == imageIndex
+                        ? result.content.filter { if case .image = $0 { return true }; return false } : []
+                    result.content = [.text(TextContent(text: brief))] + images
+                    result.details = nil
+                }
+                return .toolResult(result)
+            default:
+                return message
+            }
+        }
+    }
+
+    /// Limits total tool-result images in the outgoing request to the latest `maxImages` screenshots
+    /// while preserving all older tool text and leaving the kept image bytes untouched.
+    nonisolated static func limitingToolResultImages(_ messages: [PiSwiftAI.Message], maxImages: Int) -> [PiSwiftAI.Message] {
+        guard maxImages >= 0 else { return messages }
+        var positions: [(messageIndex: Int, blockIndex: Int)] = []
+        for (messageIndex, message) in messages.enumerated() {
+            guard case .toolResult(let result) = message else { continue }
+            for (blockIndex, block) in result.content.enumerated() {
+                if case .image = block {
+                    positions.append((messageIndex, blockIndex))
+                }
+            }
+        }
+        guard positions.count > maxImages else { return messages }
+        var keptByMessage: [Int: Set<Int>] = [:]
+        for kept in positions.suffix(maxImages) {
+            keptByMessage[kept.messageIndex, default: []].insert(kept.blockIndex)
+        }
+        return messages.enumerated().map { messageIndex, message in
+            guard case .toolResult(var result) = message else { return message }
+            let keptBlocks = keptByMessage[messageIndex] ?? []
+            var strippedImage = false
+            var filtered: [ContentBlock] = []
+            filtered.reserveCapacity(result.content.count)
+            for (blockIndex, block) in result.content.enumerated() {
+                if case .image = block, !keptBlocks.contains(blockIndex) {
+                    strippedImage = true
+                    continue
+                }
+                filtered.append(block)
+            }
+            guard strippedImage else { return message }
+            let hasText = filtered.contains { if case .text = $0 { return true }; return false }
+            if !hasText {
+                filtered.insert(.text(TextContent(text: "[Older screenshot omitted]")), at: 0)
+            }
+            result.content = filtered
+            return .toolResult(result)
+        }
+    }
+
+    /// Applies Google Generative AI v1beta mediaResolution and includeThoughts overrides on the
+    /// assembled request payload without altering thinkingLevel enum casing.
+    nonisolated static func applyGoogleRequestOptions(_ payload: PayloadSnapshot, options: RequestOptions) -> PayloadSnapshot {
+        guard options.googleMediaResolution != nil || !options.includeThoughts else { return payload }
+        guard let rawData = payload.json.data(using: .utf8),
+              var dict = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] else {
+            return payload
+        }
+        var generationConfig = (dict["generationConfig"] as? [String: Any]) ?? [:]
+        var changed = false
+        if let resolution = options.googleMediaResolution {
+            generationConfig["mediaResolution"] = resolution.rawValue
+            changed = true
+        }
+        if !options.includeThoughts,
+           var thinkingConfig = generationConfig["thinkingConfig"] as? [String: Any] {
+            thinkingConfig["includeThoughts"] = false
+            generationConfig["thinkingConfig"] = thinkingConfig
+            changed = true
+        }
+        guard changed else { return payload }
+        dict["generationConfig"] = generationConfig
+        guard let encoded = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]) else {
+            return payload
+        }
+        return PayloadSnapshot(json: String(decoding: encoded, as: UTF8.self))
+    }
+
     convenience init(provider: ModelProvider, model: Model, tools: [ToolSpec], inSplitView: Bool = false, sessionId: String? = nil,
                      carrying messages: [AgentMessage] = [],
+                     requestOptions: RequestOptions = .standard,
                      perform: @escaping @MainActor (ToolCall) async -> PokiCore.ToolAnswer) {
         self.init(provider: provider, model: model, sessionID: sessionId ?? "", tools: tools,
-                  inSplitView: inSplitView, carrying: messages, perform: perform)
+                  inSplitView: inSplitView, carrying: messages, requestOptions: requestOptions, perform: perform)
     }
 
     init(provider: ModelProvider, model: Model, sessionID: String, tools: [ToolSpec], inSplitView: Bool = false, carrying messages: [AgentMessage] = [],
+         requestOptions: RequestOptions = .standard,
          perform: @escaping @MainActor (ToolCall) async -> PokiCore.ToolAnswer) {
         self.provider = provider
         self.model = model
         self.sessionID = sessionID
         self.inSplitView = inSplitView
+        self.requestOptions = requestOptions
         let gate = self.gate
+        let terminalBox = self.terminalBox
         let endpoint = provider == .custom ? CustomEndpointClient(for: model, sessionID: sessionID) : nil
         self.endpoint = endpoint
         let stall = self.stall
@@ -173,7 +335,12 @@ final class PiLoop {
                 let trace = ChatStepTiming.current
                 let action = trace.map { "action=\($0.nextAction()) tool=\(spec.name)" } ?? ""
                 trace?.record("action_start", action)
-                let call = Task { @MainActor in await perform(ToolCall(id: id, name: spec.name, arguments: arguments)) }
+                let call = Task { @MainActor in
+                    guard !gate.stopped, !PhoneOperationCancellation.stopped else {
+                        return PokiCore.ToolAnswer(text: "Task stopped. Action not executed.", jpeg: nil, isError: true)
+                    }
+                    return await perform(ToolCall(id: id, name: spec.name, arguments: arguments))
+                }
                 let forget = signal?.onCancel { call.cancel() }
                 defer { forget?() }
                 let rawAnswer = await call.value
@@ -186,10 +353,21 @@ final class PiLoop {
                     gate.end(.waitingForReply)
                 } else if answer.automationAuthorizationDeclined {
                     gate.end(.authorizationDeclined)
+                } else if answer.manualUnlockRequired {
+                    gate.end(.manualUnlockRequired)
                 } else if spec.name == Harness.askUser.name || answer.waitingForOwner {
                     stall.reset()
                 } else if stall.record(call: "\(spec.name)\n\(arguments)", screen: answer.screen ?? answer.text) {
                     gate.end(.stuck)
+                }
+                if let evaluator = terminalBox.currentEvaluator, !gate.stopped {
+                    let executedCall = ToolCall(id: id, name: spec.name, arguments: arguments)
+                    let summary = await MainActor.run { evaluator(executedCall, answer) }
+                    if let summary, !summary.isEmpty {
+                        terminalBox.record(summary: summary)
+                    } else {
+                        terminalBox.clearSummary()
+                    }
                 }
                 return Self.result(answer)
             }
@@ -207,7 +385,7 @@ final class PiLoop {
         // agent/pi-session.mjs: low thinking, one tool call at a time. Pi copies the
         // tool list at prompt start; prepareRequest updates its *live* context each turn.
         agent = Agent(AgentOptions(
-            initialState: AgentState(model: model, thinkingLevel: .low,
+            initialState: AgentState(model: model, thinkingLevel: requestOptions.thinkingLevel,
                                      tools: Self.availableTools(variants, allowed: HistoryCapture.agentQueryAllowed,
                                                                 includeMemoryAttribution: true,
                                                                 includeCountedScroll: true,
@@ -225,31 +403,9 @@ final class PiLoop {
                     guard case .toolResult(let result) = message else { return message }
                     return .toolResult(grants.validated(result, revision: revision))
                 }
-                let isPicture: (ContentBlock) -> Bool = { block in
-                    if case .image = block { return true }
-                    return false
-                }
-                var keptObservationPicture = false
-                var keptRetrievedPicture = false
-                for index in messages.indices.reversed() {
-                    guard case .toolResult(var result) = messages[index] else { continue }
-                    let keep: Bool
-                    switch result.toolName {
-                    case "look", "do":
-                        guard result.content.contains(where: isPicture) else { continue }
-                        keep = !keptObservationPicture
-                        keptObservationPicture = true
-                    case "get_screenshot":
-                        guard result.content.contains(where: isPicture) else { continue }
-                        keep = !keptObservationPicture && !keptRetrievedPicture
-                        keptRetrievedPicture = true
-                    default:
-                        continue
-                    }
-                    if !keep {
-                        result.content.removeAll(where: isPicture)
-                        messages[index] = .toolResult(result)
-                    }
+                messages = Self.windowedToolResults(messages)
+                if let maxImages = requestOptions.maxToolResultImages, maxImages >= 0 {
+                    messages = Self.limitingToolResultImages(messages, maxImages: maxImages)
                 }
                 if let index = messages.indices.first, case .system(var system) = messages[index],
                    case .text(let text) = system.content {
@@ -278,6 +434,13 @@ final class PiLoop {
                         underlying: options.httpClient ?? DefaultProviderHTTPClient(env: options.env))
                     options.maxRetries = 2
                     options.maxRetryDelayMs = 60_000
+                    if requestOptions.googleMediaResolution != nil || !requestOptions.includeThoughts {
+                        let existingOnPayload = options.onPayload
+                        options.onPayload = { payload in
+                            let base = try await existingOnPayload?(payload) ?? payload
+                            return Self.applyGoogleRequestOptions(base, options: requestOptions)
+                        }
+                    }
                 }
                 if provider.signsIn, model.provider == "openai-codex" {
                     options.httpClient = ChatGPTAccount.ResponsesClient(transport: DefaultProviderHTTPClient(env: options.env))
@@ -305,6 +468,13 @@ final class PiLoop {
             toolExecution: .sequential,
             prepareToolResultMessage: { result in
                 grants.validated(result, revision: HistoryCapture.agentQueryRevision)
+            },
+            finishTurn: { turn, _ in
+                guard turn.toolResults.count == 1, terminalBox.currentSummary != nil else {
+                    terminalBox.clearSummary()
+                    return nil
+                }
+                return .end
             },
             prepareRequest: { request, _ in
                 let revision = HistoryCapture.agentQueryRevision
@@ -361,9 +531,13 @@ final class PiLoop {
              includeAskUser: Bool = false,
              rendersCards: Bool = true,
              resultCardMode: Harness.ResultCardMode = .all,
-             timing: ChatStepTiming? = nil, onText: @escaping @MainActor (String) -> Void) async -> Outcome {
+             timing: ChatStepTiming? = nil,
+             terminalSummaryForTool: (@MainActor (ToolCall, PokiCore.ToolAnswer) -> String?)? = nil,
+             onText: @escaping @MainActor (String) -> Void) async -> Outcome {
         gate.reset()
         stall.reset()
+        terminalBox.reset(evaluator: terminalSummaryForTool)
+        defer { terminalBox.reset(evaluator: nil) }
         toolPolicy.set(includeMemoryAttribution: includeMemoryAttribution,
                        includeCountedScroll: includeCountedScroll,
                        includeCountedScrollReply: includeCountedScrollReply,
@@ -419,19 +593,33 @@ final class PiLoop {
             switch gate.ending {
             case .waitingForReply: return .waitingForReply
             case .authorizationDeclined: return .authorizationDeclined
+            case .manualUnlockRequired: return .manualUnlockRequired
             case .overTurns: return .overTurns
             case .stuck: return .stuck
             default: return .stopped
             }
         }
         if let message = failure.value {
-            if let seen = endpoint?.seen {
+            let seen = endpoint?.seen
+            if let seen {
                 let key = provider == .custom ? CustomProviders.provider(piProvider: model.provider).flatMap { CustomProviders.key($0.id) } : ModelKeys.key(provider)
                 AppLog.shared.add("model", seen.summary(key: key) + ", failed: " + CustomEndpointClient.redacted(message, key: key))
             }
             // The owner's message goes again with the next one, as with the direct clients.
             _ = agent.dropTrailingErroredAssistant()
-            return .failed(Self.words(message, provider: provider))
+            return .failed(seen?.transportIssue?.words ?? Self.words(message, provider: provider))
+        }
+        if let summary = terminalBox.currentSummary {
+            let synthetic = AssistantMessage(
+                content: [.text(TextContent(text: summary))],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: Usage(input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0),
+                stopReason: .stop
+            )
+            agent.messages.append(.assistant(synthetic))
+            onText(summary)
         }
         return .done
     }
@@ -498,6 +686,14 @@ final class PiLoop {
             if ConnectionCheck.statusIn(message) == 401 || message.contains(ChatGPTAccount.signInAgain) {
                 return ChatGPTAccount.signInAgain
             }
+            if let status = ConnectionCheck.statusIn(message) {
+                let summary = ChatGPTAccount.HTTPFailure(statusCode: status).localizedDescription
+                return AppLocalization.text(LocalizedStringResource("\(provider.name), \(summary)"))
+            }
+            if let match = message.firstMatch(of: #/\(URLError (-\d+)\)/#), let code = Int(match.1) {
+                let summary = ChatGPTAccount.NetworkFailure(code: code).localizedDescription
+                return AppLocalization.text(LocalizedStringResource("\(provider.name), \(summary)"))
+            }
             return AppLocalization.text(LocalizedStringResource("\(provider.name), \(AppLocalization.text("the request failed."))"))
         }
         if message.contains("No API key") || message.contains("missingApiKey") || message.isEmpty && !ModelKeys.hasKey(provider) {
@@ -551,7 +747,7 @@ private final class ToolShelf: @unchecked Sendable {
 
 /// Set by stop(), the turn limit or the stall watch, read by the tools on pi's tasks.
 private final class StopGate: @unchecked Sendable {
-    enum Ending { case stopped, waitingForReply, authorizationDeclined, overTurns, stuck }
+    enum Ending { case stopped, waitingForReply, authorizationDeclined, manualUnlockRequired, overTurns, stuck }
     private let lock = NSLock()
     private var first: Ending?
     func reset() { lock.withLock { first = nil } }
@@ -592,4 +788,33 @@ private final class Box: @unchecked Sendable {
     private var text: String?
     func set(_ value: String) { lock.withLock { if text == nil { text = value } } }
     var value: String? { lock.withLock { text } }
+}
+
+private final class TerminalShortCircuitBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var evaluator: (@MainActor (ToolCall, PokiCore.ToolAnswer) -> String?)?
+    private var summary: String?
+
+    func reset(evaluator: (@MainActor (ToolCall, PokiCore.ToolAnswer) -> String?)?) {
+        lock.withLock {
+            self.evaluator = evaluator
+            self.summary = nil
+        }
+    }
+
+    var currentEvaluator: (@MainActor (ToolCall, PokiCore.ToolAnswer) -> String?)? {
+        lock.withLock { evaluator }
+    }
+
+    func record(summary: String) {
+        lock.withLock { self.summary = summary }
+    }
+
+    func clearSummary() {
+        lock.withLock { self.summary = nil }
+    }
+
+    var currentSummary: String? {
+        lock.withLock { summary }
+    }
 }

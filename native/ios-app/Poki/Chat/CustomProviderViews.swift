@@ -50,31 +50,20 @@ struct CustomProviderDetail: View {
                         Text("Off").tag(Bool?.some(false))
                     }
                 } header: {
-                    Group {
-                        Text("Addresses")
-                    }
-                    .settingsHeader()
+                    Text("Addresses").settingsHeader()
                 } footer: {
-                    Group {
-                        Text(provider.endpoints.count > 1
-                             ? LocalizedStringKey("Poki uses the first address. When it can’t be reached, Poki tries the next ones that speak the same API, in order. Automatic reasoning is on for models Poki knows as reasoning models.")
-                             : LocalizedStringKey("Automatic reasoning is on for models Poki knows as reasoning models, such as GPT-6.1 Sol."))
-                    }
-                    .settingsFooter()
+                    Text(provider.endpoints.count > 1
+                         ? LocalizedStringKey("Poki uses the first address. When it can’t be reached, Poki tries the next ones that speak the same API, in order. Automatic reasoning is on for models Poki knows as reasoning models.")
+                         : LocalizedStringKey("Automatic reasoning is on for models Poki knows as reasoning models, such as GPT-6.1 Sol."))
+                        .settingsFooter()
                 }
 
                 Section {
                     ProviderUseRows(provider: .custom(id))
                 } header: {
-                    Group {
-                        Text("Use This Provider For")
-                    }
-                    .settingsHeader()
+                    Text("Use This Provider For").settingsHeader()
                 } footer: {
-                    Group {
-                        Text("Voice needs the Realtime API at the first address.")
-                    }
-                    .settingsFooter()
+                    Text("Voice needs the Realtime API at the first address.").settingsFooter()
                 }
 
                 Section {
@@ -134,7 +123,6 @@ struct CustomProviderEditor: View {
     struct Outcome: Equatable {
         var result: ConnectionCheck.Result
         var api: CustomAPIStyle
-        var model: String?
     }
 
     init(id: UUID?, onSave: @escaping () -> Void = {}) {
@@ -152,24 +140,15 @@ struct CustomProviderEditor: View {
                 Section {
                     TextField("Name, such as Company Gateway", text: $draft.name).autocorrectionDisabled()
                 } header: {
-                    Group {
-     Text("Name") 
-                    }
-                    .settingsHeader()
+                    Text("Name").settingsHeader()
                 }
 
                 Section {
                     addressFields($draft.endpoints[0])
                 } header: {
-                    Group {
-                        Text("Address")
-                    }
-                    .settingsHeader()
+                    Text("Address").settingsHeader()
                 } footer: {
-                    Group {
-                        Text("Automatic tries the Responses API first and uses chat completions where the address has none.")
-                    }
-                    .settingsFooter()
+                    Text("Automatic tries the Responses API first and uses chat completions where the address has none.").settingsFooter()
                 }
 
                 Section {
@@ -179,24 +158,15 @@ struct CustomProviderEditor: View {
                         draft.endpoints.append(CustomEndpoint(url: "", api: draft.endpoints.first?.api ?? .automatic))
                     }
                 } header: {
-                    Group {
-                        Text("Backup Addresses")
-                    }
-                    .settingsHeader()
+                    Text("Backup Addresses").settingsHeader()
                 } footer: {
-                    Group {
-                        Text("When the address can’t be reached, Poki tries these in order.")
-                    }
-                    .settingsFooter()
+                    Text("When the address can’t be reached, Poki tries these in order.").settingsFooter()
                 }
 
                 Section {
                     SecureField(ModelProvider.custom.keyPrompt, text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
                 } header: {
-                    Group {
-                        Text("\(draft.displayName) key")
-                    }
-                    .settingsHeader()
+                    Text("\(draft.displayName) key").settingsHeader()
                 } footer: {
                     Group {
                         if !keyHosts.isEmpty, key.isEmpty, !newHosts.isEmpty {
@@ -226,11 +196,11 @@ struct CustomProviderEditor: View {
                     Group {
                         if !testing, let first = filled.first, let outcome = results[first.id] {
                             VStack(alignment: .leading, spacing: 4) {
-                                resultView(outcome)
+                                ConnectionCheckFeedback(result: outcome.result, api: outcome.api)
                                 ForEach(filled.dropFirst()) { backup in
                                     if let other = results[backup.id] {
                                         Text(verbatim: backup.normalized).lineLimit(1).truncationMode(.middle)
-                                        resultView(other)
+                                        ConnectionCheckFeedback(result: other.result, api: other.api)
                                     }
                                 }
                                 if saved, !outcome.result.passed { Text("Saved. Change it and save again, or keep it as it is.") }
@@ -275,19 +245,6 @@ struct CustomProviderEditor: View {
         .pickerStyle(.menu)
     }
 
-    @ViewBuilder private func resultView(_ outcome: Outcome) -> some View {
-        Label {
-            Text(outcome.result.words)
-        } icon: {
-            Image(systemName: outcome.result.passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-        }
-        .foregroundStyle(outcome.result.passed ? Color(.systemGreen) : Color(.systemOrange))
-        if outcome.result.passed {
-            Text(verbatim: AppLocalization.text(LocalizedStringResource("Answered in the \(outcome.api.name) API")))
-        }
-        if let detail = outcome.result.detail { Text(verbatim: detail) }
-    }
-
     // MARK: Addresses and the key
 
     private static func host(_ address: String) -> String? {
@@ -317,16 +274,8 @@ struct CustomProviderEditor: View {
 
     // MARK: Testing and saving
 
-    /// The model a test asks: the provider's own, else the first chat model the address lists.
-    private static func testModel(_ provider: CustomProvider, address: String, key: String) async -> String? {
-        let own = provider.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !own.isEmpty { return own }
-        return (try? await ModelCatalog.fetchCustom(address: address, key: key.isEmpty ? nil : key))?.first
-    }
-
-    /// Tests every address in turn. Once saved, what Automatic found at each is kept, a model the
-    /// test found becomes the provider's own when it had none, and with `closeIfPassed` the pane
-    /// closes when the first address works.
+    /// Tests every address in turn. Once saved, what Automatic found at each is kept, and with
+    /// `closeIfPassed` the pane closes when the first address works.
     private func test(closeIfPassed: Bool) {
         connectionTest?.cancel()
         testing = true
@@ -349,17 +298,6 @@ struct CustomProviderEditor: View {
                 guard !Task.isCancelled else { return }
                 dismiss()
             }
-        }
-    }
-
-    /// A provider saved without a model takes the one its test answered with, so Chat has one ticked.
-    private func adopt(_ model: String) {
-        guard var current = CustomProviders.provider(draft.id), current.model.isEmpty else { return }
-        current.model = model
-        CustomProviders.upsert(current)
-        if !ModelKeys.hasUsableKey {
-            ModelKeys.selectedProvider = .custom
-            ModelKeys.selectedModel = CustomProviders.choiceID(current.id, model)
         }
     }
 

@@ -83,11 +83,19 @@ enum VoiceBehaviorClassifier {
         "做到哪了", "做到哪儿了", "做到哪一步了", "现在做到哪了", "进度怎么样",
         "现在什么进度", "到哪了", "到哪一步了", "好了吗", "做好了吗", "好了没有",
         "进展如何", "报一下进度", "播报进度",
+        "卡在哪里了", "你卡在哪里了", "卡在哪了", "你卡在哪了", "卡住了吗", "是不是卡住了", "怎么卡住了",
+        "为什么不点", "为什么不点击", "你为什么不点", "你为什么不点击", "你为什么不点击呢", "为什么没点",
+        "怎么不动了", "怎么没反应", "怎么没动静", "在干嘛", "你在干嘛", "现在怎么样了",
         "做到哪兒了", "現在做到哪了", "進度怎麼樣", "現在什麼進度",
         "好了嗎", "做好了嗎", "好了沒有", "進展如何", "報一下進度", "播報進度",
+        "卡在哪裡了", "你卡在哪裡了", "卡在哪了", "你卡在哪了", "卡住了嗎", "是不是卡住了", "怎麼卡住了",
+        "為什麼不點", "為什麼不點擊", "你為什麼不點", "你為什麼不點擊", "你為什麼不點擊呢", "為什麼沒點",
+        "怎麼不動了", "怎麼沒反應", "怎麼沒動靜", "在幹嘛", "你在幹嘛", "現在怎麼樣了",
         "where are you", "what's the progress", "whats the progress", "how far along",
         "status", "progress", "what's the status", "whats the status",
         "are you done", "how is it going",
+        "where are you stuck", "are you stuck", "why aren't you tapping", "why arent you tapping",
+        "why didn't you tap", "why didnt you tap", "why is it not moving", "what is happening", "whats happening",
     ]
 
     private static let noiseWords: Set<String> = [
@@ -152,40 +160,32 @@ enum VoiceBehaviorClassifier {
         return .command
     }
 
-    static func isIncompleteNoiseTag(_ text: String) -> Bool {
-        let stripped = stripNoiseTags(from: text)
-        let trimmed = stripped.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty else { return false }
-        let pairs: [(open: Character, close: Character)] = [
-            ("[", "]"), ("(", ")"), ("（", "）"), ("【", "】"), ("*", "*"),
-        ]
-        for pair in pairs where trimmed.first == pair.open {
+    private static let tagBracketPairs: [(open: Character, close: Character)] = [
+        ("[", "]"), ("(", ")"), ("（", "）"), ("【", "】"), ("*", "*"),
+    ]
+
+    private static func unclosedBracketTail(in trimmed: String) -> String? {
+        for pair in tagBracketPairs where trimmed.first == pair.open {
             let tail = trimmed.dropFirst()
-            guard !tail.contains(pair.close) else { continue }
-            let inner = tail.trimmingCharacters(in: .whitespacesAndNewlines)
-            if inner.isEmpty { return true }
-            if noiseTagKeywords.contains(where: { $0.hasPrefix(inner) || inner.contains($0) }) { return true }
+            if !tail.contains(pair.close) { return String(tail) }
         }
-        return false
+        return nil
+    }
+
+    static func isIncompleteNoiseTag(_ text: String) -> Bool {
+        let trimmed = stripNoiseTags(from: text).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let tail = unclosedBracketTail(in: trimmed) else { return false }
+        let inner = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+        return inner.isEmpty || noiseTagKeywords.contains { $0.hasPrefix(inner) || inner.contains($0) }
     }
 
     static func isIncompleteNoiseOrSourcePrefix(_ text: String) -> Bool {
-        let stripped = stripNoiseTags(from: text)
-        let trimmed = stripped.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmed = stripNoiseTags(from: text).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return false }
-        if allSourcePrefixes.contains(where: { $0.hasPrefix(trimmed) && trimmed.count < $0.count }) {
-            return true
-        }
+        if allSourcePrefixes.contains(where: { $0.hasPrefix(trimmed) && trimmed.count < $0.count }) { return true }
         if isIncompleteNoiseTag(text) { return true }
-        let pairs: [(open: Character, close: Character)] = [
-            ("[", "]"), ("(", ")"), ("（", "）"), ("【", "】"), ("*", "*"),
-        ]
-        for pair in pairs where trimmed.first == pair.open {
-            let tail = trimmed.dropFirst()
-            guard !tail.contains(pair.close) else { continue }
-            if allSourcePrefixes.contains(where: { $0.hasPrefix(trimmed) }) { return true }
-        }
-        return false
+        guard unclosedBracketTail(in: trimmed) != nil else { return false }
+        return allSourcePrefixes.contains { $0.hasPrefix(trimmed) }
     }
 
     static func isQuietPreservingControlPrefix(_ text: String) -> Bool {
@@ -259,31 +259,19 @@ enum VoiceBehaviorClassifier {
     }
 
     private static func explicitSourceValues(in event: [String: Any]) -> [String] {
-        var values: [String] = []
         let keys = ["source", "audio_source", "speaker", "speaker_role", "input_source"]
-        for key in keys {
-            if let value = event[key] as? String { values.append(value) }
-        }
-        if let item = event["item"] as? [String: Any] {
-            for key in keys {
-                if let value = item[key] as? String { values.append(value) }
-            }
-            if let metadata = item["metadata"] as? [String: Any] {
-                for key in keys {
-                    if let value = metadata[key] as? String { values.append(value) }
-                }
-            }
-        }
-        return values
+        let item = event["item"] as? [String: Any]
+        let containers = [event, item, item?["metadata"] as? [String: Any]].compactMap { $0 }
+        return containers.flatMap { dict in keys.compactMap { dict[$0] as? String } }
     }
 
     private static func sourceFromTranscriptPrefix(_ transcript: String) -> VoiceInputSource {
         let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return .owner }
-        if appPrefixes.contains(where: { trimmed.hasPrefix($0) }) { return .appPlayback }
-        if bystanderPrefixes.contains(where: { trimmed.hasPrefix($0) }) { return .bystander }
-        if readerPrefixes.contains(where: { trimmed.hasPrefix($0) }) { return .screenReader }
-        if screenPrefixes.contains(where: { trimmed.hasPrefix($0) }) { return .quotedScreen }
-        return .owner
+        let table: [(prefixes: [String], source: VoiceInputSource)] = [
+            (appPrefixes, .appPlayback), (bystanderPrefixes, .bystander),
+            (readerPrefixes, .screenReader), (screenPrefixes, .quotedScreen),
+        ]
+        return table.first { $0.prefixes.contains(where: trimmed.hasPrefix) }?.source ?? .owner
     }
 }
