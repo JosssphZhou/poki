@@ -90,12 +90,13 @@ final class AppIconFallbackTests: XCTestCase {
         let store = AppIconStore(installed: { id, _ in id == newID ? installed : nil })
         XCTAssertNil(store.icon(name))
 
-        await store.load(name) { id in
+        store.lookup = { id in
             XCTAssertEqual(id, oldID)
             DynamicApps.set([newEntry])
             store.directoryChanged()
             return .found(stale)
         }
+        await store.load(name)
 
         XCTAssertTrue(store.icon(name) === installed)
         XCTAssertNotNil(store.icon(oldID), "Artwork is still cached for the original bundle ID")

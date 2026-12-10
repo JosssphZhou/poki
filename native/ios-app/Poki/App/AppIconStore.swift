@@ -85,7 +85,7 @@ final class AppIconStore {
 
     /// Fetches the App Store's icon for `app` when nothing nearer has one, and keeps it. Returns when it
     /// has arrived or failed.
-    func load(_ app: String, lookup: (String) async -> AppStoreLookup.Answer = AppStoreLookup.icon) async {
+    func load(_ app: String) async {
         followDirectory()
         guard let key = Self.key(app), memory[key] == nil, !unknown.contains(key), let id = Self.bundleID(app),
               !fetching.contains(id), !DiskCache.missedRecently(id) else { return }
