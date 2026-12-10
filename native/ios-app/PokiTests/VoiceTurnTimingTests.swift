@@ -191,7 +191,7 @@ final class VoiceTurnTimingTests: XCTestCase {
     func testObjectLaunchWithoutTranscriptRecordsConfirmedTarget() async throws {
         let time = FakeTime()
         let arguments = #"{"actions":[{"launch":{"bundle":"com.apple.Preferences","fresh":true}}]}"#
-        let (voice, getLink) = makeModel(time: time, phoneTool: { name, sent in
+        let h = makeHarness(time: time, phoneTool: { name, sent in
             XCTAssertEqual(name, "do")
             XCTAssertEqual(sent, arguments)
             await time.clock.sleep(.milliseconds(160))
@@ -204,11 +204,12 @@ final class VoiceTurnTimingTests: XCTestCase {
                 """, false, Data("settings".utf8)
             )
         })
+        let voice = h.voice
         defer { voice.stop() }
         XCTAssertTrue(voice.setBridge(BridgeStub.address))
         voice.muted = true
         await voice.start(microphone: false)
-        let link = getLink()
+        let link = h.link
         link.play(["type": "session.created"])
         voice.say(pcm24k: Data(repeating: 0, count: 4_800))
         link.play(["type": "conversation.item.added", "item": ["role": "user"]])
