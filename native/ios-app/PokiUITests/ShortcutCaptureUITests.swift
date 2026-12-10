@@ -5,7 +5,7 @@ final class ShortcutCaptureUITests: XCTestCase {
     func testAddShortcutOpensEditableSheetAndCancelReturnsHome() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-pokiChat", "empty", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments = ["-pokiScreen", "chat", "-pokiChat", "empty", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         let add = app.buttons["shortcut.add"]
         XCTAssertTrue(add.waitForExistence(timeout: 15))
