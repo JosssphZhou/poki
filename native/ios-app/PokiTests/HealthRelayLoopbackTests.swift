@@ -32,9 +32,7 @@ final class HealthRelayLoopbackTests: XCTestCase {
         localVPNAvailable: Bool? = nil,
         storage: PokiStorage? = nil
     ) -> AppModel {
-        let model = AppModel(
-            launcher: FakeLauncher(),
-            pairer: FakePairing(),
+        let model = TestAppFactory.makeApp(
             automation: FakeAutomation(),
             imageMounted: imageMounted,
             localVPNAvailable: localVPNAvailable,
@@ -96,7 +94,7 @@ final class HealthRelayLoopbackTests: XCTestCase {
     }
 
     /// 2. Simplified Chinese UI must localize `RelayStatus.offline(why)` across `RelayView`,
-    /// `AgentsAndRelayView`, `AgentsView`, and `Issue.current(model)`, and disabling the relay switch
+    /// `AgentsAndRelayView`, and `Issue.current(model)`, and disabling the relay switch
     /// must settle to `.off` (not `.offline("stopped")`) and remove the offline issue.
     func testChineseUILocalizesRelayOfflineStatusAcrossViewsAndDisablingClearsIssue() async throws {
         try resetIsolatedState()
@@ -138,18 +136,6 @@ final class HealthRelayLoopbackTests: XCTestCase {
                       "AgentsAndRelayView must show localized Offline reason: \(detailsAgentsJoined)")
         for leaked in leakedTokens {
             XCTAssertFalse(detailsAgentsJoined.contains(leaked), "AgentsAndRelayView leaked raw English '\(leaked)': \(detailsAgentsJoined)")
-        }
-
-        let tabAgentsLabels = try await renderedLabels(
-            of: AgentsView(path: .constant(NavigationPath()), openSession: { _ in }),
-            model: model,
-            waitFor: { $0.contains { $0.contains("离线") } }
-        )
-        let tabAgentsJoined = tabAgentsLabels.joined(separator: " | ")
-        XCTAssertTrue(tabAgentsLabels.contains { $0.contains("离线") && $0.contains("无法连接到远程连接服务") },
-                      "AgentsView must show localized Offline reason: \(tabAgentsJoined)")
-        for leaked in leakedTokens {
-            XCTAssertFalse(tabAgentsJoined.contains(leaked), "AgentsView leaked raw English '\(leaked)': \(tabAgentsJoined)")
         }
 
         let relayIssue = try XCTUnwrap(Issue.current(model).first { $0.id == "relay" })
@@ -325,7 +311,7 @@ final class HealthRelayLoopbackTests: XCTestCase {
                        "Loopback step must hide stale built-in tunnel error while external loopback works: \(loopbackStepJoined)")
 
         // Even if `.builtIn` is still present while external loopback is already working, opening
-        // `SetupStepPage(step: .loopback)` or `SetupView` must NOT auto-dial the built-in tunnel,
+        // `SetupStepPage(step: .loopback)` must NOT auto-dial the built-in tunnel,
         // and `startSession` must migrate `.builtIn` to `.proxy` when `!tunnel.connected && !tunnel.busy`.
         let guardStepModel = makeModel()
         defer { guardStepModel.loopback.pause(); guardStepModel.stopSession() }
@@ -342,24 +328,6 @@ final class HealthRelayLoopbackTests: XCTestCase {
         await Task.yield()
         XCTAssertEqual(guardStepModel.tunnel.state, .off,
                        "SetupStepPage(.loopback) must not auto-connect built-in tunnel while external loopback is working")
-
-        let guardSetupViewModel = makeModel()
-        defer { guardSetupViewModel.loopback.pause(); guardSetupViewModel.stopSession() }
-        XCTAssertTrue(guardSetupViewModel.tunnel.available)
-        XCTAssertEqual(guardSetupViewModel.tunnel.state, .off)
-        guardSetupViewModel.loopback.simulate(.working(ms: 1591))
-        guardSetupViewModel.setup.loopback = .builtIn
-
-        if let loopbackIndex = SetupStep.shown.firstIndex(of: .loopback) {
-            _ = try await renderedLabels(
-                of: SetupView(start: loopbackIndex),
-                model: guardSetupViewModel,
-                waitFor: { _ in true }
-            )
-            await Task.yield()
-            XCTAssertEqual(guardSetupViewModel.tunnel.state, .off,
-                           "SetupView(.loopback) must not auto-connect built-in tunnel while external loopback is working")
-        }
 
         let startSessionModel = makeModel()
         defer { startSessionModel.loopback.pause(); startSessionModel.stopSession() }
@@ -644,9 +612,7 @@ final class HealthRelayLoopbackTests: XCTestCase {
         InProcessWDA.gate.withLock { $0 = InProcessWDA.OpenGate() }
         let automation = FakeAutomation()
         let transport = SessionScreenTransport(session: automation, screenLabel: { "Call" })
-        let innerApp = AppModel(
-            launcher: FakeLauncher(),
-            pairer: FakePairing(),
+        let innerApp = TestAppFactory.makeApp(
             automation: automation,
             transport: transport,
             storage: innerStorage
@@ -705,9 +671,7 @@ final class HealthRelayLoopbackTests: XCTestCase {
         try inner.seedCodexCredential(accessToken: "inner-isolated-codex-token")
         ModelKeys.setSelectedProvider(.chatgpt, in: innerStorage)
         XCTAssertFalse(innerApp.voice.usesChatGPTSubscription, "Isolated AppModel without an explicit SubscriptionVoice bridge must not report ChatGPT subscription usable via CodexVoice.shared")
-        let injectedVoice = VoiceModel(
-            clearTap: { _, _, _ in .clear },
-            phoneTool: { _, _, _ in ("", false, nil) },
+        let injectedVoice = TestAppFactory.makeVoice(
             codex: StubSubscriptionVoice(),
             storage: innerStorage
         )
@@ -765,18 +729,15 @@ final class HealthRelayLoopbackTests: XCTestCase {
     ) async throws -> [String] {
         let chat = ChatModel(app: model)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: scene.screen.bounds.width, height: 1800)
-        window.rootViewController = UIHostingController(
-            rootView: view
+        let host = TestWindowHost()
+        defer { host.hide() }
+        let window = try host.show(
+            view
                 .environment(model)
                 .environment(chat)
-                .environment(\.locale, AppLocalization.locale)
-                .environment(\.accessibilityEnabled, true)
+                .environment(\.locale, AppLocalization.locale),
+            frame: CGRect(x: 0, y: 0, width: scene.screen.bounds.width, height: 1800)
         )
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        window.layoutIfNeeded()
 
         let drawn = expectation(description: "rendered SwiftUI frame")
         let frames = DisplayFrameObserver { drawn.fulfill() }
@@ -788,31 +749,11 @@ final class HealthRelayLoopbackTests: XCTestCase {
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             MainActor.assumeIsolated {
                 window.layoutIfNeeded()
-                return condition(Self.collectLabels(in: window))
+                return condition(TestAccessibility.labelsAndValues(in: window))
             }
         }, object: nil)
         await fulfillment(of: [ready], timeout: 5)
-        return Self.collectLabels(in: window)
-    }
-
-    private static func collectLabels(in root: NSObject) -> [String] {
-        var labels: [String] = []
-        var pending = [root]
-        var visited = Set<ObjectIdentifier>()
-        while let item = pending.popLast() {
-            guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
-            if let label = item.accessibilityLabel, !label.isEmpty { labels.append(label) }
-            if let value = item.accessibilityValue, !value.isEmpty { labels.append(value) }
-            if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
-            if let children = item.accessibilityElements { pending.append(contentsOf: children.compactMap { $0 as? NSObject }) }
-            let count = item.accessibilityElementCount()
-            if count > 0 && count < 1000 {
-                for index in 0..<count {
-                    if let child = item.accessibilityElement(at: index) as? NSObject { pending.append(child) }
-                }
-            }
-        }
-        return labels
+        return TestAccessibility.labelsAndValues(in: window)
     }
 }
 

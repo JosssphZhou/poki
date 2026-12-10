@@ -155,7 +155,7 @@ impl Link {
         let key = computer_key()?;
         let id = base32(key.verifying_key().as_bytes());
         let (read, write) = tokio::io::split(stream);
-        let mut reader = BufReader::new(read);
+        let mut reader = BufReader::with_capacity(128 * 1024, read);
         let mut writer: Box<dyn tokio::io::AsyncWrite + Send + Unpin> = Box::new(write);
         let challenge = read_json(&mut reader, Duration::from_secs(15)).await?;
         if challenge["t"] != "challenge" || challenge["v"] != 1 {
@@ -275,7 +275,9 @@ impl Link {
 }
 
 async fn write_line(writer: &mut (dyn tokio::io::AsyncWrite + Send + Unpin), text: &str) -> Result<()> {
-    let mut data = text.as_bytes().to_vec();
+    let bytes = text.as_bytes();
+    let mut data = Vec::with_capacity(bytes.len() + 1);
+    data.extend_from_slice(bytes);
     data.push(b'\n');
     writer.write_all(&data).await?;
     writer.flush().await?;
@@ -314,7 +316,10 @@ pub async fn connect(hello: &Hello, on_wait: impl Fn() + Copy) -> Result<Link> {
     if let Ok(address) = std::env::var("POKI_PHONE_ADDRESS") {
         let addr = if address.contains(':') && !address.starts_with('[') && address.matches(':').count() == 1 { address.clone() } else { format!("{address}:{PORT}") };
         match tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect(&addr)).await {
-            Ok(Ok(stream)) => return Link::open(stream, Transport::Wifi, hello, on_wait).await,
+            Ok(Ok(stream)) => {
+                let _ = stream.set_nodelay(true);
+                return Link::open(stream, Transport::Wifi, hello, on_wait).await;
+            }
             Ok(Err(e)) => last = Some(e.into()),
             Err(_) => last = Some(Error::msg(format!("Nothing answered at {addr}."))),
         }

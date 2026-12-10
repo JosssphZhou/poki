@@ -1,3 +1,4 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
 import ImageIO
@@ -58,9 +59,7 @@ final class LiveCore: CoreSession {
         if Thread.isMainThread {
             return MainActor.assumeIsolated { AppIconStore.installedOnPhone(id) == true }
         }
-        return DispatchQueue.main.sync {
-            MainActor.assumeIsolated { AppIconStore.installedOnPhone(id) == true }
-        }
+        return AppIconStore.cachedInstalledOnPhone(id) == true
     }
 
     deinit { pump?.cancel() }
@@ -162,7 +161,16 @@ final class AppCoreHost: CoreHost, @unchecked Sendable {
     private var taskReturning: (@Sendable (String) async -> Void)?
     private var taskFinished: (@Sendable (String) async -> Void)?
     private var retry: (@Sendable () -> Void)?
-    private var autoUnlock: (@Sendable (Double) async -> Bool)?
+    private var autoUnlock: (@Sendable (Double) async -> AutoUnlockOutcome)?
+    private var automationEpoch = PhoneOperationCancellation()
+
+    var automationCancellation: PhoneOperationCancellation? { lock.withLock { automationEpoch } }
+    func invalidateAutomation() {
+        lock.withLock {
+            automationEpoch.cancel()
+            automationEpoch = PhoneOperationCancellation()
+        }
+    }
 
     func update(key: Curve25519.Signing.PrivateKey?, hashes: [String]) { lock.withLock { self.key = key; self.hashes = hashes } }
     func update(runner: RunnerState) { lock.withLock { self.runner = runner } }
@@ -186,10 +194,14 @@ final class AppCoreHost: CoreHost, @unchecked Sendable {
         await action?(session)
     }
 
-    func onAutoUnlock(_ action: @escaping @Sendable (Double) async -> Bool) { lock.withLock { autoUnlock = action } }
-    func unlockForLocalTask(timeout: Double) async -> Bool {
-        let unlock = lock.withLock { autoUnlock }
-        return await unlock?(timeout) ?? false
+    func onAutoUnlock(_ action: @escaping @Sendable (Double) async -> AutoUnlockOutcome) { lock.withLock { autoUnlock = action } }
+    func unlockForLocalTask(timeout: Double) async -> AutoUnlockOutcome {
+        guard !PhoneOperationCancellation.stopped else { return .failed }
+        guard let unlock = lock.withLock({ autoUnlock }) else {
+            await MainActor.run { AppLog.shared.add("auto-unlock", "request skipped: no handler registered") }
+            return .skipped
+        }
+        return await unlock(timeout)
     }
     /// A tool call found automation failed or not open yet: the app may try again (the in-process session, ESP-152).
     func onRetry(_ action: @escaping @Sendable () -> Void) { lock.withLock { retry = action } }
@@ -217,6 +229,7 @@ final class AppCoreHost: CoreHost, @unchecked Sendable {
     /// which waits for it: the call that heard the failure has already ended without asking.
     func runnerState() -> RunnerState {
         let (state, then) = lock.withLock { () -> (RunnerState, (@Sendable () -> Void)?) in
+            guard !PhoneOperationCancellation.stopped else { return (runner, nil) }
             guard paused else {
                 // Failed, or still starting: the app is asked to (re)open its session. Opening is
                 // idempotent and the app ignores the ask while an open is under way, so a call that
@@ -238,23 +251,76 @@ final class AppCoreHost: CoreHost, @unchecked Sendable {
         return state
     }
     func restartRunner() {
-        let (wasPaused, wake, restart) = lock.withLock { () -> (Bool, (@Sendable () -> Void)?, (@Sendable () -> Void)?) in
-            let was = paused; paused = false
-            return (was, self.wake, self.restart)
+        let action = lock.withLock { () -> (@Sendable () -> Void)? in
+            guard !PhoneOperationCancellation.stopped else { return nil }
+            let action = paused ? wake : restart
+            paused = false
+            return action
         }
-        if wasPaused { wake?() } else { restart?() }
+        action?()
     }
 
+    private var lastEncoded: (png: Data, width: Int, quality: Double, thumbWidth: Int, thumbQuality: Double, pair: EncodedPicturePair)?
+
     func jpeg(fromPNG png: Data, width: Int, quality: Double) throws -> Data {
-        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+        guard png.count >= 16,
+              let source = CGImageSourceCreateWithData(png as CFData, nil),
+              CGImageSourceGetCount(source) > 0,
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: Self.maxSide(source, width: width)] as CFDictionary) else {
             throw NSError(domain: "Poki", code: 2, userInfo: [NSLocalizedDescriptionKey: "the screenshot is not an image"])
         }
+        return try Self.encodeJPEG(image, quality: quality)
+    }
+
+    func jpegPair(fromPNG png: Data, width: Int, quality: Double, thumbnailWidth: Int, thumbnailQuality: Double) throws -> EncodedPicturePair {
+        if let cached = lock.withLock({ () -> EncodedPicturePair? in
+            guard let c = lastEncoded, c.width == width, c.quality == quality,
+                  c.thumbWidth == thumbnailWidth, c.thumbQuality == thumbnailQuality,
+                  c.png == png else { return nil }
+            return c.pair
+        }) {
+            return cached
+        }
+        guard png.count >= 16,
+              let source = CGImageSourceCreateWithData(png as CFData, nil),
+              CGImageSourceGetCount(source) > 0,
+              let mainImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: Self.maxSide(source, width: width)] as CFDictionary) else {
+            throw NSError(domain: "Poki", code: 2, userInfo: [NSLocalizedDescriptionKey: "the screenshot is not an image"])
+        }
+        let mainJPEG = try Self.encodeJPEG(mainImage, quality: quality)
+        let thumbJPEG: Data?
+        if let smallImage = Self.downscale(mainImage, width: thumbnailWidth) {
+            thumbJPEG = try? Self.encodeJPEG(smallImage, quality: thumbnailQuality)
+        } else {
+            thumbJPEG = try? jpeg(fromPNG: png, width: thumbnailWidth, quality: thumbnailQuality)
+        }
+        let pair = EncodedPicturePair(jpeg: mainJPEG, thumbnail: thumbJPEG)
+        lock.withLock {
+            lastEncoded = (png, width, quality, thumbnailWidth, thumbnailQuality, pair)
+        }
+        return pair
+    }
+
+    private static func encodeJPEG(_ image: CGImage, quality: Double) throws -> Data {
         let out = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { throw NSError(domain: "Poki", code: 3) }
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw NSError(domain: "Poki", code: 4) }
         return out as Data
+    }
+
+    private static func downscale(_ image: CGImage, width: Int) -> CGImage? {
+        let srcW = image.width, srcH = image.height
+        guard srcW > 0, srcH > 0, width > 0 else { return nil }
+        let dstW = min(srcW, width)
+        let dstH = max(1, Int((Double(srcH) * Double(dstW) / Double(srcW)).rounded()))
+        guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: dstW, height: dstH, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            return nil
+        }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
+        return ctx.makeImage()
     }
 
     /// The thumbnail size limit is the longer side; a portrait screenshot `width` wide has a longer

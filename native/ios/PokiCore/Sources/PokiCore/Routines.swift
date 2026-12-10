@@ -1832,6 +1832,8 @@ extension Computer {
                         var lastSignature: String?
                         var elements: [Element] = []
                         var early = false
+                        var pollWait = config.quickRead() ? 0.025 : 0.12
+                        var errWait = config.quickRead() ? 0.10 : 0.25
                         while now() < stepEnds - 0.2 {
                             let tree: (elements: [Element], foreground: Foreground)
                             let treeAt: Double
@@ -1844,9 +1846,11 @@ extension Computer {
                             } else {
                                 guard let fetched = try? await runner.tree(timeout: min(config.readTimeout, max(0.3, stepEnds - now() - 0.1)), format: config.treeFormat) else {
                                     why = "the screen could not be read"
-                                    await sleep(seconds: 0.25)
+                                    await sleep(seconds: errWait)
+                                    errWait = min(0.25, errWait * 1.5)
                                     continue
                                 }
+                                errWait = config.quickRead() ? 0.10 : 0.25
                                 tree = fetched
                                 treeAt = now()
                                 reusedFresh = false
@@ -1890,7 +1894,8 @@ extension Computer {
                             if step.optional == true, moved, now() - stillSince >= policy.askAfterStill { break }
                             let canFix = (decider != nil && mayAsk) || !(step.clears ?? []).isEmpty || !allowed.isEmpty
                             if canFix, moved, fixesHere < policy.maxFixesPerStep, described || repairs() < policy.maxFixesPerRun, now() - stillSince >= policy.askAfterStill { early = true; break }
-                            await sleep(seconds: 0.12)
+                            await sleep(seconds: pollWait)
+                            pollWait = min(0.12, pollWait * 1.6)
                         }
                         if found != nil || step.optional == true { break attempts }
                         guard fixesHere < policy.maxFixesPerStep, described || repairs() < policy.maxFixesPerRun, until - now() > 1.5, !elements.isEmpty else { break attempts }
@@ -2117,6 +2122,7 @@ extension Computer {
             if let wanted = step.expect, !wanted.isEmpty {
                 let ends = min(until, now() + 3)
                 var missing = wanted
+                var expectWait = config.quickRead() ? 0.025 : 0.12
                 while true {
                     if let tree = try? await runner.tree(timeout: min(config.readTimeout, max(0.3, ends - now())), format: config.treeFormat) {
                         let tAt = now()
@@ -2128,7 +2134,8 @@ extension Computer {
                         missing = wanted.filter { want in !texts.contains { $0.text.localizedCaseInsensitiveContains(want) } }
                     }
                     if missing.isEmpty || now() >= ends - 0.2 { break }
-                    await sleep(seconds: 0.12)
+                    await sleep(seconds: expectWait)
+                    expectWait = min(0.12, expectWait * 1.6)
                 }
                 if !missing.isEmpty { throw stop(index, "the step was sent, but \(missing.map { "\"\($0)\"" }.joined(separator: ", ")) did not appear after it", .sent) }
                 log.append("after \(index + 1): \(wanted.map { "\"\($0)\"" }.joined(separator: ", ")) on screen")

@@ -686,6 +686,8 @@ struct RootView: View {
             openDetails([DetailsRoute.connection])
         case "rules", "approvals":
             openDetails([DetailsRoute.approvals])
+        case "autoUnlock":
+            openDetails([DetailsRoute.autoUnlock])
         case "health", "advanced":
             openDetails([DetailsRoute.advanced])
         case "connect", "settings", "agents":

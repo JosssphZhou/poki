@@ -9,8 +9,12 @@ protocol VoiceConnection: AnyObject, Sendable {
     @MainActor func startOpeningCapture(session: Int) throws -> OpeningVoiceCapture?
     @MainActor func useOpeningCapture(_ capture: OpeningVoiceCapture?)
     @MainActor func ensureOpeningCaptureRunning(_ capture: OpeningVoiceCapture) -> Bool
+    @MainActor func startSocketOpeningCapture(session: Int) throws -> SocketOpeningAudio?
+    @MainActor func useSocketOpeningCapture(_ capture: SocketOpeningAudio?)
+    @MainActor func ensureSocketOpeningCaptureRunning(_ capture: SocketOpeningAudio) -> Bool
     func hasRemoteSpeech() async -> Bool
     var maxDataChannelMessageBytes: Int? { get }
+    var screenImageBase64Limit: Int { get }
     @discardableResult func send(_ event: [String: Any]) -> Bool
     func setRemoteVolume(_ value: Double)
     @MainActor func diagnose(_ write: @escaping @MainActor (String) -> Void)
@@ -22,8 +26,12 @@ extension VoiceConnection {
     func startOpeningCapture(session: Int) throws -> OpeningVoiceCapture? { nil }
     func useOpeningCapture(_ capture: OpeningVoiceCapture?) {}
     @MainActor func ensureOpeningCaptureRunning(_ capture: OpeningVoiceCapture) -> Bool { capture.audio.ensureRunning() }
+    func startSocketOpeningCapture(session: Int) throws -> SocketOpeningAudio? { nil }
+    func useSocketOpeningCapture(_ capture: SocketOpeningAudio?) {}
+    @MainActor func ensureSocketOpeningCaptureRunning(_ capture: SocketOpeningAudio) -> Bool { capture.ensureRunning() }
     func hasRemoteSpeech() async -> Bool { false }
     var maxDataChannelMessageBytes: Int? { nil }
+    var screenImageBase64Limit: Int { VoiceScreen.base64Limit(forMaxMessageBytes: maxDataChannelMessageBytes) }
 }
 
 /// The microphone and speaker are WebRTC tracks. The `oai-events` data channel carries JSON events.
@@ -44,13 +52,17 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     }()
     /// The second try: the same, but WebRTC leaves VPN interfaces out. A loopback VPN or a proxy app
     /// that drops UDP otherwise takes the voice packets, and the connection never opens.
-    private static let directFactory: RTCPeerConnectionFactory = {
-        _ = factory // the audio session configuration above, set once
-        let direct = RTCPeerConnectionFactory()
+    private static func directFactoryOptions() -> RTCPeerConnectionFactoryOptions {
         let options = RTCPeerConnectionFactoryOptions()
         options.ignoreVPNNetworkAdapter = true
         options.ignoreLoopbackNetworkAdapter = true
-        direct.setOptions(options)
+        return options
+    }
+
+    private static let directFactory: RTCPeerConnectionFactory = {
+        _ = factory // the audio session configuration above, set once
+        let direct = RTCPeerConnectionFactory()
+        direct.setOptions(directFactoryOptions())
         return direct
     }()
     #if DEBUG
@@ -108,11 +120,9 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
                 AppLog.shared.add("voice", "RTCAudioSession configuration fallback: \(error.localizedDescription)")
                 try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
             }
-            try session.setActive(true)
-            try? session.setPreferredInputNumberOfChannels(1)
-            return
         }
         try session.setActive(true)
+        if configure { try? session.setPreferredInputNumberOfChannels(1) }
     }
 
     @MainActor
@@ -167,12 +177,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         let factory: RTCPeerConnectionFactory
         if let openingCapture {
             factory = openingCapture.factory
-            if direct {
-                let options = RTCPeerConnectionFactoryOptions()
-                options.ignoreVPNNetworkAdapter = true
-                options.ignoreLoopbackNetworkAdapter = true
-                factory.setOptions(options)
-            }
+            if direct { factory.setOptions(Self.directFactoryOptions()) }
         } else {
         #if DEBUG
             factory = !microphone ? Self.silentFactory : direct ? Self.directFactory : Self.factory
@@ -207,23 +212,24 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         channel?.delegate = self
         self.channel = channel
 
+        func runPeerStep(_ start: (@escaping @Sendable (Error?) -> Void) -> Void) async throws {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                start { error in if let error { done.resume(throwing: error) } else { done.resume() } }
+            }
+        }
         let offer: RTCSessionDescription = try await withCheckedThrowingContinuation { done in
             peer.offer(for: constraints) { sdp, error in
                 if let sdp { done.resume(returning: sdp) } else { done.resume(throwing: error ?? VoiceError.noOffer) }
             }
         }
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            peer.setLocalDescription(offer) { error in if let error { done.resume(throwing: error) } else { done.resume() } }
-        }
+        try await runPeerStep { peer.setLocalDescription(offer, completionHandler: $0) }
         let answer = try await exchange(offer.sdp)
         // The largest event the data channel takes (64 KiB when the answer names none): a screenshot must fit.
         let parsedSize = Self.parseMaxMessageSize(in: answer)
         lock.withLock { negotiatedMaxMessageBytes = parsedSize }
         let size = parsedSize.map(String.init) ?? "none named"
         await MainActor.run { AppLog.shared.add("voice", "data channel max-message-size: \(size)") }
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer)) { error in if let error { done.resume(throwing: error) } else { done.resume() } }
-        }
+        try await runPeerStep { peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer), completionHandler: $0) }
         let deadline = Date().addingTimeInterval(12)
         while channel?.readyState != .open {
             if Date() > deadline || peer.connectionState == .failed { throw VoiceError.noPath(Self.describe(peer.iceConnectionState)) }

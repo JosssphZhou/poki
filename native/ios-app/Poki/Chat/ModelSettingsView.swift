@@ -29,11 +29,13 @@ struct ModelSettingsView: View {
         .navigationTitle(AppLocalization.text("Models"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $enteringVoiceKey) { KeyEntry(provider: .openai).outsideStartFlow() }
-        .navigationDestination(isPresented: $showingLiveVoice) { ModelTickList(use: .voice, provider: .account(.openai)) }
+        .navigationDestination(isPresented: $showingLiveVoice) {
+            ModelTickList(use: .voice, provider: .account(ModelKeys.hasKey(.gemini) && !ModelKeys.hasKey(.openai) ? .gemini : .openai))
+        }
         .task {
             guard opensVoiceKey, !openedForVoice else { return }
             openedForVoice = true
-            if !ModelKeys.hasKey(.openai) { enteringVoiceKey = true } else if VoiceDirect.account == nil { showingLiveVoice = true }
+            if !ModelKeys.hasKey(.openai) && !ModelKeys.hasKey(.gemini) { enteringVoiceKey = true } else if VoiceDirect.account == nil { showingLiveVoice = true }
         }
     }
 }
@@ -113,7 +115,7 @@ enum ModelAccounts {
     }
 
     static func canChat(_ provider: ModelProvider) -> Bool { provider.wired }
-    static func canTalkLive(_ provider: ModelProvider) -> Bool { provider == .chatgpt || provider == .openai || provider == .custom }
+    static func canTalkLive(_ provider: ModelProvider) -> Bool { provider == .chatgpt || provider == .openai || provider == .gemini || provider == .custom }
 
     enum ChatGPTVoiceStatus {
         case signInAgain, off, active
@@ -128,8 +130,21 @@ enum ModelAccounts {
     }
 
     static func chatGPTVoiceStatus(storage: PokiStorage = .live) -> ChatGPTVoiceStatus {
-        guard CodexAccount.hasStoredCredential(service: storage.codexService, home: storage.codexHome) else { return .signInAgain }
-        return ModelKeys.selectedProvider(in: storage) == .chatgpt ? .active : .off
+        guard CodexAccount.hasStoredCredential(service: storage.codexService, home: storage.codexHome) else {
+            return ModelKeys.selectedProvider(in: storage) == .chatgpt || VoiceDirect.routePreference(in: storage) == .chatgpt
+                ? .signInAgain : .off
+        }
+        switch VoiceDirect.routePreference(in: storage) {
+        case .chatgpt:
+            return .active
+        case .direct:
+            if VoiceDirect.apiKey(in: storage) != nil { return .off }
+            return ModelKeys.selectedProvider(in: storage) == .chatgpt ? .active : .off
+        case .off:
+            return .off
+        case .automatic:
+            return ModelKeys.selectedProvider(in: storage) == .chatgpt ? .active : .off
+        }
     }
 
     static func method(_ provider: ModelProvider) -> String {
@@ -241,8 +256,8 @@ private struct AccountDetail: View {
                         Text("Poki keeps this key; chatting with \(provider.name) comes in an update.")
                     } else if provider == .chatgpt {
                         Text("Poki uses this ChatGPT sign-in for both text chat and live voice.")
-                    } else if provider != .openai {
-                        Text("Live voice runs on a Realtime API, which an OpenAI API key or a custom endpoint can open.")
+                    } else if !ModelAccounts.canTalkLive(provider) {
+                        Text("Live voice runs on OpenAI, Gemini, ChatGPT, or a custom endpoint with the Realtime API.")
                     }
                 }
                 .settingsFooter()
@@ -420,7 +435,7 @@ struct AddAccount: View {
                     }
                 } footer: {
                     Group {
-                        Text("Chat works with every provider. Decisions work with the built-in providers. Voice needs ChatGPT, an OpenAI API key or a custom endpoint with the Realtime API. Add as many custom endpoints as you like. Local is always there.")
+                        Text("Chat works with every provider. Decisions work with the built-in providers. Voice works with ChatGPT, OpenAI, Gemini, or a custom endpoint with the Realtime API. Add as many custom endpoints as you like. Local is always there.")
                     }
                     .settingsFooter()
                 }
@@ -635,6 +650,7 @@ struct KeyEntry: View {
                 ModelKeys.selectedProvider = provider
                 if let first = ModelCatalog.available(provider).first { ModelKeys.selectedModel = first.id }
                 if provider == .openai, VoiceDirect.account == nil { VoiceDirect.set(.openai, on: true) }
+                if provider == .gemini, VoiceDirect.account == nil, VoiceBridge.saved == nil { VoiceDirect.set(.gemini, on: true) }
                 Task { _ = try? await ModelCatalog.refresh(provider) }
             }
             key = ""

@@ -41,6 +41,16 @@ var b64u = /* @__PURE__ */ __name((bytes) => b64(bytes).replace(/\+/g, "-").repl
 var fromB64 = /* @__PURE__ */ __name((text) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)), "fromB64");
 var hex = /* @__PURE__ */ __name((bytes) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join(""), "hex");
 var sha256 = /* @__PURE__ */ __name(async (data) => new Uint8Array(await crypto.subtle.digest("SHA-256", typeof data === "string" ? enc.encode(data) : data)), "sha256");
+var secretHashCache = /* @__PURE__ */ new Map();
+async function hashSecret(secret) {
+  let cached = secretHashCache.get(secret);
+  if (cached !== void 0) return cached;
+  cached = hex(await sha256(secret));
+  if (secretHashCache.size >= 512) secretHashCache.clear();
+  secretHashCache.set(secret, cached);
+  return cached;
+}
+__name(hashSecret, "hashSecret");
 function base32(bytes) {
   const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
   let bits = 0, value = 0, out = "";
@@ -278,7 +288,7 @@ var index_default = {
     }
     if (!SECRET.test(parts[2] ?? "")) return notFound();
     const secret = parts[2];
-    const secretHash = hex(await sha256(secret));
+    const secretHash = await hashSecret(secret);
     const rest = parts.slice(3).join("/");
     const b = bases(url, label, secret);
     if (wellKnown === "oauth-protected-resource" && rest === "mcp") return json(200, resourceMetadata(b));
@@ -308,7 +318,8 @@ var index_default = {
     }
     return device.fetch(new Request("https://do/mcp", {
       method: "POST",
-      body: JSON.stringify({ method: request.method, headers, body, secretHash }),
+      headers: { "x-poki-meta": JSON.stringify({ method: request.method, headers, secretHash }) },
+      body,
       signal: request.signal
     }));
   }
@@ -326,9 +337,24 @@ var DeviceRelay = class extends DurableObject {
     this.lease = 0;
     this.spentMs = 0;
     this.lastEnd = 0;
+    this.attachments = /* @__PURE__ */ new WeakMap();
+    this.labelKey = void 0;
+  }
+  attachment(ws) {
+    if (!ws) return null;
+    let state = this.attachments.get(ws);
+    if (state === void 0) {
+      state = ws.deserializeAttachment() ?? null;
+      this.attachments.set(ws, state);
+    }
+    return state;
+  }
+  setAttachment(ws, state) {
+    ws.serializeAttachment(state);
+    this.attachments.set(ws, state);
   }
   phone() {
-    return this.ctx.getWebSockets("phone").find((ws) => ws.readyState === WebSocket.OPEN && ws.deserializeAttachment()?.ready);
+    return this.ctx.getWebSockets("phone").find((ws) => ws.readyState === WebSocket.OPEN && this.attachment(ws)?.ready);
   }
   async fetch(request) {
     const url = new URL(request.url);
@@ -337,7 +363,7 @@ var DeviceRelay = class extends DurableObject {
       const { secretHash } = await request.json();
       const phone = this.phone();
       if (!phone) return new Response(null, { status: 503 });
-      return new Response(null, { status: phone.deserializeAttachment().access.includes(secretHash) ? 200 : 404 });
+      return new Response(null, { status: this.attachment(phone).access.includes(secretHash) ? 200 : 404 });
     }
     if (url.pathname === "/consent") return this.consent(request);
     if (url.pathname === "/mcp") return this.mcp(request);
@@ -345,13 +371,13 @@ var DeviceRelay = class extends DurableObject {
   }
   connect(label) {
     const now = Date.now();
-    const waiting = this.ctx.getWebSockets("phone").filter((ws) => !ws.deserializeAttachment()?.ready);
-    for (const ws of waiting) if (now - (ws.deserializeAttachment()?.at ?? 0) > 1e4 || waiting.length >= 3) ws.close(4408, "no hello");
+    const waiting = this.ctx.getWebSockets("phone").filter((ws) => !this.attachment(ws)?.ready);
+    for (const ws of waiting) if (now - (this.attachment(ws)?.at ?? 0) > 1e4 || waiting.length >= 3) ws.close(4408, "no hello");
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server, ["phone"]);
     const nonce = crypto.getRandomValues(new Uint8Array(32));
-    server.serializeAttachment({ label, nonce: b64(nonce), at: now, ready: false, access: [] });
+    this.setAttachment(server, { label, nonce: b64(nonce), at: now, ready: false, access: [] });
     server.send(JSON.stringify({ t: "challenge", nonce: b64(nonce) }));
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -370,19 +396,19 @@ var DeviceRelay = class extends DurableObject {
       ws.close(1007, "not JSON");
       return;
     }
-    const state = ws.deserializeAttachment() ?? {};
+    const state = this.attachment(ws) ?? {};
     if (!state.ready) {
       if (frame.t !== "hello" || !await this.verifyHello(state, frame)) {
         ws.close(4401, "unauthorized");
         return;
       }
-      ws.serializeAttachment({ label: state.label, at: state.at, ready: true, access: frame.access });
+      this.setAttachment(ws, { label: state.label, at: state.at, ready: true, access: frame.access });
       for (const other of this.ctx.getWebSockets("phone")) if (other !== ws) other.close(4e3, "replaced");
       this.ready(ws);
       return;
     }
     if (frame.t === "access" && validAccess(frame.access)) {
-      ws.serializeAttachment({ ...state, access: frame.access });
+      this.setAttachment(ws, { ...state, access: frame.access });
       this.ready(ws);
     } else if ((frame.t === "res" || frame.t === "consent_res") && typeof frame.id === "string") {
       const waiter = this.pending.get(frame.id);
@@ -402,6 +428,7 @@ var DeviceRelay = class extends DurableObject {
     }
   }
   webSocketClose(ws) {
+    this.attachments.delete(ws);
     for (const [id, waiter] of this.pending) if (waiter.ws === ws) waiter.resolve("dropped");
   }
   webSocketError(ws) {
@@ -414,10 +441,15 @@ var DeviceRelay = class extends DurableObject {
     if (this.minute.count >= limit(this.env, "PER_MINUTE") || this.pending.size >= limit(this.env, "CONCURRENT")) return false;
     if (this.lease <= 0) {
       const budget = this.env.BUDGET.get(this.env.BUDGET.idFromName("global"));
-      const label = this.phone()?.deserializeAttachment().label ?? "unknown";
+      let labelKey = this.labelKey;
+      if (labelKey === void 0) {
+        const label = this.attachment(this.phone())?.label;
+        labelKey = hex(await sha256(label ?? "unknown")).slice(0, 16);
+        if (label) this.labelKey = labelKey;
+      }
       const spent = Math.ceil(this.spentMs / 1e3);
       this.spentMs = 0;
-      this.lease = await budget.take(hex(await sha256(label)).slice(0, 16), limit(this.env, "LEASE"), limit(this.env, "LABEL_DAILY"), limit(this.env, "GLOBAL_DAILY"), spent, limit(this.env, "GLOBAL_DAILY_SECONDS"));
+      this.lease = await budget.take(labelKey, limit(this.env, "LEASE"), limit(this.env, "LABEL_DAILY"), limit(this.env, "GLOBAL_DAILY"), spent, limit(this.env, "GLOBAL_DAILY_SECONDS"));
       if (this.lease <= 0) return false;
     }
     this.lease -= 1;
@@ -430,7 +462,7 @@ var DeviceRelay = class extends DurableObject {
     const { secretHash, client, callback } = await request.json();
     const phone = this.phone();
     if (!phone) return new Response(null, { status: 503 });
-    if (!phone.deserializeAttachment().access.includes(secretHash)) return new Response(null, { status: 404 });
+    if (!this.attachment(phone).access.includes(secretHash)) return new Response(null, { status: 404 });
     const id = `c${++this.next}`;
     const ok = await new Promise((resolve) => {
       const timer = setTimeout(() => finish(false), limit(this.env, "CONSENT_MS"));
@@ -449,10 +481,17 @@ var DeviceRelay = class extends DurableObject {
     return new Response(null, { status: ok ? 200 : 403 });
   }
   async mcp(request) {
-    const { method, headers, body, secretHash } = await request.json();
+    let method, headers, body, secretHash;
+    const meta = request.headers.get("x-poki-meta");
+    if (meta) {
+      ({ method, headers, secretHash } = JSON.parse(meta));
+      body = await request.text();
+    } else {
+      ({ method, headers, body, secretHash } = await request.json());
+    }
     const phone = this.phone();
     if (!phone) return rpcError("offline", body);
-    if (!phone.deserializeAttachment().access.includes(secretHash)) return notFound();
+    if (!this.attachment(phone).access.includes(secretHash)) return notFound();
     if (!await this.admit()) return rpcError("limited", body);
     const id = `r${++this.next}`;
     const started = Date.now();
@@ -508,13 +547,17 @@ var Budget = class extends DurableObject {
   // `spentSeconds` is the awake time the caller used since its last call.
   async take(labelKey, want, labelDaily, globalDaily, spentSeconds = 0, globalSeconds = Infinity) {
     const day = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-    let today = await this.ctx.storage.get("today");
+    let today = this.today;
+    if (!today) {
+      today = await this.ctx.storage.get("today");
+    }
     if (today?.day !== day) today = { day, total: 0, seconds: 0, labels: {} };
     today.seconds = (today.seconds ?? 0) + spentSeconds;
     const used = today.labels[labelKey] ?? 0;
     const granted = today.seconds >= globalSeconds ? 0 : Math.max(0, Math.min(want, labelDaily - used, globalDaily - today.total));
     today.total += granted;
     today.labels[labelKey] = used + granted;
+    this.today = today;
     if (granted > 0 || spentSeconds > 0) await this.ctx.storage.put("today", today);
     return granted;
   }
