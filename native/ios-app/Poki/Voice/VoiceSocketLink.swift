@@ -633,7 +633,14 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
     private var socket: URLSessionWebSocketTask?
     private var reader: Task<Void, Never>?
     private var writer: Task<Void, Never>?
-    private var pending: [String] = []
+    private struct OutboundFrame {
+        let text: String
+        let isMicrophone: Bool
+    }
+
+    private var pending: [OutboundFrame] = []
+    @MainActor private var microphoneMuted = false
+    @MainActor private var sentMicrophoneAudio = false
     private var playback = VoiceSocketPlaybackQueue()
     private var closed = false
     private(set) var audioStarted = false
@@ -750,6 +757,16 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
         read(socket)
         drain()
         scheduleDiagnosticsIfReady()
+    }
+
+    @MainActor
+    func setMicrophoneMuted(_ muted: Bool) {
+        microphoneMuted = muted
+    }
+
+    @MainActor
+    func sentMicrophoneAudioSource() async -> VoiceLaunchTiming.InputReadySource? {
+        sentMicrophoneAudio ? .webSocket : nil
     }
 
     func hasRemoteSpeech() async -> Bool {
@@ -917,21 +934,21 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
     }
 
     @MainActor
-    private func enqueueWireObject(_ object: [String: Any]) -> Bool {
+    private func enqueueWireObject(_ object: [String: Any], isMicrophone: Bool = false) -> Bool {
         guard let socket, !closed,
               let data = try? JSONSerialization.data(withJSONObject: object) else { return false }
         // While the talk moves to a new connection, what Poki sends waits for it; the oldest
         // microphone audio makes room when the wait is long.
         if resume != nil {
             if pending.count >= Self.maxPendingOutbound { pending.removeFirst() }
-            pending.append(String(decoding: data, as: UTF8.self))
+            pending.append(OutboundFrame(text: String(decoding: data, as: UTF8.self), isMicrophone: isMicrophone))
             return true
         }
         guard pending.count < Self.maxPendingOutbound else {
             reportFailure(socket, reason: "voice network is too slow")
             return false
         }
-        pending.append(String(decoding: data, as: UTF8.self))
+        pending.append(OutboundFrame(text: String(decoding: data, as: UTF8.self), isMicrophone: isMicrophone))
         drain()
         return true
     }
@@ -947,20 +964,21 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
             defer { self.writer = nil }
             do {
                 while self.socket === socket, self.resume == nil, !Task.isCancelled {
-                    let frameText: String
+                    let frame: OutboundFrame
                     if !self.pending.isEmpty {
-                        frameText = self.pending.removeFirst()
+                        frame = self.pending.removeFirst()
                     } else if let opening = self.socketOpeningCapture,
                               let chunk = opening.dequeueChunk(maxBytes: SocketOpeningAudio.chunkBytes),
                               let encoded = self.adapter.encodeMicrophonePCM(chunk),
                               let data = try? JSONSerialization.data(withJSONObject: encoded) {
                         self.capturedBytes += chunk.count
                         self.capturedChunks += 1
-                        frameText = String(decoding: data, as: UTF8.self)
+                        frame = OutboundFrame(text: String(decoding: data, as: UTF8.self), isMicrophone: true)
                     } else {
                         break
                     }
-                    try await socket.send(.string(frameText))
+                    try await socket.send(.string(frame.text))
+                    if frame.isMicrophone { self.sentMicrophoneAudio = true }
                 }
             } catch {
                 // A send that fails while the reader is already moving the talk is the reader's to report.
@@ -1073,6 +1091,7 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
             }
             Self.installTap(input, format: format, pcm: pcm, converter: converter) { [weak self] data in
                 guard let self else { return }
+                guard !self.microphoneMuted else { return }
                 if let opening = self.socketOpeningCapture, !opening.isStopped {
                     opening.appendPCM16(data)
                     return
@@ -1098,7 +1117,7 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
             capturedBytes += slice.count
             capturedChunks += 1
             if let frame = adapter.encodeMicrophonePCM(slice) {
-                _ = enqueueWireObject(frame)
+                _ = enqueueWireObject(frame, isMicrophone: true)
             }
             offset = end
         }

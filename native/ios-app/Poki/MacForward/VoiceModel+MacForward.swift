@@ -329,6 +329,7 @@ private final class MacForwardSimulatorConnection: VoiceConnection, @unchecked S
         session.markCompleted(toolOutput: output, spokenReply: reply)
     }
 
+    @MainActor func setMicrophoneMuted(_ muted: Bool) {}
     func setRemoteVolume(_ value: Double) {}
     func diagnose(_ write: @escaping @MainActor (String) -> Void) {}
     @MainActor func close() { task?.cancel() }

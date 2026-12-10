@@ -12,10 +12,12 @@ protocol VoiceConnection: AnyObject, Sendable {
     @MainActor func startSocketOpeningCapture(session: Int) throws -> SocketOpeningAudio?
     @MainActor func useSocketOpeningCapture(_ capture: SocketOpeningAudio?)
     @MainActor func ensureSocketOpeningCaptureRunning(_ capture: SocketOpeningAudio) -> Bool
+    @MainActor func sentMicrophoneAudioSource() async -> VoiceLaunchTiming.InputReadySource?
     func hasRemoteSpeech() async -> Bool
     var maxDataChannelMessageBytes: Int? { get }
     var screenImageBase64Limit: Int { get }
     @discardableResult func send(_ event: [String: Any]) -> Bool
+    @MainActor func setMicrophoneMuted(_ muted: Bool)
     func setRemoteVolume(_ value: Double)
     @MainActor func diagnose(_ write: @escaping @MainActor (String) -> Void)
     @MainActor func close()
@@ -29,6 +31,7 @@ extension VoiceConnection {
     func startSocketOpeningCapture(session: Int) throws -> SocketOpeningAudio? { nil }
     func useSocketOpeningCapture(_ capture: SocketOpeningAudio?) {}
     @MainActor func ensureSocketOpeningCaptureRunning(_ capture: SocketOpeningAudio) -> Bool { capture.ensureRunning() }
+    func sentMicrophoneAudioSource() async -> VoiceLaunchTiming.InputReadySource? { nil }
     func hasRemoteSpeech() async -> Bool { false }
     var maxDataChannelMessageBytes: Int? { nil }
     var screenImageBase64Limit: Int { VoiceScreen.base64Limit(forMaxMessageBytes: maxDataChannelMessageBytes) }
@@ -76,6 +79,8 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     private var peer: RTCPeerConnection?
     private var channel: RTCDataChannel?
     @MainActor private var holdsAudioSession = false
+    @MainActor private var microphoneTrack: RTCAudioTrack?
+    @MainActor private var microphoneMuted = false
     @MainActor private var openingCapture: OpeningVoiceCapture?
     @MainActor private var diagnostics: (@MainActor (String) -> Void)?
     /// WebRTC calls the delegate methods on its own threads and the app calls in from the main actor,
@@ -201,8 +206,10 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
                 holdsAudioSession = true
             }
             let mic = factory.audioTrack(with: factory.audioSource(with: constraints), trackId: "poki-mic")
+            mic.isEnabled = !microphoneMuted
+            microphoneTrack = mic
             peer.add(mic, streamIds: ["poki-voice"])
-            diagnostics?("microphone track enabled; \(Self.audioSession())")
+            diagnostics?("microphone track \(microphoneMuted ? "muted" : "enabled"); \(Self.audioSession())")
         } else {
             let receiveOnly = RTCRtpTransceiverInit()
             receiveOnly.direction = .recvOnly
@@ -237,6 +244,20 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         }
         lock.withLock { opened = true }
         if microphone { diagnoseCapture() }
+    }
+
+    @MainActor
+    func sentMicrophoneAudioSource() async -> VoiceLaunchTiming.InputReadySource? {
+        guard let peer else { return nil }
+        let sent = await withCheckedContinuation { done in
+            peer.statistics { report in
+                done.resume(returning: report.statistics.values.contains { stat in
+                    stat.type == "outbound-rtp" && (stat.values["kind"] as? String) == "audio"
+                        && ((stat.values["bytesSent"] as? NSNumber)?.uint64Value ?? 0) > 0
+                })
+            }
+        }
+        return sent ? .webRTC : nil
     }
 
     func hasRemoteSpeech() async -> Bool {
@@ -311,6 +332,12 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
     }
 
+    @MainActor
+    func setMicrophoneMuted(_ muted: Bool) {
+        microphoneMuted = muted
+        microphoneTrack?.isEnabled = !muted
+    }
+
     /// 0 mutes Poki's voice (silent test runs); 1 is normal.
     func setRemoteVolume(_ value: Double) {
         lock.withLock {
@@ -330,6 +357,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         peer?.close()
         channel = nil
         peer = nil
+        microphoneTrack = nil
         // An interruption can make the session inactive before we give up our activation.
         guard holdsAudioSession else { return }
         holdsAudioSession = false

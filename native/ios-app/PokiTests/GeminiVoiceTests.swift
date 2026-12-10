@@ -313,6 +313,7 @@ private final class AdapterHarnessConnection: VoiceConnection, @unchecked Sendab
         )
     }
 
+    @MainActor func setMicrophoneMuted(_ muted: Bool) {}
     func setRemoteVolume(_ value: Double) {}
     func diagnose(_ write: @escaping @MainActor (String) -> Void) {}
     func close() {
@@ -371,6 +372,8 @@ private final class OpeningObservingSocketLink: VoiceConnection, @unchecked Send
 
     @discardableResult
     func send(_ event: [String: Any]) -> Bool { wrapped.send(event) }
+    @MainActor func setMicrophoneMuted(_ muted: Bool) { wrapped.setMicrophoneMuted(muted) }
+    @MainActor func sentMicrophoneAudioSource() async -> VoiceLaunchTiming.InputReadySource? { await wrapped.sentMicrophoneAudioSource() }
     func setRemoteVolume(_ value: Double) { wrapped.setRemoteVolume(value) }
     func hasRemoteSpeech() async -> Bool { await wrapped.hasRemoteSpeech() }
     func diagnose(_ write: @escaping @MainActor (String) -> Void) { wrapped.diagnose(write) }
@@ -949,6 +952,41 @@ final class GeminiVoiceTests: XCTestCase {
         XCTAssertFalse((request.url?.absoluteString ?? "").contains("AIza-catalog-header-only"))
     }
 
+    func testShortcutAndControlLaunchTheSelectedVoiceEngine() async throws {
+        try isolated.seedCodexCredential()
+        storage.defaults.set(ModelProvider.chatgpt.rawValue, forKey: "chat.provider")
+        try ModelKeys.save("AIza-gemini-route-test", for: .gemini, storage: storage)
+
+        let engines: [(ModelPick, String)] = [(.voice(.gemini, "gemini-4-live"), "gemini_live"),
+                                              (.chatgptVoice, "codex_live")]
+        let entries: [(PokiEntry.Source, String)] = [(.appShortcut, "app_shortcut"), (.control, "control")]
+        for (source, sourceName) in entries {
+            for (pick, mode) in engines {
+                ModelPicks.pick(pick, for: .voice, storage: storage)
+                let h = VoiceHarness(codex: FakeSubscriptionVoice(), storage: storage, setDefaultBridge: false)
+                defer { h.voice.stop() }
+                let log = VoiceLogCapture()
+                let entry = PokiEntry()
+                entry.ask(.talk, from: source)
+                let request = try XCTUnwrap(entry.take().first)
+                let started = await h.voice.start(captureOpening: true, admitEntry: { request })
+                let session = try XCTUnwrap(started)
+                let link = try XCTUnwrap(h.links.last)
+                if pick == .chatgptVoice {
+                    XCTAssertEqual(link.liveAnswer, "fixture-sdp-answer")
+                } else {
+                    link.play(["type": "session.created"])
+                }
+                XCTAssertEqual(h.voice.talkState, .listening)
+                XCTAssertTrue(log.lines().contains { $0.contains("mode=\(mode)") })
+                XCTAssertTrue(log.lines().contains {
+                    $0.contains("event=launch_transport_connected") && $0.contains("session=\(session) ") &&
+                        $0.contains("request_id=\(request.id.uuidString)") && $0.contains("source=\(sourceName) ")
+                })
+            }
+        }
+    }
+
     func testUnifiedVoicePickerRoutesToGeminiWithoutChatGPTPreemptionAndSwitchesBack() async throws {
         try isolated.seedCodexCredential()
         storage.defaults.set(ModelProvider.chatgpt.rawValue, forKey: "chat.provider")
@@ -1187,6 +1225,8 @@ final class GeminiVoiceTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(80))
         let sentBefore = server.received.filter { ($0["realtimeInput"] as? [String: Any])?["audio"] != nil }
         XCTAssertTrue(sentBefore.isEmpty)
+        let sourceBeforeSending = await link.sentMicrophoneAudioSource()
+        XCTAssertNil(sourceBeforeSending)
 
         XCTAssertTrue(capture.allowSending(session: 7))
         let flushed = expectation(for: NSPredicate { _, _ in
@@ -1195,6 +1235,8 @@ final class GeminiVoiceTests: XCTestCase {
             return totalBytes >= 3_200
         }, evaluatedWith: nil)
         await fulfillment(of: [flushed], timeout: 3)
+        let sourceAfterSending = await link.sentMicrophoneAudioSource()
+        XCTAssertEqual(sourceAfterSending, .webSocket)
 
         let audioFrames = server.received.compactMap { ($0["realtimeInput"] as? [String: Any])?["audio"] as? [String: Any] }
         var chunkSizes: [Int] = []
