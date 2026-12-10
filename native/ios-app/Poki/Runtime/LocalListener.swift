@@ -31,7 +31,9 @@ final class LocalListener: @unchecked Sendable {
     func start(name: String) {
         guard lock.withLock({ listener == nil }) else { return }
         do {
-            let parameters = NWParameters.tcp
+            let tcp = NWProtocolTCP.Options()
+            tcp.noDelay = true
+            let parameters = NWParameters(tls: nil, tcp: tcp)
             parameters.allowLocalEndpointReuse = true
             parameters.includePeerToPeer = false
             let listener = try NWListener(using: parameters, on: Self.port)
@@ -119,9 +121,13 @@ final class LineConnection: WebSocketConnection, @unchecked Sendable {
         while true {
             if let line = lock.withLock({ () -> Data? in
                 guard let end = buffer.firstIndex(of: 0x0A) else { return nil }
-                let line = buffer[buffer.startIndex..<end]
-                buffer.removeSubrange(buffer.startIndex...end)
-                return Data(line)
+                let line = Data(buffer[buffer.startIndex..<end])
+                if buffer.index(after: end) == buffer.endIndex {
+                    buffer.removeAll(keepingCapacity: true)
+                } else {
+                    buffer.removeSubrange(buffer.startIndex...end)
+                }
+                return line
             }) {
                 return String(decoding: line, as: UTF8.self)
             }

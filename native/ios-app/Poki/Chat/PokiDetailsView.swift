@@ -4,7 +4,7 @@ import SwiftUI
 // Settings (ESP-469; before it Poki's profile, ESP-326 board "09 Poki") opens from the bottom of the
 // conversations. It replaced the earlier details screen and its "More Settings" layer. Every part of Poki a
 // person looks for by name is a row of its own on this page (Connection, Models, Dictation & Mute,
-// Approvals, Screen History, Activity Log, Face ID & Passcode, Agents, Senses, Memory, Archived Conversations, Signing & Updates, Notifications, Appearance, Language), and
+// Approvals, Screen History, Activity Log, Face ID & Passcode, Automatic Unlock, Agents, Senses, Memory, Archived Conversations, Signing & Updates, Notifications, Appearance, Language), and
 // what only a few need is on one page, Advanced, by where it came from. Nothing has two ways in: the
 // approval method is changed on Poki's card in the chat only. The rows are PokiSettingsKit's.
 
@@ -125,6 +125,13 @@ struct PokiDetailsView: View {
                                     symbol: lock.biometricsSymbol, warns: !lock.biometricsReady)
                     }
                     .accessibilityIdentifier("security.lock")
+                    if model.supportsAutoUnlock || model.autoUnlock.enabled {
+                        NavigationLink(value: DetailsRoute.autoUnlock) {
+                            SettingsRow(title: "Automatic Unlock", symbol: "lock.open",
+                                        value: autoUnlockValue, warns: autoUnlockWarns)
+                        }
+                        .accessibilityIdentifier("security.autoUnlock")
+                    }
                     NavigationLink(value: DetailsRoute.agents) {
                         SettingsRow(title: "External Connections", symbol: "chevron.left.forwardslash.chevron.right", value: agentsValue)
                     }
@@ -239,6 +246,8 @@ struct PokiDetailsView: View {
                     HistoryGate(whenOff: true) { ScreenHistorySettingsView() }
                 case .lockSettings:
                     HistoryLockSettings()
+                case .autoUnlock:
+                    AutoUnlockSettingsView()
                 case .appearance:
                     AppearanceView()
                 case .sessionPreview(let id, let entryID):
@@ -322,6 +331,20 @@ struct PokiDetailsView: View {
         return AppLocalization.text(LocalizedStringResource(on ? "On" : "Off"))
     }
 
+    private var autoUnlockWarns: Bool {
+        model.autoUnlock.deletionFailed || (model.autoUnlock.enabled && model.autoUnlock.needsPasscode)
+    }
+
+    private var autoUnlockValue: String {
+        if model.autoUnlock.deletionFailed {
+            return AppLocalization.text(LocalizedStringResource("Try Again"))
+        }
+        if model.autoUnlock.enabled && model.autoUnlock.needsPasscode {
+            return AppLocalization.text(LocalizedStringResource("Update Passcode"))
+        }
+        return AppLocalization.text(model.autoUnlock.enabled ? LocalizedStringResource("On") : LocalizedStringResource("Off"))
+    }
+
     private var updateWaits: Bool { !isSample && (model.signer.sessionExpired || model.signer.updateNotReady || model.signer.next?.kind == "update") }
     /// The version is the page's last line, so the row only speaks up when an update waits, or when
     /// Apple's sign-in ran out and nothing renews until the owner signs in again.
@@ -338,8 +361,8 @@ enum DetailsRoute: Hashable {
     case model, connectors, mac, history, conversations, screenHistory, voice, connection, advanced, agents, updates, approvals, appearance, language, interfaceSize, composer, about
     // Keep the selected message with this read-only destination after its one-shot scroll.
     case sessionPreview(String, entryID: UUID?)
-    /// Screen History's settings (the page the Senses gear opens too) and Face ID & Passcode.
-    case screenHistorySettings, lockSettings
+    /// Screen History's settings (the page the Senses gear opens too), Face ID & Passcode, and Automatic Unlock.
+    case screenHistorySettings, lockSettings, autoUnlock
     /// Models, with the OpenAI key's form open (or Live Voice, when the key is there but turned off):
     /// where Talk with Poki without a key leads.
     case voiceKey
@@ -726,7 +749,6 @@ struct SetupSettingsPage: View {
     @Environment(AppModel.self) private var model
     @Environment(ChatModel.self) private var chat
     @Binding var path: NavigationPath
-    @State private var showsAutoUnlockPasscode = false
 
     /// Why Poki could not start. A local task can start it; an outside agent can connect only once it is on.
     private var failure: Text? {
@@ -757,11 +779,6 @@ struct SetupSettingsPage: View {
                 .accessibilityIdentifier("connection.problem")
             }
 
-            if model.supportsAutoUnlock {
-                AutoUnlockSection(setting: model.autoUnlock, canEnable: model.supportsAutoUnlock,
-                                  showsPasscode: $showsAutoUnlockPasscode)
-            }
-
             // The setup list the guide's last page shows, with Guide Me (onboarding). Show Ready is gone
             // (Security, Nov 21 2026: no Show Ready switch).
             SetupSections(path: $path, guideMe: true)
@@ -769,9 +786,6 @@ struct SetupSettingsPage: View {
         .navigationTitle(AppLocalization.text("Setup"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { model.loopback.resume(); model.diskImage.notice() }
-        .sheet(isPresented: $showsAutoUnlockPasscode) {
-            AutoUnlockPasscodeForm(setting: model.autoUnlock)
-        }
     }
 }
 
@@ -1187,21 +1201,28 @@ struct SecurityApprovalSections: View {
     }
 }
 
-/// Settings › Approvals: what Poki and agents may do without asking, and Automatic Unlock with it
-/// (what Poki may do by itself, the owner, Nov 21 2026).
+/// Settings › Approvals: what Poki and agents may do without asking.
 struct ApprovalsSettingsView: View {
+    var body: some View {
+        List {
+            SecurityApprovalSections()
+        }
+        .navigationTitle(AppLocalization.text("Approvals"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Settings › Automatic Unlock: opt-in passcode storage for tasks the owner starts in Poki.
+struct AutoUnlockSettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var showsAutoUnlockPasscode = false
 
     var body: some View {
         List {
-            SecurityApprovalSections()
-            if model.supportsAutoUnlock || model.autoUnlock.enabled {
-                AutoUnlockSection(setting: model.autoUnlock, canEnable: model.supportsAutoUnlock,
-                                  showsPasscode: $showsAutoUnlockPasscode)
-            }
+            AutoUnlockSection(setting: model.autoUnlock, canEnable: model.supportsAutoUnlock,
+                              showsPasscode: $showsAutoUnlockPasscode)
         }
-        .navigationTitle(AppLocalization.text("Approvals"))
+        .navigationTitle(AppLocalization.text("Automatic Unlock"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showsAutoUnlockPasscode) {
             AutoUnlockPasscodeForm(setting: model.autoUnlock)

@@ -171,7 +171,7 @@ struct VoiceObservedScreen: Equatable, Sendable {
         for rawLine in output.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             let lower = line.lowercased()
-            if !sawElements && (lower.hasPrefix("read: failed") || lower.contains("no element tree:")) {
+            if !sawElements && lower.hasPrefix("read: failed") {
                 readFailed = true
             }
             if !sawElements && lower.hasPrefix("app:") {
@@ -230,16 +230,9 @@ struct VoiceObservedScreen: Equatable, Sendable {
 
     private static func parseAppHeader(_ line: String) -> String? {
         var value = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
-        for marker in ["   read:", "  read:", "\tread:", " read:"] {
-            if let range = value.range(of: marker, options: .caseInsensitive) {
+        for markers in [["   read:", "  read:", "\tread:", " read:"], ["   note:", "  note:", "\tnote:"]] {
+            if let range = markers.lazy.compactMap({ value.range(of: $0, options: .caseInsensitive) }).first {
                 value = String(value[..<range.lowerBound])
-                break
-            }
-        }
-        for marker in ["   note:", "  note:", "\tnote:"] {
-            if let range = value.range(of: marker, options: .caseInsensitive) {
-                value = String(value[..<range.lowerBound])
-                break
             }
         }
         if let paren = value.range(of: "("), let close = value.range(of: ")", range: paren.upperBound..<value.endIndex) {
@@ -364,13 +357,9 @@ enum VoiceAppIdentity {
 
     static func canonical(_ raw: String) -> String {
         let trimmed = VoiceTextNormalizer.toSimplified(raw.trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()
-        for entry in aliases {
-            if entry.names.contains(trimmed) { return entry.canonical }
-        }
-        for entry in nonLaunchableAppAliases {
-            if entry.names.contains(trimmed) { return entry.canonical }
-        }
-        return trimmed
+        return aliases.first { $0.names.contains(trimmed) }?.canonical
+            ?? nonLaunchableAppAliases.first { $0.names.contains(trimmed) }?.canonical
+            ?? trimmed
     }
 
     static func isPoki(_ bundleID: String?) -> Bool {
@@ -581,6 +570,13 @@ struct VoiceToolProposal: Equatable, Sendable {
         }
     }
 
+    private static func launchSensitivityReason(_ app: String, rules: SensitivityRules) -> String? {
+        if rules.isGuardedApp(app) { return "input in \(app)" }
+        if rules.isCallingApp(app) { return "a call (in \(app))" }
+        if VoiceAppIdentity.isPoki(app) { return "input in Poki" }
+        return nil
+    }
+
     private static func classifyAppLaunch(
         _ app: String,
         goal: VoiceGoal,
@@ -588,9 +584,7 @@ struct VoiceToolProposal: Equatable, Sendable {
         rules: SensitivityRules
     ) -> VoiceProposalRisk {
         guard !app.isEmpty else { return .mutationRequiringCompletion }
-        if rules.isGuardedApp(app) { return .sensitiveStep(reason: "input in \(app)") }
-        if rules.isCallingApp(app) { return .sensitiveStep(reason: "a call (in \(app))") }
-        if VoiceAppIdentity.isPoki(app) { return .sensitiveStep(reason: "input in Poki") }
+        if let reason = launchSensitivityReason(app, rules: rules) { return .sensitiveStep(reason: reason) }
 
         let groundedApp: String?
         let groundedMessaging: Bool
@@ -623,19 +617,18 @@ struct VoiceToolProposal: Equatable, Sendable {
     ) -> String? {
         switch action.kind {
         case .launch(let app):
-            if rules.isGuardedApp(app) { return "input in \(app)" }
-            if rules.isCallingApp(app) { return "a call (in \(app))" }
-            if VoiceAppIdentity.isPoki(app) { return "input in Poki" }
-            return nil
+            return launchSensitivityReason(app, rules: rules)
         case .waitOrHome:
             return nil
+        default:
+            break
+        }
+        let app = screen.app ?? targetApp
+        if VoiceAppIdentity.isPoki(app) { return "input in Poki" }
+        switch action.kind {
         case .tap(let target), .longPress(let target):
-            let app = screen.app ?? targetApp
-            if VoiceAppIdentity.isPoki(app) { return "input in Poki" }
             return sensitiveReason(for: target, hint: action.hintText, screen: screen, app: app, rules: rules)
         case .typeText(let text, let target, _):
-            let app = screen.app ?? targetApp
-            if VoiceAppIdentity.isPoki(app) { return "input in Poki" }
             let element = target.flatMap { resolvedElement(for: $0, in: screen) }
             if let reason = rules.voiceStepReason(
                 label: element?.text ?? action.hintText,
@@ -648,25 +641,12 @@ struct VoiceToolProposal: Equatable, Sendable {
             ) {
                 return reason
             }
-            if let target {
-                return sensitiveReason(for: target, hint: action.hintText, screen: screen, app: app, rules: rules)
-            }
-            return nil
+            return target.flatMap { sensitiveReason(for: $0, hint: action.hintText, screen: screen, app: app, rules: rules) }
         case .key(let key):
-            let app = screen.app ?? targetApp
-            if VoiceAppIdentity.isPoki(app) { return "input in Poki" }
-            return rules.voiceStepReason(
-                label: nil,
-                key: key,
-                appBundleID: app,
-                secureOnScreen: screen.hasSecureInput
-            )
+            return rules.voiceStepReason(label: nil, key: key, appBundleID: app, secureOnScreen: screen.hasSecureInput)
         case .navigation, .other:
-            let app = screen.app ?? targetApp
-            if VoiceAppIdentity.isPoki(app) { return "input in Poki" }
-            if rules.isGuardedApp(app) {
-                return rules.voiceStepReason(label: nil, appBundleID: app)
-            }
+            return rules.isGuardedApp(app) ? rules.voiceStepReason(label: nil, appBundleID: app) : nil
+        case .launch, .waitOrHome:
             return nil
         }
     }
@@ -678,49 +658,21 @@ struct VoiceToolProposal: Equatable, Sendable {
         app: String?,
         rules: SensitivityRules
     ) -> String? {
+        func checkElement(_ element: VoiceObservedElement) -> String? {
+            rules.voiceStepReason(label: element.text, elementType: element.type, appBundleID: app,
+                                  secureField: element.isSecureInput, secureOnScreen: screen.hasSecureInput)
+        }
+        func checkButton(_ label: String?) -> String? {
+            rules.voiceStepReason(label: label, elementType: "Button", appBundleID: app, secureOnScreen: screen.hasSecureInput)
+        }
         switch target {
         case .ref(let ref):
-            if let element = screen.elements[ref] {
-                return rules.voiceStepReason(
-                    label: element.text,
-                    elementType: element.type,
-                    appBundleID: app,
-                    secureField: element.isSecureInput,
-                    secureOnScreen: screen.hasSecureInput
-                )
-            }
-            return rules.voiceStepReason(
-                label: hint,
-                elementType: "Button",
-                appBundleID: app,
-                secureOnScreen: screen.hasSecureInput
-            )
+            return screen.elements[ref].map(checkElement) ?? checkButton(hint)
         case .point(let x, let y):
             let hits = screen.elements(hitting: x, y: y)
-            if !hits.isEmpty {
-                return hits.lazy.compactMap { element in
-                    rules.voiceStepReason(
-                        label: element.text,
-                        elementType: element.type,
-                        appBundleID: app,
-                        secureField: element.isSecureInput,
-                        secureOnScreen: screen.hasSecureInput
-                    )
-                }.first
-            }
-            return rules.voiceStepReason(
-                label: hint,
-                elementType: "Button",
-                appBundleID: app,
-                secureOnScreen: screen.hasSecureInput
-            )
+            return hits.isEmpty ? checkButton(hint) : hits.lazy.compactMap(checkElement).first
         case .text(let text):
-            return rules.voiceStepReason(
-                label: text,
-                elementType: "Button",
-                appBundleID: app,
-                secureOnScreen: screen.hasSecureInput
-            )
+            return checkButton(text)
         }
     }
 
@@ -789,19 +741,18 @@ struct VoiceToolProposal: Equatable, Sendable {
         let hasUnframedSendControl = screen.elements.values.contains {
             !$0.isTextInput && $0.frame == nil && Self.matchesSendOrCommit($0.text)
         }
+        func matchesSend(_ target: VoiceActionTarget) -> Bool {
+            if case .point = target, hasUnframedSendControl { return true }
+            return targetMatches(target, in: screen, skipTextInputs: true, predicate: Self.matchesSendOrCommit)
+        }
         return actions.contains { action in
             if let hint = action.hintText, Self.matchesSendOrCommit(hint) { return true }
             switch action.kind {
             case .tap(let target), .longPress(let target):
-                if case .point = target, hasUnframedSendControl { return true }
-                return targetMatches(target, in: screen, skipTextInputs: true, predicate: Self.matchesSendOrCommit)
+                return matchesSend(target)
             case .typeText(let text, let target, _):
                 if isMessaging && text.contains(where: \.isNewline) { return true }
-                if let target {
-                    if case .point = target, hasUnframedSendControl { return true }
-                    return targetMatches(target, in: screen, skipTextInputs: true, predicate: Self.matchesSendOrCommit)
-                }
-                return false
+                return target.map(matchesSend) ?? false
             case .key(let key):
                 return isMessaging && (key.lowercased() == "return" || key.lowercased() == "enter")
             default:
@@ -813,13 +764,14 @@ struct VoiceToolProposal: Equatable, Sendable {
     private func targetSemanticKeys(_ target: VoiceActionTarget, hint: String?, screen: VoiceObservedScreen) -> [String] {
         var out: [String] = []
         if let hint, Self.matchesDraftCreation(hint) { out.append("draft:create") }
+        func appendElement(_ element: VoiceObservedElement) {
+            if Self.matchesDraftCreation(element.text) { out.append("draft:create") }
+            if !element.isTextInput, Self.matchesSendOrCommit(element.text) { out.append("send:\(element.ref)") }
+        }
         switch target {
         case .ref(let ref):
             out.append("tap:ref:\(ref)")
-            if let element = screen.elements[ref] {
-                if Self.matchesDraftCreation(element.text) { out.append("draft:create") }
-                if !element.isTextInput, Self.matchesSendOrCommit(element.text) { out.append("send:\(element.ref)") }
-            }
+            if let element = screen.elements[ref] { appendElement(element) }
         case .point(let x, let y):
             let hits = screen.elements(hitting: x, y: y)
             if hits.isEmpty {
@@ -827,8 +779,7 @@ struct VoiceToolProposal: Equatable, Sendable {
             } else {
                 for element in hits {
                     out.append("tap:ref:\(element.ref)")
-                    if Self.matchesDraftCreation(element.text) { out.append("draft:create") }
-                    if !element.isTextInput, Self.matchesSendOrCommit(element.text) { out.append("send:\(element.ref)") }
+                    appendElement(element)
                 }
             }
         case .text(let text):
@@ -881,14 +832,7 @@ struct VoiceToolProposal: Equatable, Sendable {
     private static func matchesPhrases(_ text: String, _ phrases: [String]) -> Bool {
         let lower = VoiceTextNormalizer.toSimplified(text.trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()
         guard !lower.isEmpty else { return false }
-        for phrase in phrases {
-            if phrase.unicodeScalars.contains(where: { $0.value > 0x2E80 }) {
-                if lower.contains(phrase) { return true }
-            } else if VoiceAppIdentity.containsWholeWord(lower, phrase) {
-                return true
-            }
-        }
-        return false
+        return VoiceTaskRelationClassifier.containsAny(lower, phrases)
     }
 
     private static func parseKind(name: String, arguments: String) -> Kind {
@@ -954,13 +898,15 @@ struct VoiceToolProposal: Equatable, Sendable {
         if let launch = raw["launch"] as? [String: Any], let bundle = (launch["bundle"] as? String) ?? (launch["app"] as? String) {
             return VoiceProposedAction(kind: .launch(app: VoiceAppIdentity.canonical(bundle)), hintText: hint)
         }
+        func targetHint(_ target: VoiceActionTarget) -> String? {
+            if case .text(let s) = target { return hint ?? s }
+            return hint
+        }
         if let tapTarget = parseTarget(raw["tap"]) {
-            let textHint: String? = if case .text(let s) = tapTarget { hint ?? s } else { hint }
-            return VoiceProposedAction(kind: .tap(tapTarget), hintText: textHint)
+            return VoiceProposedAction(kind: .tap(tapTarget), hintText: targetHint(tapTarget))
         }
         if let pressTarget = parseTarget(raw["long_press"]) {
-            let textHint: String? = if case .text(let s) = pressTarget { hint ?? s } else { hint }
-            return VoiceProposedAction(kind: .longPress(pressTarget), hintText: textHint)
+            return VoiceProposedAction(kind: .longPress(pressTarget), hintText: targetHint(pressTarget))
         }
         if let typed = raw["type"] as? String {
             let target = parseTarget(raw["ref"]) ?? parseTarget(raw["into"])
@@ -987,13 +933,13 @@ struct VoiceToolProposal: Equatable, Sendable {
 
 struct VoiceUtteranceAssessment: Equatable, Sendable {
     let relation: VoiceTaskRelation
-    let goalID: VoiceGoalID?
-    let revision: Int?
-    let baseRevision: Int?
-    let replacementScope: VoiceReplacementScope
-    let needsFreshEvidence: Bool
-    let forbidsSend: Bool
-    let allowsSend: Bool
+    var goalID: VoiceGoalID? = nil
+    var revision: Int? = nil
+    var baseRevision: Int? = nil
+    var replacementScope: VoiceReplacementScope = .none
+    var needsFreshEvidence: Bool = false
+    var forbidsSend: Bool = false
+    var allowsSend: Bool = false
 }
 
 struct VoiceUtteranceRecord: Equatable, Sendable {
@@ -1001,11 +947,11 @@ struct VoiceUtteranceRecord: Equatable, Sendable {
     let source: VoiceUtteranceSource
     let text: String
     let relation: VoiceTaskRelation
-    let goalID: VoiceGoalID?
-    let revision: Int?
-    let baseRevision: Int?
-    let replacementScope: VoiceReplacementScope
-    let needsFreshEvidence: Bool
+    var goalID: VoiceGoalID? = nil
+    var revision: Int? = nil
+    var baseRevision: Int? = nil
+    var replacementScope: VoiceReplacementScope = .none
+    var needsFreshEvidence: Bool = false
     let receivedAt: Date
 }
 
@@ -1025,22 +971,22 @@ struct VoiceGoalStep: Equatable, Sendable {
 
 struct VoiceGoal: Equatable, Sendable {
     let id: VoiceGoalID
-    var revision: Int
-    var minimumAllowedRevision: Int
-    var baseRevision: Int?
-    var originalUtterance: String
-    var latestUtterance: String
+    var revision: Int = 1
+    var minimumAllowedRevision: Int = 1
+    var baseRevision: Int? = nil
+    var originalUtterance: String = ""
+    var latestUtterance: String = ""
     var source: VoiceUtteranceSource
-    var latestRelation: VoiceTaskRelation
-    var replacementScope: VoiceReplacementScope
-    var targetApp: String?
-    var forbidsSend: Bool
-    var needsFreshEvidence: Bool
-    var stopped: Bool
+    var latestRelation: VoiceTaskRelation = .independentNewTask
+    var replacementScope: VoiceReplacementScope = .none
+    var targetApp: String? = nil
+    var forbidsSend: Bool = false
+    var needsFreshEvidence: Bool = false
+    var stopped: Bool = false
     var awaitingCompletion: Bool = false
     var hasMessagingIntent: Bool = false
-    var observedScreen: VoiceObservedScreen
-    var steps: [VoiceGoalStep]
+    var observedScreen: VoiceObservedScreen = VoiceObservedScreen()
+    var steps: [VoiceGoalStep] = []
 
     var hasExecutedOrUnknownWork: Bool {
         steps.contains { !$0.isReadOnly && $0.outcome.blocksRepeat }
@@ -1167,15 +1113,19 @@ enum VoiceTaskRelationClassifier {
         "打开", "开启", "进入", "去", "切到", "open ", "launch ", "go to ",
     ]
 
-    static func isStopUtterance(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+    private static func analyzeStop(_ trimmed: String) -> (unquoted: String, clauses: [String], isStop: Bool) {
         let normalized = normalize(trimmed)
         let unquoted = normalize(stripQuotedSpans(trimmed))
         let clauses = splitClauses(unquoted)
         let isLiteralStopDictation = (containsAny(unquoted, dictationVerbs) || unquoted.contains("把停字"))
             && (normalized.contains("停") || normalized.contains("stop"))
-        return !isLiteralStopDictation && isStandaloneStop(clauses: clauses, normalized: unquoted)
+        return (unquoted, clauses, !isLiteralStopDictation && isStandaloneStop(clauses: clauses, normalized: unquoted))
+    }
+
+    static func isStopUtterance(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return analyzeStop(trimmed).isStop
     }
 
     static func isSpokenAffirmation(_ text: String) -> Bool {
@@ -1231,76 +1181,57 @@ enum VoiceTaskRelationClassifier {
     static func classify(text: String, source: VoiceUtteranceSource, activeGoal: VoiceGoal?) -> VoiceUtteranceAssessment {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard source.authorizesDeviceWork, !trimmed.isEmpty else {
-            return VoiceUtteranceAssessment(
-                relation: .chitchat, goalID: nil, revision: nil, baseRevision: nil,
-                replacementScope: .none, needsFreshEvidence: false, forbidsSend: false, allowsSend: false
-            )
+            return VoiceUtteranceAssessment(relation: .chitchat)
         }
 
-        let normalized = normalize(trimmed)
-        let unquoted = normalize(stripQuotedSpans(trimmed))
-        let clauses = splitClauses(unquoted)
-        let isLiteralStopDictation = (containsAny(unquoted, dictationVerbs) || unquoted.contains("把停字"))
-            && (normalized.contains("停") || normalized.contains("stop"))
-
+        let (unquoted, clauses, isStop) = analyzeStop(trimmed)
         let forbidsSendCue = clauses.contains(where: isForbidSendClause)
 
-        if !isLiteralStopDictation, isStandaloneStop(clauses: clauses, normalized: unquoted) {
+        if isStop {
             return VoiceUtteranceAssessment(
                 relation: .stop, goalID: activeGoal?.id, revision: activeGoal?.revision, baseRevision: activeGoal?.revision,
-                replacementScope: .none, needsFreshEvidence: false,
-                forbidsSend: forbidsSendCue || (activeGoal?.forbidsSend ?? false), allowsSend: false
+                forbidsSend: forbidsSendCue || (activeGoal?.forbidsSend ?? false)
             )
         }
 
         if isChitchat(clauses: clauses, normalized: unquoted) {
             return VoiceUtteranceAssessment(
                 relation: .chitchat, goalID: activeGoal?.id, revision: activeGoal?.revision, baseRevision: activeGoal?.revision,
-                replacementScope: .none, needsFreshEvidence: false, forbidsSend: activeGoal?.forbidsSend ?? false, allowsSend: false
+                forbidsSend: activeGoal?.forbidsSend ?? false
             )
         }
 
         let allowsSendCue = !forbidsSendCue && clauses.contains(where: isAllowSendClause)
+        let newTask = VoiceUtteranceAssessment(relation: .independentNewTask, revision: 1, forbidsSend: forbidsSendCue, allowsSend: allowsSendCue)
 
         if let active = activeGoal, !active.stopped {
             if continuePhrases.contains(unquoted) {
                 return VoiceUtteranceAssessment(
                     relation: .continueTask, goalID: active.id, revision: active.revision, baseRevision: active.revision,
-                    replacementScope: .none, needsFreshEvidence: active.needsFreshEvidence || active.hasUnknownStep,
-                    forbidsSend: active.forbidsSend, allowsSend: false
+                    needsFreshEvidence: active.needsFreshEvidence || active.hasUnknownStep, forbidsSend: active.forbidsSend
                 )
             }
 
+            let revisedForbidsSend = forbidsSendCue || (allowsSendCue ? false : active.forbidsSend)
             if let replaceScope = replacementScopeIfReplace(normalized: unquoted, active: active) {
                 return VoiceUtteranceAssessment(
                     relation: .replace, goalID: active.id, revision: active.revision + 1, baseRevision: active.revision,
                     replacementScope: replaceScope, needsFreshEvidence: active.hasExecutedOrUnknownWork,
-                    forbidsSend: forbidsSendCue || (allowsSendCue ? false : active.forbidsSend),
-                    allowsSend: allowsSendCue
+                    forbidsSend: revisedForbidsSend, allowsSend: allowsSendCue
                 )
             }
 
             let mentionedApp = VoiceAppIdentity.detectApp(in: unquoted)
-            if let mentionedApp, let activeApp = active.targetApp, mentionedApp != activeApp {
-                return VoiceUtteranceAssessment(
-                    relation: .independentNewTask, goalID: nil, revision: 1, baseRevision: nil,
-                    replacementScope: .none, needsFreshEvidence: false, forbidsSend: forbidsSendCue, allowsSend: allowsSendCue
-                )
-            }
-            if mentionedApp != nil, active.targetApp == nil,
-               launchPrefixes.contains(where: { unquoted.hasPrefix($0) }) {
-                return VoiceUtteranceAssessment(
-                    relation: .independentNewTask, goalID: nil, revision: 1, baseRevision: nil,
-                    replacementScope: .none, needsFreshEvidence: false, forbidsSend: forbidsSendCue, allowsSend: allowsSendCue
-                )
+            if let mentionedApp,
+               (active.targetApp != nil && mentionedApp != active.targetApp)
+                || (active.targetApp == nil && launchPrefixes.contains(where: unquoted.hasPrefix)) {
+                return newTask
             }
 
             if active.awaitingCompletion {
                 return VoiceUtteranceAssessment(
                     relation: .supplementOrRevise, goalID: active.id, revision: active.revision + 1, baseRevision: active.revision,
-                    replacementScope: .none, needsFreshEvidence: active.hasUnknownStep,
-                    forbidsSend: forbidsSendCue || (allowsSendCue ? false : active.forbidsSend),
-                    allowsSend: allowsSendCue
+                    needsFreshEvidence: active.hasUnknownStep, forbidsSend: revisedForbidsSend, allowsSend: allowsSendCue
                 )
             }
 
@@ -1308,23 +1239,16 @@ enum VoiceTaskRelationClassifier {
                 || containsAny(unquoted, supplementCues)
                 || (mentionedApp != nil && mentionedApp == active.targetApp && containsAny(unquoted, dictationVerbs))
             if hasContentRevision || forbidsSendCue || allowsSendCue {
-                let scope: VoiceReplacementScope = hasContentRevision ? .contentAndConstraints : .constraintsOnly
-                let needsEvidence = hasContentRevision
-                    ? active.hasExecutedOrUnknownWork
-                    : (active.needsFreshEvidence || active.hasUnknownStep)
                 return VoiceUtteranceAssessment(
                     relation: .supplementOrRevise, goalID: active.id, revision: active.revision + 1, baseRevision: active.revision,
-                    replacementScope: scope, needsFreshEvidence: needsEvidence,
-                    forbidsSend: forbidsSendCue || (allowsSendCue ? false : active.forbidsSend),
-                    allowsSend: allowsSendCue
+                    replacementScope: hasContentRevision ? .contentAndConstraints : .constraintsOnly,
+                    needsFreshEvidence: hasContentRevision ? active.hasExecutedOrUnknownWork : (active.needsFreshEvidence || active.hasUnknownStep),
+                    forbidsSend: revisedForbidsSend, allowsSend: allowsSendCue
                 )
             }
         }
 
-        return VoiceUtteranceAssessment(
-            relation: .independentNewTask, goalID: nil, revision: 1, baseRevision: nil,
-            replacementScope: .none, needsFreshEvidence: false, forbidsSend: forbidsSendCue, allowsSend: allowsSendCue
-        )
+        return newTask
     }
 
     static func stripQuotedSpans(_ text: String) -> String {
@@ -1427,7 +1351,7 @@ enum VoiceTaskRelationClassifier {
             .filter { !$0.isEmpty }
     }
 
-    private static func containsAny(_ text: String, _ phrases: [String]) -> Bool {
+    fileprivate static func containsAny(_ text: String, _ phrases: [String]) -> Bool {
         for phrase in phrases {
             if phrase.unicodeScalars.contains(where: { $0.value > 0x2E80 }) {
                 if text.contains(phrase) { return true }
@@ -1466,106 +1390,65 @@ enum VoiceExecutionGate {
         partialUtterance: VoicePartialUtterance? = nil,
         pendingApprovalReason: String? = nil
     ) -> VoiceExecutionDecision {
+        func deny(_ code: VoiceExecutionDecision.DenialCode, _ reason: String) -> VoiceExecutionDecision {
+            .deny(reason: reason, code: code, goalID: goal.id, revision: goal.revision)
+        }
         if !proposal.source.authorizesDeviceWork {
-            return .deny(
-                reason: "Blocked: source \(proposal.source.rawValue) cannot authorize phone input.",
-                code: .unauthorizedSource, goalID: goal.id, revision: goal.revision
-            )
+            return deny(.unauthorizedSource, "Blocked: source \(proposal.source.rawValue) cannot authorize phone input.")
         }
-        if proposal.isControlCancel {
-            return .allow(goalID: goal.id, revision: goal.revision)
-        }
+        if proposal.isControlCancel { return .allow(goalID: goal.id, revision: goal.revision) }
         if goal.stopped {
-            return .deny(
-                reason: "Blocked: goal \(goal.id) was stopped by the user. Do not tap, write, or continue.",
-                code: .goalStopped, goalID: goal.id, revision: goal.revision
-            )
+            return deny(.goalStopped, "Blocked: goal \(goal.id) was stopped by the user. Do not tap, write, or continue.")
         }
-        if proposal.isReadOnly {
-            return .allow(goalID: goal.id, revision: goal.revision)
-        }
+        if proposal.isReadOnly { return .allow(goalID: goal.id, revision: goal.revision) }
         if let pendingApprovalReason {
-            return .deny(
-                reason: "Blocked: waiting for the owner's on-device confirmation (\(pendingApprovalReason)). Spoken confirmation cannot approve or retry this step.",
-                code: .awaitingOnDeviceApproval, goalID: goal.id, revision: goal.revision
-            )
+            return deny(.awaitingOnDeviceApproval, "Blocked: waiting for the owner's on-device confirmation (\(pendingApprovalReason)). Spoken confirmation cannot approve or retry this step.")
         }
         let risk = proposal.classifyRisk(using: goal.observedScreen, goal: goal, partial: partialUtterance)
         if proposal.awaitingUtteranceTranscript {
             guard partialUtterance != nil else {
-                return .deny(
-                    reason: "Blocked: waiting for the latest spoken utterance transcript before running device input.",
-                    code: .awaitingUtteranceTranscript, goalID: goal.id, revision: goal.revision
-                )
+                return deny(.awaitingUtteranceTranscript, "Blocked: waiting for the latest spoken utterance transcript before running device input.")
             }
-            if risk != .lowRiskPreparation {
-                return denyIncompleteUtterance(risk: risk, goal: goal)
-            }
+            if risk != .lowRiskPreparation { return denyIncompleteUtterance(risk: risk, goal: goal) }
         }
         if goal.awaitingCompletion, risk != .lowRiskPreparation {
             return denyIncompleteUtterance(risk: risk, goal: goal)
         }
         if let proposedRevision = proposal.goalRevision, proposedRevision < goal.minimumAllowedRevision {
-            return .deny(
-                reason: "Blocked: goal \(goal.id) moved to r\(goal.revision). Do not run steps from r\(proposedRevision).",
-                code: .staleRevision, goalID: goal.id, revision: goal.revision
-            )
+            return deny(.staleRevision, "Blocked: goal \(goal.id) moved to r\(goal.revision). Do not run steps from r\(proposedRevision).")
         }
         if goal.forbidsSend, proposal.attemptsSendOrCommit(using: goal.observedScreen, targetApp: goal.targetApp) {
-            return .deny(
-                reason: "Blocked: goal \(goal.id) r\(goal.revision) forbids sending or submitting. Keep the draft unsent.",
-                code: .forbiddenByConstraint, goalID: goal.id, revision: goal.revision
-            )
+            return deny(.forbiddenByConstraint, "Blocked: goal \(goal.id) r\(goal.revision) forbids sending or submitting. Keep the draft unsent.")
         }
 
         let createsDraft = proposal.createsDraft(using: goal.observedScreen)
         let semanticKeys = proposal.semanticKeys(using: goal.observedScreen)
 
         if let unknownPrior = matchingUnknownStep(proposal: proposal, createsDraft: createsDraft, semanticKeys: semanticKeys, in: goal) {
-            return .deny(
-                reason: "Blocked: step \(unknownPrior.callID) in goal \(goal.id) has an unknown outcome and may already have run. Call look first to verify the screen instead of repeating it.",
-                code: .unknownStepRepeat, goalID: goal.id, revision: goal.revision
-            )
+            return deny(.unknownStepRepeat, "Blocked: step \(unknownPrior.callID) in goal \(goal.id) has an unknown outcome and may already have run. Call look first to verify the screen instead of repeating it.")
         }
-
         if createsDraft, goal.hasActiveDraft, goal.replacementScope != .wholeGoal {
             let priorID = goal.steps.last(where: { $0.createsDraft && $0.outcome.blocksRepeat })?.callID ?? "previous"
-            return .deny(
-                reason: "Blocked: goal \(goal.id) already has an active draft from \(priorID). Update the existing draft instead of creating another.",
-                code: .duplicateDraftCreation, goalID: goal.id, revision: goal.revision
-            )
+            return deny(.duplicateDraftCreation, "Blocked: goal \(goal.id) already has an active draft from \(priorID). Update the existing draft instead of creating another.")
         }
-
         if let app = proposal.opensAppOnly, goal.replacementScope != .wholeGoal,
            let priorOpen = goal.openedAppStep(for: app) {
             let stillInSameApp = goal.observedScreen.app == nil || goal.observedScreen.app == app
             if stillInSameApp && (goal.revision > priorOpen.revision || currentSession != priorOpen.session) {
-                return .deny(
-                    reason: "Blocked: goal \(goal.id) already opened \(app) in \(priorOpen.callID). Do not reopen it; continue on the current screen.",
-                    code: .duplicateStepInGoal, goalID: goal.id, revision: goal.revision
-                )
+                return deny(.duplicateStepInGoal, "Blocked: goal \(goal.id) already opened \(app) in \(priorOpen.callID). Do not reopen it; continue on the current screen.")
             }
         }
-
         if !proposal.isPureNavigation, !semanticKeys.isEmpty,
            let duplicate = goal.steps.last(where: {
                !$0.isReadOnly && !$0.isPureNavigation && $0.outcome.blocksRepeat
                    && $0.semanticKeys == semanticKeys
                    && ($0.revision < goal.revision || $0.session != currentSession)
            }) {
-            return .deny(
-                reason: "Blocked: step \(duplicate.callID) in goal \(goal.id) already ran with the same action. Do not repeat it.",
-                code: .duplicateStepInGoal, goalID: goal.id, revision: goal.revision
-            )
+            return deny(.duplicateStepInGoal, "Blocked: step \(duplicate.callID) in goal \(goal.id) already ran with the same action. Do not repeat it.")
         }
-
         if goal.needsFreshEvidence {
-            return .deny(
-                reason: "Blocked: goal \(goal.id) r\(goal.revision) needs fresh screen evidence before further input. Call look first.",
-                code: .needsFreshEvidence, goalID: goal.id, revision: goal.revision
-            )
+            return deny(.needsFreshEvidence, "Blocked: goal \(goal.id) r\(goal.revision) needs fresh screen evidence before further input. Call look first.")
         }
-
         return .allow(goalID: goal.id, revision: goal.revision)
     }
 
@@ -1734,12 +1617,10 @@ struct VoiceGoalTracker: Equatable, Sendable {
                 active.awaitingCompletion = VoiceTaskRelationClassifier.isIncompleteUtterance(text)
             }
             activeGoal = active
-            let binding = UtteranceBinding(goalID: active.id, revision: active.revision, source: source)
-            recordBinding(binding, itemID: itemID, delegationID: delegationID)
+            bindGoal(active, source: source, itemID: itemID, delegationID: delegationID)
             let record = VoiceUtteranceRecord(
                 id: utteranceID, source: source, text: text, relation: assessment.relation,
-                goalID: active.id, revision: active.revision, baseRevision: nil,
-                replacementScope: .none, needsFreshEvidence: active.needsFreshEvidence, receivedAt: date
+                goalID: active.id, revision: active.revision, needsFreshEvidence: active.needsFreshEvidence, receivedAt: date
             )
             utterances.append(record)
             return record
@@ -1751,42 +1632,31 @@ struct VoiceGoalTracker: Equatable, Sendable {
         switch assessment.relation {
         case .chitchat:
             if !source.authorizesDeviceWork {
-                let binding = UtteranceBinding(goalID: nil, revision: nil, source: source)
-                recordBinding(binding, itemID: itemID, delegationID: delegationID)
+                recordBinding(UtteranceBinding(goalID: nil, revision: nil, source: source), itemID: itemID, delegationID: delegationID)
             } else {
                 clearPendingUtterance(itemID: itemID)
             }
             record = VoiceUtteranceRecord(
                 id: utteranceID, source: source, text: text, relation: .chitchat,
-                goalID: assessment.goalID, revision: assessment.revision, baseRevision: assessment.baseRevision,
-                replacementScope: .none, needsFreshEvidence: false, receivedAt: date
+                goalID: assessment.goalID, revision: assessment.revision, baseRevision: assessment.baseRevision, receivedAt: date
             )
 
         case .stop:
-            if var active = activeGoal {
-                active.stopped = true
-                active.latestRelation = .stop
-                active.awaitingCompletion = false
-                active.forbidsSend = active.forbidsSend || assessment.forbidsSend
-                activeGoal = active
-                let binding = UtteranceBinding(goalID: active.id, revision: active.revision, source: source)
-                recordBinding(binding, itemID: itemID, delegationID: delegationID)
-            } else {
-                var stoppedGoal = makeProvisionalGoal(itemID: itemID, source: source)
+            let hadActiveGoal = activeGoal != nil
+            var stoppedGoal = activeGoal ?? makeProvisionalGoal(itemID: itemID, source: source)
+            if !hadActiveGoal {
                 stoppedGoal.originalUtterance = text
                 stoppedGoal.latestUtterance = text
-                stoppedGoal.latestRelation = .stop
-                stoppedGoal.forbidsSend = assessment.forbidsSend
-                stoppedGoal.stopped = true
-                stoppedGoal.awaitingCompletion = false
-                activeGoal = stoppedGoal
-                let binding = UtteranceBinding(goalID: stoppedGoal.id, revision: stoppedGoal.revision, source: source)
-                recordBinding(binding, itemID: itemID, delegationID: delegationID)
             }
+            stoppedGoal.stopped = true
+            stoppedGoal.latestRelation = .stop
+            stoppedGoal.awaitingCompletion = false
+            stoppedGoal.forbidsSend = stoppedGoal.forbidsSend || assessment.forbidsSend
+            activeGoal = stoppedGoal
+            bindGoal(stoppedGoal, source: source, itemID: itemID, delegationID: delegationID)
             record = VoiceUtteranceRecord(
                 id: utteranceID, source: source, text: text, relation: .stop,
-                goalID: activeGoal?.id, revision: activeGoal?.revision, baseRevision: activeGoal?.revision,
-                replacementScope: .none, needsFreshEvidence: false, receivedAt: date
+                goalID: stoppedGoal.id, revision: stoppedGoal.revision, baseRevision: stoppedGoal.revision, receivedAt: date
             )
 
         case .continueTask:
@@ -1794,13 +1664,12 @@ struct VoiceGoalTracker: Equatable, Sendable {
                 active.latestRelation = .continueTask
                 active.needsFreshEvidence = active.needsFreshEvidence || assessment.needsFreshEvidence
                 activeGoal = active
-                let binding = UtteranceBinding(goalID: active.id, revision: active.revision, source: source)
-                recordBinding(binding, itemID: itemID, delegationID: delegationID)
+                bindGoal(active, source: source, itemID: itemID, delegationID: delegationID)
             }
             record = VoiceUtteranceRecord(
                 id: utteranceID, source: source, text: text, relation: .continueTask,
                 goalID: activeGoal?.id, revision: activeGoal?.revision, baseRevision: activeGoal?.revision,
-                replacementScope: .none, needsFreshEvidence: activeGoal?.needsFreshEvidence ?? false, receivedAt: date
+                needsFreshEvidence: activeGoal?.needsFreshEvidence ?? false, receivedAt: date
             )
 
         case .supplementOrRevise, .replace:
@@ -1828,8 +1697,7 @@ struct VoiceGoalTracker: Equatable, Sendable {
                     active.targetApp = detected
                 }
                 activeGoal = active
-                let binding = UtteranceBinding(goalID: active.id, revision: active.revision, source: source)
-                recordBinding(binding, itemID: itemID, delegationID: delegationID)
+                bindGoal(active, source: source, itemID: itemID, delegationID: delegationID)
                 record = VoiceUtteranceRecord(
                     id: utteranceID, source: source, text: text, relation: assessment.relation,
                     goalID: active.id, revision: active.revision, baseRevision: previous,
@@ -2053,6 +1921,26 @@ struct VoiceGoalTracker: Equatable, Sendable {
         return history.last { $0.id == id }
     }
 
+    private mutating func pushNewGoal(
+        source: VoiceUtteranceSource,
+        text: String = "",
+        forbidsSend: Bool = false
+    ) -> VoiceGoal {
+        if let active = activeGoal { history.append(active) }
+        let goal = VoiceGoal(
+            id: nextGoalID(),
+            originalUtterance: text,
+            latestUtterance: text,
+            source: source,
+            targetApp: text.isEmpty ? nil : VoiceAppIdentity.detectApp(in: VoiceTaskRelationClassifier.stripQuotedSpans(text)),
+            forbidsSend: forbidsSend,
+            awaitingCompletion: !text.isEmpty && VoiceTaskRelationClassifier.isIncompleteUtterance(text),
+            hasMessagingIntent: !text.isEmpty && VoiceTaskRelationClassifier.hasMessagingIntent(text)
+        )
+        activeGoal = goal
+        return goal
+    }
+
     private mutating func createNewGoal(
         utteranceID: String,
         text: String,
@@ -2062,60 +1950,22 @@ struct VoiceGoalTracker: Equatable, Sendable {
         delegationID: String?,
         at date: Date
     ) -> VoiceUtteranceRecord {
-        if let active = activeGoal { history.append(active) }
-        let id = nextGoalID()
-        let goal = VoiceGoal(
-            id: id,
-            revision: 1,
-            minimumAllowedRevision: 1,
-            baseRevision: nil,
-            originalUtterance: text,
-            latestUtterance: text,
-            source: source,
-            latestRelation: .independentNewTask,
-            replacementScope: .none,
-            targetApp: VoiceAppIdentity.detectApp(in: VoiceTaskRelationClassifier.stripQuotedSpans(text)),
-            forbidsSend: forbidsSend,
-            needsFreshEvidence: false,
-            stopped: false,
-            awaitingCompletion: VoiceTaskRelationClassifier.isIncompleteUtterance(text),
-            hasMessagingIntent: VoiceTaskRelationClassifier.hasMessagingIntent(text),
-            observedScreen: VoiceObservedScreen(),
-            steps: []
-        )
-        activeGoal = goal
-        let binding = UtteranceBinding(goalID: id, revision: 1, source: source)
-        recordBinding(binding, itemID: itemID, delegationID: delegationID)
+        let goal = pushNewGoal(source: source, text: text, forbidsSend: forbidsSend)
+        bindGoal(goal, source: source, itemID: itemID, delegationID: delegationID)
         return VoiceUtteranceRecord(
             id: utteranceID, source: source, text: text, relation: .independentNewTask,
-            goalID: id, revision: 1, baseRevision: nil, replacementScope: .none,
-            needsFreshEvidence: false, receivedAt: date
+            goalID: goal.id, revision: 1, receivedAt: date
         )
     }
 
     private mutating func makeProvisionalGoal(itemID: String?, source: VoiceUtteranceSource) -> VoiceGoal {
-        if let active = activeGoal { history.append(active) }
-        let id = nextGoalID()
-        let goal = VoiceGoal(
-            id: id,
-            revision: 1,
-            minimumAllowedRevision: 1,
-            baseRevision: nil,
-            originalUtterance: "",
-            latestUtterance: "",
-            source: source,
-            latestRelation: .independentNewTask,
-            replacementScope: .none,
-            targetApp: nil,
-            forbidsSend: false,
-            needsFreshEvidence: false,
-            stopped: false,
-            observedScreen: VoiceObservedScreen(),
-            steps: []
-        )
-        activeGoal = goal
-        if let itemID { provisionalGoalByItem[itemID] = id }
+        let goal = pushNewGoal(source: source)
+        if let itemID { provisionalGoalByItem[itemID] = goal.id }
         return goal
+    }
+
+    private mutating func bindGoal(_ goal: VoiceGoal, source: VoiceUtteranceSource, itemID: String?, delegationID: String?) {
+        recordBinding(UtteranceBinding(goalID: goal.id, revision: goal.revision, source: source), itemID: itemID, delegationID: delegationID)
     }
 
     private mutating func recordBinding(_ binding: UtteranceBinding, itemID: String?, delegationID: String?) {
@@ -2181,26 +2031,11 @@ struct VoiceGoalTracker: Equatable, Sendable {
             let overhead = "; latest=\"\"".utf8.count + suffix.utf8.count
             let remaining = Self.noteByteLimit - base.utf8.count - overhead
             if remaining >= 12 {
-                let snippet = Self.utf8Prefix(goal.latestUtterance, bytes: remaining)
+                let snippet = VoiceModel.utf8Prefix(goal.latestUtterance, bytes: remaining)
                 if !snippet.isEmpty { base += "; latest=\"\(snippet)\"" }
             }
         }
 
-        return Self.utf8Prefix(base + suffix, bytes: Self.noteByteLimit)
-    }
-
-    private static func utf8Prefix(_ text: String, bytes limit: Int) -> String {
-        guard limit > 0 else { return "" }
-        let utf8 = text.utf8
-        guard let end = utf8.index(utf8.startIndex, offsetBy: limit, limitedBy: utf8.endIndex) else { return text }
-        var boundary = end
-        while boundary != utf8.endIndex, utf8[boundary] & 0xC0 == 0x80 {
-            utf8.formIndex(before: &boundary)
-        }
-        return String(decoding: bytesPrefix(utf8, upTo: boundary), as: UTF8.self)
-    }
-
-    private static func bytesPrefix(_ utf8: String.UTF8View, upTo end: String.UTF8View.Index) -> Substring.UTF8View {
-        utf8[..<end]
+        return VoiceModel.utf8Prefix(base + suffix, bytes: Self.noteByteLimit)
     }
 }

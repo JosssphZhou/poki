@@ -645,8 +645,14 @@ struct HomePage<Footer: View>: View {
     /// once. The two ends fade out over 32 points, glass included. The first row starts a little way
     /// along, so the two rows do not line up.
     private func row(_ ideas: [HomeShortcut], at index: Int, speed: Double, start: CGFloat) -> some View {
-        Marquee(speed: speed, spacing: 8, start: start, edgeFade: 32, running: !reduceMotion && !DeviceStrain.shared.resting && !writing && !PerfSwitch.on(.pillsStill),
-                active: home && scenePhase == .active && !covered, loops: !voiceOver, stopped: busy) {
+        let signature = MarqueeRowSignature(
+            ideas: ideas.map { MarqueeIdeaKey(id: $0.id, app: $0.app, appName: $0.appName, text: $0.text, icon: $0.icon) },
+            locked: busy
+        )
+        return Marquee(speed: speed, spacing: 8, start: start, edgeFade: 32,
+                       signature: signature,
+                       running: !reduceMotion && !DeviceStrain.shared.resting && !writing && !PerfSwitch.on(.pillsStill),
+                       active: home && scenePhase == .active && !covered, loops: !voiceOver, stopped: busy) {
             ForEach(ideas) { idea in shortcut(idea, row: index) }
         }
     }
@@ -792,8 +798,22 @@ private struct ShortcutMenu: View {
 /// and, in dark mode, has a fine dark edge), so the owner chooses from the two side by side first. Until
 /// then the pills stay live glass. `drawnByDefault` turns the drawn surface on for every build;
 /// `-pokiPerf drawnPills` turns it on in a debug build, and `pillsNoGlass` draws no surface at all.
+/// Lightweight content signature for `Marquee` so unrelated parent redraws do not rebuild all pill copies.
+private struct MarqueeIdeaKey: Hashable {
+    var id: String
+    var app: String
+    var appName: String
+    var text: String
+    var icon: String?
+}
+
+private struct MarqueeRowSignature: Hashable {
+    var ideas: [MarqueeIdeaKey]
+    var locked: Bool
+}
+
 enum PillLook {
-    static let drawnByDefault = false
+    static let drawnByDefault = true
     static var drawn: Bool { (drawnByDefault || PerfSwitch.on(.drawnPills)) && !PerfSwitch.on(.pillsNoGlass) }
     static var live: Bool { !drawn && !PerfSwitch.on(.pillsNoGlass) }
 }

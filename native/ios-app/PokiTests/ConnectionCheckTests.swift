@@ -1,98 +1,13 @@
 import XCTest
 @testable import Poki
 
-/// Stubs model endpoints without the network, through URLSession.shared as pi sends requests.
-final class ModelServerStub: URLProtocol {
-    struct Sent {
-        let url: URL?
-        let body: Data
-        let headers: [String: String]
-        var json: [String: Any] {
-            (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
-        }
-    }
-
-    private static let lock = NSLock()
-    nonisolated(unsafe) static var answer: (status: Int, body: String)?
-    nonisolated(unsafe) static var failure: URLError.Code = .timedOut
-    nonisolated(unsafe) static var responder: (@Sendable (URLRequest, Data) -> (status: Int, type: String, body: String))?
-    nonisolated(unsafe) static var additionalHosts: Set<String> = []
-    nonisolated(unsafe) private static var recorded: [Sent] = []
-
-    static var requests: [Sent] { lock.withLock { recorded } }
-    static func recordedReset() { lock.withLock { recorded.removeAll() } }
-    static func clear() {
-        lock.withLock {
-            answer = nil
-            failure = .timedOut
-            responder = nil
-            additionalHosts = []
-            recorded.removeAll()
-        }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        guard let host = request.url?.host() else { return false }
-        return ["model-server.test", "openrouter.ai", "api.anthropic.com", "opencode.ai"].contains(host)
-            || lock.withLock { additionalHosts.contains(host) }
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let body = Self.bodyData(from: request)
-        let customResponder = Self.lock.withLock { () -> (@Sendable (URLRequest, Data) -> (status: Int, type: String, body: String))? in
-            // Only inspect non-secret routing fields in tests: never retain
-            // Authorization, API keys, cookies or other credential headers.
-            let visible: Set<String> = ["x-opencode-session", "x-opencode-client", "user-agent"]
-            let headers = (request.allHTTPHeaderFields ?? [:]).reduce(into: [String: String]()) { result, field in
-                let name = field.key.lowercased()
-                if visible.contains(name) { result[name] = field.value }
-            }
-            Self.recorded.append(Sent(url: request.url, body: body, headers: headers))
-            return Self.responder
-        }
-        let reply: (status: Int, type: String, body: String)
-        if let customResponder {
-            reply = customResponder(request, body)
-        } else if let answer = Self.lock.withLock({ Self.answer }) {
-            reply = (answer.status, answer.status == 200 ? "text/event-stream" : "application/json", answer.body)
-        } else {
-            client?.urlProtocol(self, didFailWithError: URLError(Self.lock.withLock { Self.failure }))
-            return
-        }
-        let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: ["content-type": reply.type])!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
-
-    /// URLSession moves httpBody into httpBodyStream before handing a request to URLProtocol.
-    private static func bodyData(from request: URLRequest) -> Data {
-        if let body = request.httpBody { return body }
-        guard let stream = request.httpBodyStream else { return Data() }
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while stream.hasBytesAvailable {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            guard count > 0 else { break }
-            data.append(buffer, count: count)
-        }
-        return data
-    }
-}
-
 /// Test Connection on the key page: one real request through pi to a custom endpoint, and the line the
 /// owner reads for success, a rejected key, a missing model and a timeout. The key never shows.
 @MainActor
 final class ConnectionCheckTests: XCTestCase {
     private let key = "placeholder-test-key"
     private var language = AppLocalization.system
-    private var savedDefaults: [String: Any] = [:]
+    private var savedDefaults: DefaultsSnapshot?
     private var savedOpenRouterKey: String?
     private var savedAnthropicKey: String?
     private let defaultsKeys = [
@@ -111,24 +26,15 @@ final class ConnectionCheckTests: XCTestCase {
         AppLocalization.shared.preference = "en"
         savedOpenRouterKey = ModelKeys.key(.openrouter)
         savedAnthropicKey = ModelKeys.key(.anthropic)
-        savedDefaults = [:]
-        for k in defaultsKeys {
-            if let value = UserDefaults.standard.object(forKey: k) { savedDefaults[k] = value }
-            UserDefaults.standard.removeObject(forKey: k)
-        }
+        savedDefaults = DefaultsSnapshot(keys: defaultsKeys, clear: true)
     }
 
     override func tearDown() {
         URLProtocol.unregisterClass(ModelServerStub.self)
         ModelServerStub.clear()
         AppLocalization.shared.preference = language
-        for k in defaultsKeys {
-            if let value = savedDefaults[k] {
-                UserDefaults.standard.set(value, forKey: k)
-            } else {
-                UserDefaults.standard.removeObject(forKey: k)
-            }
-        }
+        savedDefaults?.restore()
+        savedDefaults = nil
         if let savedOpenRouterKey {
             try? ModelKeys.save(savedOpenRouterKey, for: .openrouter)
         } else {
@@ -139,6 +45,14 @@ final class ConnectionCheckTests: XCTestCase {
         } else {
             ModelKeys.remove(.anthropic)
         }
+    }
+
+    private func runSingleTurn(provider: ModelProvider, modelID: String) async throws -> PiLoop.Outcome {
+        let model = try XCTUnwrap(provider.piModel(modelID))
+        let loop = PiLoop(provider: provider, model: model, sessionID: UUID().uuidString, tools: []) { _ in
+            .init(text: "", jpeg: nil, isError: false)
+        }
+        return await loop.run("Reply with OK.", instructions: "Be brief.", maxTurns: 1) { _ in }
     }
 
     private func check(_ answer: (status: Int, body: String)?) async -> ConnectionCheck.Result {
@@ -289,7 +203,7 @@ final class ConnectionCheckTests: XCTestCase {
 
         let sse = #"data: {"id":"gen-1","object":"chat.completion.chunk","created":1,"model":"vendor/new-chat-20261026","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n"
         ModelServerStub.responder = { _, body in
-            let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+            let json = TestJSON.decodeObjectIfPresent(body) ?? [:]
             if json["thinking"] != nil || json["reasoning"] != nil || json["reasoning_effort"] != nil || json["output_config"] != nil {
                 return (400, "application/json", #"{"error":{"message":"Thinking.block_binding is not supported on vendor/new-chat-20261026","code":400}}"#)
             }
@@ -307,11 +221,7 @@ final class ConnectionCheckTests: XCTestCase {
         XCTAssertNil(first.json["output_config"])
 
         try ModelKeys.save(key, for: .openrouter)
-        let model = try XCTUnwrap(ModelProvider.openrouter.piModel(modelID))
-        let loop = PiLoop(provider: .openrouter, model: model, sessionID: UUID().uuidString, tools: []) { _ in
-            .init(text: "", jpeg: nil, isError: false)
-        }
-        let turnOutcome = await loop.run("Reply with OK.", instructions: "Be brief.", maxTurns: 1) { _ in }
+        let turnOutcome = try await runSingleTurn(provider: .openrouter, modelID: modelID)
         XCTAssertEqual(turnOutcome, .done)
         let second = try XCTUnwrap(ModelServerStub.requests.last)
         XCTAssertEqual(second.url?.absoluteString, "https://openrouter.ai/api/v1/chat/completions")
@@ -344,11 +254,7 @@ final class ConnectionCheckTests: XCTestCase {
         ModelCatalog.set("vendor/plain-chat", on: true, for: .openrouter)
         ModelKeys.selectedProvider = .openrouter
         ModelKeys.selectedModel = "vendor/plain-chat"
-        let plainModel = try XCTUnwrap(ModelProvider.openrouter.piModel("vendor/plain-chat"))
-        let plainLoop = PiLoop(provider: .openrouter, model: plainModel, sessionID: UUID().uuidString, tools: []) { _ in
-            .init(text: "", jpeg: nil, isError: false)
-        }
-        let plainOutcome = await plainLoop.run("Reply with OK.", instructions: "Be brief.", maxTurns: 1) { _ in }
+        let plainOutcome = try await runSingleTurn(provider: .openrouter, modelID: "vendor/plain-chat")
         XCTAssertEqual(plainOutcome, .done)
         let plainSent = try XCTUnwrap(ModelServerStub.requests.last)
         XCTAssertNil(plainSent.json["reasoning"])
@@ -363,11 +269,7 @@ final class ConnectionCheckTests: XCTestCase {
         XCTAssertNil(checkSent.json["reasoning"])
         XCTAssertNil(checkSent.json["thinking"])
 
-        let reasoningModel = try XCTUnwrap(ModelProvider.openrouter.piModel("vendor/reasoning-chat"))
-        let reasoningLoop = PiLoop(provider: .openrouter, model: reasoningModel, sessionID: UUID().uuidString, tools: []) { _ in
-            .init(text: "", jpeg: nil, isError: false)
-        }
-        let reasoningOutcome = await reasoningLoop.run("Reply with OK.", instructions: "Be brief.", maxTurns: 1) { _ in }
+        let reasoningOutcome = try await runSingleTurn(provider: .openrouter, modelID: "vendor/reasoning-chat")
         XCTAssertEqual(reasoningOutcome, .done)
         let reasoningSent = try XCTUnwrap(ModelServerStub.requests.last)
         XCTAssertEqual((reasoningSent.json["reasoning"] as? [String: Any])?["effort"] as? String, "low")
@@ -413,11 +315,7 @@ final class ConnectionCheckTests: XCTestCase {
         XCTAssertEqual((sonnetSent.json["thinking"] as? [String: Any])?["type"] as? String, "adaptive")
 
         ModelServerStub.recordedReset()
-        let solModel = try XCTUnwrap(ModelProvider.openrouter.piModel("openai/gpt-6.1-sol"))
-        let solLoop = PiLoop(provider: .openrouter, model: solModel, sessionID: UUID().uuidString, tools: []) { _ in
-            .init(text: "", jpeg: nil, isError: false)
-        }
-        let solOutcome = await solLoop.run("Reply with OK.", instructions: "Be brief.", maxTurns: 1) { _ in }
+        let solOutcome = try await runSingleTurn(provider: .openrouter, modelID: "openai/gpt-6.1-sol")
         XCTAssertEqual(solOutcome, .done)
         let solSent = try XCTUnwrap(ModelServerStub.requests.last)
         XCTAssertEqual(solSent.url?.absoluteString, "https://openrouter.ai/api/v1/chat/completions")
@@ -456,11 +354,7 @@ final class ConnectionCheckTests: XCTestCase {
 
         func chatRequest(_ modelID: String) async throws -> ModelServerStub.Sent {
             ModelServerStub.recordedReset()
-            let model = try XCTUnwrap(ModelProvider.anthropic.piModel(modelID))
-            let loop = PiLoop(provider: .anthropic, model: model, sessionID: UUID().uuidString, tools: []) { _ in
-                .init(text: "", jpeg: nil, isError: false)
-            }
-            let outcome = await loop.run("Reply with OK.", instructions: "Be brief.", maxTurns: 1) { _ in }
+            let outcome = try await runSingleTurn(provider: .anthropic, modelID: modelID)
             XCTAssertEqual(outcome, .done)
             return try XCTUnwrap(ModelServerStub.requests.last)
         }

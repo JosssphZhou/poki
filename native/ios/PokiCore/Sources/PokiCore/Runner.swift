@@ -28,11 +28,32 @@ public struct RunnerError: Error, CustomStringConvertible, Sendable {
     /// A tree read that failed: the app the runner says is in front all the same.
     public var foreground: Foreground? = nil
     public var description: String { message }
+
+    public init(message: String, delivery: Delivery, status: Int? = nil, code: String? = nil, silent: Bool = false, foreground: Foreground? = nil) {
+        self.message = message
+        self.delivery = delivery
+        self.status = status
+        self.code = code
+        self.silent = silent
+        self.foreground = foreground
+    }
 }
 
-/// Carries a stop request through all runner requests belonging to one voice tool.
+/// Carries cancellation across tool tasks and queued phone requests.
 public final class PhoneOperationCancellation: Sendable {
     @TaskLocal public static var current: PhoneOperationCancellation?
+    @TaskLocal public static var automation: PhoneOperationCancellation?
+
+    public static var stopped: Bool {
+        Task.isCancelled || current?.isCancelled == true || automation?.isCancelled == true
+    }
+
+    /// Dispatch queues do not inherit task-local values.
+    public static func stopCheck() -> @Sendable () -> Bool {
+        let operation = current
+        let epoch = automation
+        return { operation?.isCancelled == true || epoch?.isCancelled == true }
+    }
 
     private let cancelled = LockedBox(false)
     public init() {}
@@ -40,17 +61,56 @@ public final class PhoneOperationCancellation: Sendable {
     public func cancel() { cancelled.value = true }
 }
 
+/// Structured tree snapshot delivered directly in-process without XML/JSON serialization.
+public struct DirectTreeResult: Sendable {
+    public var elements: [Element]
+    public var foreground: Foreground
+    public var screenSize: ScreenSize?
+    public init(elements: [Element], foreground: Foreground, screenSize: ScreenSize? = nil) {
+        self.elements = elements
+        self.foreground = foreground
+        self.screenSize = screenSize
+    }
+}
+
+/// Raw screenshot bytes delivered directly in-process without Base64/JSON serialization.
+public struct DirectScreenCapture: Sendable {
+    public var data: Data
+    public var companionIdentity: String?
+    public var companionBundleID: String?
+    public var companionPokiPane: String?
+    public init(data: Data, companionIdentity: String? = nil, companionBundleID: String? = nil, companionPokiPane: String? = nil) {
+        self.data = data
+        self.companionIdentity = companionIdentity
+        self.companionBundleID = companionBundleID
+        self.companionPokiPane = companionPokiPane
+    }
+}
+
+/// Optional fast path for in-process transports (such as `InProcessWDA`) to avoid XML/JSON/Base64
+/// round-tripping while keeping `HTTPTransport` and `Runner` watchdog semantics intact.
+public protocol DirectAutomationTransport: HTTPTransport {
+    var holdsARequest: Bool { get }
+    func fetchDirectTree(timeout: Double) async throws -> DirectTreeResult
+    func fetchDirectScreenshot(timeout: Double) async throws -> DirectScreenCapture
+    func fetchDirectScreenSize(timeout: Double) async throws -> ScreenSize
+    func fetchDirectLocked(timeout: Double) async throws -> Bool
+}
+
 /// One HTTP exchange. URLSession on the phone; a fake in tests.
 public protocol HTTPTransport: Sendable {
     /// In-process reads may change their coordinate space as the owner moves or resizes a window.
     var usesDynamicScreenSize: Bool { get }
     var supportsPaneSelection: Bool { get }
+    /// The lock-state request can run without opening an automation session.
+    var reportsLockBeforeSession: Bool { get }
     func send(method: String, url: URL, body: Data?, timeout: Double) async throws -> (status: Int, body: Data)
 }
 
 public extension HTTPTransport {
     var usesDynamicScreenSize: Bool { false }
     var supportsPaneSelection: Bool { false }
+    var reportsLockBeforeSession: Bool { false }
 }
 
 public enum TransportError: Error, Sendable {
@@ -200,7 +260,29 @@ struct SnapshotLimits: Equatable, Sendable {
     var depth: Int
     var children: Int
     static let full = SnapshotLimits(depth: 50, children: 2_147_483_647)
+    static let light = SnapshotLimits(depth: 50, children: 300)
     static let fewestChildren = 60
+    /// Dense list/feed apps whose full AX tree can stall the app's main thread for 7+ seconds.
+    static let heavyListBundles: Set<String> = [
+        "com.tencent.xin",           // WeChat
+        "com.xingin.discover",       // Xiaohongshu
+        "com.taobao.taobao4iphone",  // Taobao
+        "com.ss.iphone.ugc.aweme",   // Douyin
+        "com.xunmeng.pinduoduo",     // Pinduoduo
+        "com.360buy.jdmobile",       // JD
+        "com.meituan.imeituan",      // Meituan
+        "tv.danmaku.bilianime",      // Bilibili
+        "com.sina.weibo",            // Weibo
+        "com.alipay.iphoneclient",   // Alipay
+    ]
+    static func isHeavyListApp(_ bundleID: String?) -> Bool {
+        guard let bundleID, !bundleID.isEmpty else { return false }
+        return heavyListBundles.contains(bundleID.lowercased())
+    }
+    func capped(for bundleID: String?) -> SnapshotLimits {
+        guard Self.isHeavyListApp(bundleID), children > Self.light.children else { return self }
+        return SnapshotLimits(depth: depth, children: Self.light.children)
+    }
     var isFull: Bool { self == .full }
     /// The next step down: the children first (siblings are what a dense screen has), then the depth.
     var smaller: SnapshotLimits {
@@ -252,6 +334,48 @@ public final class Runner: @unchecked Sendable {
     /// Queued requests this side is still waiting on. A cancelled one is counted until it has marked
     /// the stall, so `settle` never looks before that.
     private let waitingOn = LockedBox(0)
+    private final class SettleWaiter: @unchecked Sendable {
+        let id: UInt64
+        var continuation: CheckedContinuation<Void, Never>?
+        var resolved = false
+        init(id: UInt64) { self.id = id }
+    }
+    private struct SettleState: Sendable {
+        var nextID: UInt64 = 0
+        var waiters: [SettleWaiter] = []
+    }
+    private let settleState = LockedBox(SettleState())
+
+    private func wakeSettleWaiters() {
+        let waiters: [CheckedContinuation<Void, Never>] = settleState.update { state in
+            var ready: [CheckedContinuation<Void, Never>] = []
+            ready.reserveCapacity(state.waiters.count)
+            for w in state.waiters where !w.resolved {
+                w.resolved = true
+                if let c = w.continuation {
+                    w.continuation = nil
+                    ready.append(c)
+                }
+            }
+            state.waiters.removeAll(keepingCapacity: true)
+            return ready
+        }
+        for c in waiters { c.resume() }
+    }
+
+    private func cancelSettleWaiter(_ waiter: SettleWaiter) {
+        let cont: CheckedContinuation<Void, Never>? = settleState.update { state in
+            guard !waiter.resolved else { return nil }
+            waiter.resolved = true
+            if let idx = state.waiters.firstIndex(where: { $0.id == waiter.id }) {
+                state.waiters.remove(at: idx)
+            }
+            let c = waiter.continuation
+            waiter.continuation = nil
+            return c
+        }
+        cont?.resume()
+    }
     /// What the runner is still finishing, if anything: "GET /source from 7 s ago (restarted on its
     /// own if it is not through in 15 s)".
     public var busyWith: String? { stall.value.map { "\($0.path) from \(Int((now() - $0.since).rounded())) s ago (the runner is restarted on its own if it is not through in \(Int(wedgedAfter)) s)" } }
@@ -301,8 +425,11 @@ public final class Runner: @unchecked Sendable {
     /// WDA's settings live in its process (FBConfiguration), not in the session: set once per runner
     /// life, by the first session, and again only to change the depth.
     public var accessibilityDeadline: Double = 2
+    /// Hard timeout cap for an unbounded full-tree read before falling back to a lighter tree.
+    public var fullTreeTimeout: Double = 2.0
     let limits = LockedBox(SnapshotLimits.full)
     let nextLimits = LockedBox(SnapshotLimits.full)
+    let lastForegroundBundleID = LockedBox<String?>(nil)
     let settingsApplied = LockedBox(false)
 
     /// The snapshot limits for the next read, applied through the session's settings when they differ
@@ -335,7 +462,7 @@ public final class Runner: @unchecked Sendable {
 
     /// A step whose effect is confirmed can report its sources through the current action.
     func confirmInput() async {
-        guard !Task.isCancelled, let afterInput = Self.afterInput else { return }
+        guard !PhoneOperationCancellation.stopped, let afterInput = Self.afterInput else { return }
         await afterInput(Self.replayStep)
     }
 
@@ -360,13 +487,21 @@ public final class Runner: @unchecked Sendable {
         let queued = !Self.standalone.contains("\(method) \(Self.short(path))")
         let busyBefore = queued ? busyWith : nil
         if queued { waitingOn.update { $0 += 1 } }
-        defer { if queued { waitingOn.update { $0 -= 1 } } }
+        defer {
+            if queued {
+                let drained: Bool = waitingOn.update { n in
+                    n -= 1
+                    return n == 0
+                }
+                if drained { wakeSettleWaiters() }
+            }
+        }
         func busyNote() -> String { busyBefore.map { "; the runner is still finishing an earlier \($0)" } ?? "" }
         let result: (status: Int, body: Data)
         let receiptDeadline = now() + timeout + 0.5
         do {
             result = try await withDeadline(timeout + 0.5, "the runner's answer to \(method) \(Self.short(path))") { [transport] in
-                guard PhoneOperationCancellation.current?.isCancelled != true else {
+                guard !PhoneOperationCancellation.stopped else {
                     throw RunnerError(message: "The user cancelled the task. This request was not sent.", delivery: .notSent)
                 }
                 let payload = body?.data()
@@ -401,7 +536,9 @@ public final class Runner: @unchecked Sendable {
         let value = parsed["value"] ?? parsed
         // An answer is the runner through with what it was finishing, unless Poki's own process still
         // holds that request (it answers others beside it).
-        if queued, (transport as? LocalRunner)?.holdsARequest != true { stall.value = nil }
+        let holdsRequest = (transport as? LocalRunner)?.holdsARequest == true
+            || (transport as? DirectAutomationTransport)?.holdsARequest == true
+        if queued, !holdsRequest { stall.value = nil }
         if let code = value["error"]?.string {
             let message = (value["message"]?.string ?? code).split(separator: "\n").first.map(String.init) ?? code
             let delivery: Delivery = value["delivery"]?.string == Delivery.unknown.rawValue ? .unknown : .notSent
@@ -506,12 +643,100 @@ public final class Runner: @unchecked Sendable {
         return busyWith == nil
     }
 
+    /// Direct in-process request helper that preserves `Runner`'s deadline, stall, watchdog and
+    /// cancellation semantics without JSON/XML/Base64 encoding.
+    func runDirect<T: Sendable>(
+        method: String,
+        path: String,
+        timeout: Double,
+        countsAsMiss: Bool = true,
+        work: @escaping @Sendable (DirectAutomationTransport) async throws -> T
+    ) async throws -> T? {
+        guard let direct = transport as? DirectAutomationTransport else { return nil }
+        let queued = !Self.standalone.contains("\(method) \(path)")
+        let busyBefore = queued ? busyWith : nil
+        if queued { waitingOn.update { $0 += 1 } }
+        defer {
+            if queued {
+                let drained: Bool = waitingOn.update { n in
+                    n -= 1
+                    return n == 0
+                }
+                if drained { wakeSettleWaiters() }
+            }
+        }
+        func busyNote() -> String { busyBefore.map { "; the runner is still finishing an earlier \($0)" } ?? "" }
+        do {
+            let value = try await withDeadline(timeout + 0.5, "the runner's answer to \(method) \(path)") {
+                guard !PhoneOperationCancellation.stopped else {
+                    throw RunnerError(message: "The user cancelled the task. This request was not sent.", delivery: .notSent)
+                }
+                return try await work(direct)
+            }
+            state.update { $0.misses = 0 }
+            if queued, !direct.holdsARequest { stall.value = nil }
+            return value
+        } catch let error as RunnerError {
+            state.update { $0.misses = 0 }
+            if queued, !direct.holdsARequest { stall.value = nil }
+            throw error
+        } catch TransportError.refused {
+            stall.value = nil
+            miss()
+            throw RunnerError(message: "the runner is not running (connection refused at \(url.absoluteString)); it is being restarted: call look again in about 10 s", delivery: .notSent, silent: true)
+        } catch let error as DeadlineExceeded {
+            if countsAsMiss { miss(timedOut: true) }
+            if queued { abandon(method, path, endSession: method != "GET") }
+            throw RunnerError(message: error.description + busyNote(), delivery: .unknown, silent: true)
+        } catch TransportError.timedOut {
+            if countsAsMiss { miss(timedOut: true) }
+            if queued { abandon(method, path, endSession: method != "GET") }
+            throw RunnerError(message: "the runner did not answer \(method) \(path) within \(DeadlineExceeded.format(timeout))" + busyNote(), delivery: .unknown, silent: true)
+        } catch is CancellationError {
+            if queued { abandon(method, path, endSession: method != "GET") }
+            throw CancellationError()
+        } catch {
+            miss()
+            throw RunnerError(message: "the runner did not answer \(method) \(path): \(error)", delivery: .unknown, silent: true)
+        }
+    }
+
     /// After a cancelled call: true once the runner is through with what that call had sent (its
     /// request has given up and the queue has drained past it), false if not within `timeout`.
     func settle(timeout: Double) async -> Bool {
         let until = now() + timeout
-        while waitingOn.value > 0, now() < until { await sleep(seconds: 0.05) }
-        return await waitUntilFree(timeout: until - now())
+        while waitingOn.value > 0 {
+            let left = until - now()
+            guard left > 0, !Task.isCancelled else { break }
+            let waiter: SettleWaiter = settleState.update { state in
+                state.nextID &+= 1
+                return SettleWaiter(id: state.nextID)
+            }
+            let timer = Task { [weak self, waiter] in
+                let ns = UInt64(max(0, left) * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: ns)
+                self?.cancelSettleWaiter(waiter)
+            }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    var resumeNow = false
+                    settleState.update { state in
+                        if waiter.resolved || self.waitingOn.value == 0 {
+                            waiter.resolved = true
+                            resumeNow = true
+                        } else {
+                            waiter.continuation = c
+                            state.waiters.append(waiter)
+                        }
+                    }
+                    if resumeNow { c.resume() }
+                }
+            } onCancel: {
+                self.cancelSettleWaiter(waiter)
+            }
+            timer.cancel()
+        }
+        return await waitUntilFree(timeout: max(0, until - now()))
     }
 
     private let opening = LockedBox<Task<String, Error>?>(nil)
@@ -563,7 +788,15 @@ public final class Runner: @unchecked Sendable {
     }
 
     static func short(_ path: String) -> String {
-        let trimmed = path.replacingOccurrences(of: #"/session/[^/]+"#, with: "", options: .regularExpression)
-        return trimmed.split(separator: "?").first.map(String.init) ?? trimmed
+        let end = path.firstIndex(of: "?") ?? path.endIndex
+        let slice = path[..<end]
+        if slice.hasPrefix("/session/") {
+            let afterPrefix = slice.index(slice.startIndex, offsetBy: 9)
+            if let nextSlash = slice[afterPrefix...].firstIndex(of: "/") {
+                return String(slice[nextSlash...])
+            }
+            return ""
+        }
+        return String(slice)
     }
 }

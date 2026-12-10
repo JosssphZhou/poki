@@ -1964,6 +1964,97 @@ final class LookDoTests: XCTestCase {
             XCTAssertLessThanOrEqual(staleSourceAt.timeIntervalSince(finishedAt), 0.05)
         }
     }
+
+    func testHeavyListAppAndLaunchFirstReadUseLightTreeLimit() async throws {
+        let (core, wda, _) = makeCore { $0.readTimeout = 4 }
+        let appliedMaxChildren = LockedBox<[Int]>([])
+        let childrenAtSource = LockedBox<[Int]>([])
+        let currentMaxChildren = LockedBox<Int>(2_147_483_647)
+
+        wda.set("POST /appium/settings") { req in
+            if let value = req?["settings"]?["snapshotMaxChildren"]?.int {
+                currentMaxChildren.value = value
+                appliedMaxChildren.update { $0.append(value) }
+            }
+            return (200, ["value": .null])
+        }
+        wda.set("POST /wda/apps/activate") { _ in
+            (200, ["value": .null])
+        }
+        wda.set("GET /wda/activeAppInfo") { _ in
+            (200, ["value": ["bundleId": "com.tencent.xin", "name": "微信"]])
+        }
+        wda.set("GET /source") { _ in
+            childrenAtSource.update { $0.append(currentMaxChildren.value) }
+            let app: JSON = [
+                "type": "XCUIElementTypeApplication",
+                "label": "微信",
+                "rect": ["x": 0, "y": 0, "width": 390, "height": 844],
+                "children": [[
+                    "type": "XCUIElementTypeButton",
+                    "label": "小王",
+                    "rect": ["x": 16, "y": 140, "width": 358, "height": 60],
+                ]],
+            ]
+            return (200, ["value": app])
+        }
+
+        // 1. Launch WeChat: the very first tree read after launch must already cap maxChildren to <= 300.
+        let launched = await core.call("do", ["actions": [["launch": "com.tencent.xin"]]])
+        XCTAssertFalse(launched.isError, launched.text)
+        XCTAssertFalse(childrenAtSource.value.isEmpty, "expected at least one GET /source after launch")
+        XCTAssertLessThanOrEqual(childrenAtSource.value[0], 300, "first read after launch must use lightweight tree (<= 300 children), saw \(childrenAtSource.value)")
+
+        // 2. Subsequent fast reads inside WeChat must stay capped at <= 300 and never expand back to full.
+        for _ in 0..<3 {
+            let read = await core.call("look", [:])
+            XCTAssertFalse(read.isError, read.text)
+        }
+        XCTAssertTrue(childrenAtSource.value.allSatisfy { $0 <= 300 }, "WeChat reads must stay <= 300 children, saw \(childrenAtSource.value)")
+    }
+
+    func testFullTreeReadTimesOutFastAndDegradesToSmallerTree() async throws {
+        let (core, wda, _) = makeCore { $0.readTimeout = 4 }
+        let currentMaxChildren = LockedBox<Int>(2_147_483_647)
+        let sourceAttempts = LockedBox<[Int]>([])
+
+        wda.set("POST /appium/settings") { req in
+            if let value = req?["settings"]?["snapshotMaxChildren"]?.int {
+                currentMaxChildren.value = value
+            }
+            return (200, ["value": .null])
+        }
+        wda.set("GET /wda/activeAppInfo") { _ in
+            (200, ["value": ["bundleId": "com.example.regular", "name": "RegularApp"]])
+        }
+        wda.set("GET /source") { _ in
+            let cap = currentMaxChildren.value
+            sourceAttempts.update { $0.append(cap) }
+            if cap > 300 {
+                // Simulate a slow full tree (> 3 s) that should time out early (~2 s) rather than stalling 4 s.
+                try await Task.sleep(nanoseconds: 3_500_000_000)
+            }
+            let app: JSON = [
+                "type": "XCUIElementTypeApplication",
+                "label": "RegularApp",
+                "rect": ["x": 0, "y": 0, "width": 390, "height": 844],
+                "children": [[
+                    "type": "XCUIElementTypeStaticText",
+                    "label": "Loaded",
+                    "rect": ["x": 20, "y": 120, "width": 200, "height": 40],
+                ]],
+            ]
+            return (200, ["value": app])
+        }
+
+        let started = now()
+        let reading = await core.runner.read(timeout: 4, extra: 0, wantPicture: false, format: "json")
+        let elapsed = now() - started
+
+        XCTAssertLessThan(elapsed, 3.2, "full-tree timeout should abort around ~2 s instead of waiting the full 4 s (took \(elapsed) s)")
+        XCTAssertLessThanOrEqual(core.runner.nextLimits.value.children, 300, "nextLimits should degrade after full-tree timeout: \(core.runner.nextLimits.value)")
+        XCTAssertTrue(reading.notes.contains { $0.contains("did not finish within") || $0.contains("did not answer") } || !reading.elements.isEmpty, "\(reading.notes)")
+    }
 }
 
 #if canImport(Vision) && canImport(ImageIO) && canImport(CoreText) && os(macOS)

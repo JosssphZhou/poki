@@ -54,17 +54,20 @@ enum SettingsVault {
         try? write(data)
     }
 
+    private static let ioQueue = DispatchQueue(label: "nz.zheha.poki.settings-vault", qos: .utility)
     nonisolated(unsafe) private static var observer: NSObjectProtocol?
     nonisolated(unsafe) private static var pending: DispatchWorkItem?
 
-    /// Saves a second after the last change to UserDefaults.
+    /// Saves a second after the last change to UserDefaults on a serial background queue.
     static func watch() {
         guard observer == nil else { return }
-        observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
-            pending?.cancel()
-            let work = DispatchWorkItem { save() }
-            pending = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+        observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { _ in
+            ioQueue.async {
+                pending?.cancel()
+                let work = DispatchWorkItem { save() }
+                pending = work
+                ioQueue.asyncAfter(deadline: .now() + 1, execute: work)
+            }
         }
     }
 }

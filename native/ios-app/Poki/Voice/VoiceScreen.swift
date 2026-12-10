@@ -11,6 +11,15 @@ enum VoiceScreen {
         case empty
         case invalidImage(bytes: Int)
         case tooLarge(bytes: Int)
+
+        func failureReason(limitLabel: String) -> String? {
+            switch self {
+            case .ok: nil
+            case .empty: "screenshot image was empty"
+            case .invalidImage(let bytes): "screenshot (\(bytes) bytes) could not be encoded as JPEG"
+            case .tooLarge(let bytes): "screenshot (\(bytes) bytes) exceeded the \(limitLabel) size limit after compression"
+            }
+        }
     }
 
     /// Characters of base64 an image may take, leaving room for the rest of the event.

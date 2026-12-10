@@ -183,14 +183,38 @@ public protocol RelayKey: Sendable {
     func sign(_ message: Data) throws -> Data
 }
 
+/// Main screen JPEG paired with its small Live Activity thumbnail, encoded in one pass.
+public struct EncodedPicturePair: Sendable {
+    public var jpeg: Data
+    public var thumbnail: Data?
+    public init(jpeg: Data, thumbnail: Data? = nil) {
+        self.jpeg = jpeg
+        self.thumbnail = thumbnail
+    }
+}
+
+/// Result of asking the host to unlock the iPhone for an owner-started task.
+public enum AutoUnlockOutcome: Sendable, Equatable {
+    /// Automatic Unlock is off or does not apply to this call; keep standard locked-screen behavior.
+    case skipped
+    /// iOS confirmed the iPhone is unlocked.
+    case unlocked
+    /// Automatic Unlock was enabled for this task, but unlock could not be confirmed; ask the owner to unlock manually.
+    case failed
+}
+
 public protocol CoreHost: AnyObject, Sendable {
     func signingKey() throws -> RelayKey
     /// sha256 (hex) of each connector secret.
     func accessHashes() -> [String]
     /// A JPEG of the PNG screenshot, `width` pixels wide.
     func jpeg(fromPNG png: Data, width: Int, quality: Double) throws -> Data
+    /// Encodes the screen JPEG and optional activity thumbnail in one image decode when supported.
+    func jpegPair(fromPNG png: Data, width: Int, quality: Double, thumbnailWidth: Int, thumbnailQuality: Double) throws -> EncodedPicturePair
     /// The last known state, without waking or retrying phone automation.
     var currentRunner: RunnerState { get }
+    /// A new value after Stop. In-flight work retains the stopped value.
+    var automationCancellation: PhoneOperationCancellation? { get }
     func runnerState() -> RunnerState
     func restartRunner()
     /// An agent connected (MCP initialize): get ready for its first look now, not during it.
@@ -199,7 +223,7 @@ public protocol CoreHost: AnyObject, Sendable {
     func externalTaskReturning(session: String) async
     func externalTaskFinished(session: String) async
     /// The app may unlock for an owner-started task. No passcode crosses into the core.
-    func unlockForLocalTask(timeout: Double) async -> Bool
+    func unlockForLocalTask(timeout: Double) async -> AutoUnlockOutcome
     /// Text read from a PNG screenshot, used for elements an app collapsed. PokiCore answers it with
     /// Vision by default, so a host need not implement it.
     func recognizeText(inPNG png: Data) async -> [RecognizedText]?
@@ -215,10 +239,16 @@ public protocol CoreHost: AnyObject, Sendable {
 }
 
 extension CoreHost {
+    public func jpegPair(fromPNG png: Data, width: Int, quality: Double, thumbnailWidth: Int, thumbnailQuality: Double) throws -> EncodedPicturePair {
+        let main = try jpeg(fromPNG: png, width: width, quality: quality)
+        let thumb = try? jpeg(fromPNG: png, width: thumbnailWidth, quality: thumbnailQuality)
+        return EncodedPicturePair(jpeg: main, thumbnail: thumb)
+    }
     public var currentRunner: RunnerState { runnerState() }
+    public var automationCancellation: PhoneOperationCancellation? { nil }
     public func externalTaskReturning(session: String) async {}
     public func externalTaskFinished(session: String) async {}
-    public func unlockForLocalTask(timeout: Double) async -> Bool { false }
+    public func unlockForLocalTask(timeout: Double) async -> AutoUnlockOutcome { .skipped }
     public func screenshotWithoutRunner() async -> Data? { nil }
     public func approveConnection(client: String, callback: String, connector: String) async -> Bool { false }
 }
@@ -735,14 +765,16 @@ public final class PokiCore: @unchecked Sendable {
         /// Handoff, a locked phone, or runner startup requires waiting rather than model progress.
         public let waitingForOwner: Bool
         public let automationAuthorizationDeclined: Bool
+        public let manualUnlockRequired: Bool
         public let replayedSkills: [String]
         public let numberedScreen: NumberedScreen?
         public let offeredMemories: [MemoryNote]
         public let readApp: String?
-        public init(text: String, jpeg: Data?, isError: Bool, splitView: SplitViewRead? = nil, splitViewNeedsRead: Bool = false, screen: String? = nil, waitingForOwner: Bool = false, automationAuthorizationDeclined: Bool = false, replayedSkills: [String] = [], numberedScreen: NumberedScreen? = nil, offeredMemories: [MemoryNote] = [], readApp: String? = nil) {
+        public init(text: String, jpeg: Data?, isError: Bool, splitView: SplitViewRead? = nil, splitViewNeedsRead: Bool = false, screen: String? = nil, waitingForOwner: Bool = false, automationAuthorizationDeclined: Bool = false, manualUnlockRequired: Bool = false, replayedSkills: [String] = [], numberedScreen: NumberedScreen? = nil, offeredMemories: [MemoryNote] = [], readApp: String? = nil) {
             self.text = text; self.jpeg = jpeg; self.isError = isError; self.splitView = splitView
             self.splitViewNeedsRead = splitViewNeedsRead; self.screen = screen; self.waitingForOwner = waitingForOwner
             self.automationAuthorizationDeclined = automationAuthorizationDeclined
+            self.manualUnlockRequired = manualUnlockRequired
             self.replayedSkills = replayedSkills
             self.numberedScreen = numberedScreen
             self.offeredMemories = offeredMemories
@@ -760,7 +792,8 @@ public final class PokiCore: @unchecked Sendable {
         let output = await call(name, args, session: localSession, local: true, expectedApps: expectedApps, conversation: conversation, localTask: localTask ?? localSession, offeredMemoryIDs: offeredMemoryIDs, onActionSucceeded: onActionSucceeded)
         return ToolAnswer(text: output.text, jpeg: output.jpeg, isError: output.isError, splitView: output.splitView,
                           splitViewNeedsRead: output.splitViewNeedsRead, screen: output.screen, waitingForOwner: output.waitingForOwner,
-                          automationAuthorizationDeclined: output.automationAuthorizationDeclined, replayedSkills: output.replayedSkills,
+                          automationAuthorizationDeclined: output.automationAuthorizationDeclined,
+                          manualUnlockRequired: output.manualUnlockRequired, replayedSkills: output.replayedSkills,
                           numberedScreen: output.numberedScreen, offeredMemories: output.offeredMemories, readApp: output.readApp)
     }
 
@@ -806,7 +839,7 @@ public final class PokiCore: @unchecked Sendable {
     public func prepareWorkspace(session: String) async -> Bool {
         guard runner.transport.supportsPaneSelection, await gate.enter(waiting: config.busyWait) else { return false }
         defer { gate.leave() }
-        guard !Task.isCancelled else { return false }
+        guard !PhoneOperationCancellation.stopped else { return false }
         return computer.reserveWorkspace(session: session)
     }
 
@@ -821,7 +854,7 @@ public final class PokiCore: @unchecked Sendable {
     public func clearWorkspacePaneForSetup(session: String) async -> Bool {
         guard await gate.enter(waiting: config.busyWait) else { return false }
         defer { gate.leave() }
-        guard !Task.isCancelled else { return false }
+        guard !PhoneOperationCancellation.stopped else { return false }
         return await computer.clearWorkspacePaneForSetup(session: session)
     }
 
@@ -835,7 +868,7 @@ public final class PokiCore: @unchecked Sendable {
     public func workspaceLauncherStep(session: String, request: JSON) async throws -> JSON {
         guard runner.transport.supportsPaneSelection, await gate.enter(waiting: config.busyWait) else { throw CancellationError() }
         defer { gate.leave() }
-        try Task.checkCancellation()
+        guard !PhoneOperationCancellation.stopped else { throw CancellationError() }
         guard computer.hasLocalWorkspace, !computer.heldByLocalTask(otherThan: session), !computer.handoffWaiting else { throw CancellationError() }
         return try await runner.call("POST", "/poki/workspace-launcher", request, timeout: 12, countsAsMiss: false)
     }
@@ -848,7 +881,17 @@ public final class PokiCore: @unchecked Sendable {
     }
 
     func call(_ name: String, _ args: JSON, session: String? = nil, answerBy: Double? = nil, local: Bool = false, expectedApps: Set<String>? = nil, conversation: String? = nil, byOwnersVoice: Bool = false, localTask: String? = nil, offeredMemoryIDs: Set<String> = [], onActionSucceeded: ActionSucceeded? = nil) async -> ToolResult {
+        let cancellation = PhoneOperationCancellation.automation ?? host?.automationCancellation
+        return await PhoneOperationCancellation.$automation.withValue(cancellation) {
+            await callInAutomationScope(name, args, session: session, answerBy: answerBy, local: local,
+                                        expectedApps: expectedApps, conversation: conversation, byOwnersVoice: byOwnersVoice,
+                                        localTask: localTask, offeredMemoryIDs: offeredMemoryIDs, onActionSucceeded: onActionSucceeded)
+        }
+    }
+
+    private func callInAutomationScope(_ name: String, _ args: JSON, session: String?, answerBy: Double?, local: Bool, expectedApps: Set<String>?, conversation: String?, byOwnersVoice: Bool, localTask: String?, offeredMemoryIDs: Set<String>, onActionSucceeded: ActionSucceeded?) async -> ToolResult {
         if name == "status" { return status() }
+        guard !PhoneOperationCancellation.stopped else { return Computer.stoppedResult }
         if name == "screen_history" { return await screenHistoryCall(args, answerBy: answerBy) }
         if name == "get_screenshot", local, !byOwnersVoice {
             guard let id = args["screenshot_id"]?.string, !id.isEmpty, let localTask else {
@@ -858,7 +901,7 @@ public final class PokiCore: @unchecked Sendable {
                 return ToolResult(text: "Poki is busy. Try retrieving the screenshot again.", jpeg: nil, isError: true)
             }
             defer { gate.leave() }
-            guard !Task.isCancelled, let jpeg = taskScreenshots.screenshot(id, task: localTask) else {
+            guard !PhoneOperationCancellation.stopped, let jpeg = taskScreenshots.screenshot(id, task: localTask) else {
                 return ToolResult(text: "This screenshot is no longer available in this task.", jpeg: nil, isError: true)
             }
             return ToolResult(text: "Earlier screenshot \(id). Use a current screen read for taps.", jpeg: jpeg, isError: false)
@@ -892,6 +935,7 @@ public final class PokiCore: @unchecked Sendable {
         let activity = ToolActivity(id: UUID().uuidString, name: name, summary: name == "do" ? computer.labels(actions) : "Look at the screen", started: Date(), session: local ? nil : session, intent: intent)
         // One tool call at a time per phone; a second waits briefly, then says what the first is doing.
         guard await gate.enter(waiting: config.busyWait) else {
+            guard !PhoneOperationCancellation.stopped else { return Computer.stoppedResult }
             if host?.currentRunner.isWaitingForAutomation == true {
                 return ToolResult(text: "Poki is waiting for automation to be ready. Nothing was sent.", jpeg: nil, waitingForOwner: true)
             }
@@ -901,6 +945,10 @@ public final class PokiCore: @unchecked Sendable {
             // The screenshot is served apart from the runner's queue, so a busy answer still shows
             // the screen (the owner's rule: every answer carries the picture while the runner is up).
             return await computer.withPicture("busy: another call is still running (\(gate.current ?? "a tool")); nothing was sent. Call again in a moment.", timeout: 3, remember: false, isErrorWithoutPicture: false)
+        }
+        if PhoneOperationCancellation.stopped {
+            gate.leave()
+            return Computer.stoppedResult
         }
         if computer.heldByLocalTask(otherThan: session) {
             gate.leave()
@@ -916,15 +964,18 @@ public final class PokiCore: @unchecked Sendable {
             + (local ? Computer.authorizationWait : 0)
         var output: ToolResult
         computer.failureLog.value = nil
+        let pictureChoice = args["picture"]
+        let wantPicture = pictureChoice != .bool(false)
+        let fullPicture = pictureChoice == .string("full")
         do {
             output = try await withDeadline(deadline, name) { [computer] in
                 if name == "look" {
                     if let pane = args["pane"], pane.string == nil {
                         return ToolResult(text: "pane must be left, right, or auto", jpeg: nil, isError: true)
                     }
-                    return await computer.look(full: args["full"]?.bool ?? false, pane: args["pane"]?.string, session: session, local: local, expectedApps: expectedApps, localTask: localTask)
+                    return await computer.look(full: args["full"]?.bool ?? false, pane: args["pane"]?.string, session: session, local: local, expectedApps: expectedApps, localTask: localTask, wantPicture: wantPicture, fullPicture: fullPicture)
                 }
-                return await computer.act(actions: actions, full: args["full"]?.bool ?? false, finish: args["finish"]?.bool ?? false, session: session, answerBy: answerBy, app: args["app"], byOwnersVoice: byOwnersVoice, local: local, localTask: localTask, intent: intent, onActionSucceeded: onActionSucceeded)
+                return await computer.act(actions: actions, full: args["full"]?.bool ?? false, finish: args["finish"]?.bool ?? false, session: session, answerBy: answerBy, app: args["app"], byOwnersVoice: byOwnersVoice, local: local, localTask: localTask, intent: intent, wantPicture: wantPicture, fullPicture: fullPicture, onActionSucceeded: onActionSucceeded)
             }
         } catch {
             // Never reached in practice (every step has its own deadline), but a call always answers.
@@ -936,6 +987,7 @@ public final class PokiCore: @unchecked Sendable {
         if let finished = output.finishedExternalSession, finished != previousOwner {
             await host?.externalTaskFinished(session: finished)
         }
+        if PhoneOperationCancellation.stopped { output = Computer.stoppedResult }
         if local, session == nil, let localTask, localTask == computer.recordingTask,
            !output.isError, let app = output.readApp?.lowercased(), app != "com.apple.springboard",
            let memory = computer.memory, computer.memoryAppsOffered.insert(app).inserted {
@@ -967,7 +1019,7 @@ public final class PokiCore: @unchecked Sendable {
             output.text = "earlier, never delivered to you: " + earlier.joined(separator: "\n\n") + "\n\nnow:\n" + output.text
         }
         let line = output.text.split(separator: "\n").first.map(String.init) ?? ""
-        let thumbnail = output.freshPNG.flatMap { try? host?.jpeg(fromPNG: $0, width: 96, quality: 0.5) }
+        let thumbnail = output.thumbnail ?? output.freshPNG.flatMap { try? host?.jpeg(fromPNG: $0, width: 96, quality: 0.5) }
         // The log keeps the error line too: the step's own wording (it names what a field held by case
         // only), or the answer's first `error:` line. What the call typed is taken out of it either way
         // (a runner's error can echo it). A failed action with a read is not an isError answer (the
@@ -1035,33 +1087,112 @@ public final class PokiCore: @unchecked Sendable {
     }
 }
 
-/// One holder at a time, with a bounded wait to get in.
+/// One holder at a time, with a bounded wait to get in. Wakes waiting callers immediately on `leave()`.
 final class Gate: @unchecked Sendable {
+    private final class Waiter: @unchecked Sendable {
+        let id: UInt64
+        var continuation: CheckedContinuation<Bool, Never>?
+        var resolved = false
+        init(id: UInt64) { self.id = id }
+    }
+
     private let lock = NSLock()
     private var held = false
     private var _current: String?
+    private var nextID: UInt64 = 0
+    private var waiters: [Waiter] = []
+
     var current: String? {
         get { lock.lock(); defer { lock.unlock() }; return _current }
         set { lock.lock(); _current = newValue; lock.unlock() }
     }
-    func tryEnter() -> Bool { lock.lock(); defer { lock.unlock() }; if held { return false }; held = true; return true }
+
+    func tryEnter() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if held { return false }
+        held = true
+        return true
+    }
+
     func enter(waiting seconds: Double) async -> Bool {
-        let until = now() + seconds
-        while true {
-            if tryEnter() { return true }
-            if now() >= until { return false }
-            await sleep(seconds: 0.05)
+        if tryEnter() { return true }
+        guard seconds > 0 else { return false }
+        let waiter: Waiter = lock.withLock {
+            nextID &+= 1
+            return Waiter(id: nextID)
+        }
+        let timer = Task { [weak self, waiter] in
+            let ns = UInt64(max(0, seconds) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: ns)
+            self?.cancelWaiter(waiter)
+        }
+        defer { timer.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+                var granted = false
+                var alreadyResolved = false
+                lock.lock()
+                if waiter.resolved {
+                    alreadyResolved = true
+                } else if !held && waiters.isEmpty {
+                    held = true
+                    waiter.resolved = true
+                    granted = true
+                } else {
+                    waiter.continuation = c
+                    waiters.append(waiter)
+                }
+                lock.unlock()
+                if granted { c.resume(returning: true) }
+                else if alreadyResolved { c.resume(returning: false) }
+            }
+        } onCancel: {
+            self.cancelWaiter(waiter)
         }
     }
+
+    private func cancelWaiter(_ waiter: Waiter) {
+        let cont: CheckedContinuation<Bool, Never>? = lock.withLock {
+            guard !waiter.resolved else { return nil }
+            waiter.resolved = true
+            if let idx = waiters.firstIndex(where: { $0.id == waiter.id }) {
+                waiters.remove(at: idx)
+            }
+            let c = waiter.continuation
+            waiter.continuation = nil
+            return c
+        }
+        cont?.resume(returning: false)
+    }
+
     func enter(while stillNeeded: @Sendable () async -> Bool) async -> Bool {
         while !Task.isCancelled {
             if await !stillNeeded() { return false }
-            if tryEnter() { return true }
-            await sleep(seconds: 0.05)
+            if await enter(waiting: 0.05) {
+                if !Task.isCancelled, await stillNeeded() { return true }
+                leave()
+                return false
+            }
         }
         return false
     }
-    func leave() { lock.lock(); held = false; lock.unlock() }
+
+    func leave() {
+        let next: CheckedContinuation<Bool, Never>? = lock.withLock {
+            while !waiters.isEmpty {
+                let w = waiters.removeFirst()
+                if !w.resolved, let c = w.continuation {
+                    w.resolved = true
+                    w.continuation = nil
+                    // Keep `held = true` to hand ownership directly to `w`.
+                    return c
+                }
+            }
+            held = false
+            return nil
+        }
+        next?.resume(returning: true)
+    }
 }
 
 

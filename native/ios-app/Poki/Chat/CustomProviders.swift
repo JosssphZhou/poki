@@ -97,15 +97,32 @@ enum CustomProviders {
         set { setAll(newValue, in: .live) }
     }
 
+    private static let decodeCacheLock = NSLock()
+    nonisolated(unsafe) private static var decodeCache: [ObjectIdentifier: (data: Data, providers: [CustomProvider])] = [:]
+
     static func all(in storage: PokiStorage = .live) -> [CustomProvider] {
         migrateIfNeeded(in: storage)
-        guard let data = storage.defaults.data(forKey: storeKey),
-              let providers = try? JSONDecoder().decode([CustomProvider].self, from: data) else { return [] }
+        guard let data = storage.defaults.data(forKey: storeKey) else { return [] }
+        let id = ObjectIdentifier(storage.defaults)
+        if let hit = decodeCacheLock.withLock({ decodeCache[id] }), hit.data == data {
+            return hit.providers
+        }
+        guard let providers = try? JSONDecoder().decode([CustomProvider].self, from: data) else { return [] }
+        decodeCacheLock.withLock {
+            if decodeCache.count > 16 { decodeCache.removeAll(keepingCapacity: true) }
+            decodeCache[id] = (data, providers)
+        }
         return providers
     }
 
     static func setAll(_ providers: [CustomProvider], in storage: PokiStorage = .live) {
-        if let data = try? JSONEncoder().encode(providers) { storage.defaults.set(data, forKey: storeKey) }
+        let id = ObjectIdentifier(storage.defaults)
+        if let data = try? JSONEncoder().encode(providers) {
+            storage.defaults.set(data, forKey: storeKey)
+            decodeCacheLock.withLock { decodeCache[id] = (data, providers) }
+        } else {
+            decodeCacheLock.withLock { decodeCache.removeValue(forKey: id) }
+        }
     }
 
     static func provider(_ id: UUID, storage: PokiStorage = .live) -> CustomProvider? { all(in: storage).first { $0.id == id } }

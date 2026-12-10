@@ -28,7 +28,17 @@ struct VoiceView: View {
                             Text(CodexAccount.accessToken == nil ? AppLocalization.text("Sign In Again") : "ChatGPT")
                                 .foregroundStyle(Color.secondary)
                         } else {
-                            Text(voice.canTalkLive ? (VoiceDirect.account == .openai ? AppLocalization.text(LocalizedStringResource("OpenAI key")) : VoiceDirect.account?.name ?? AppLocalization.text(LocalizedStringResource("Voice bridge"))) : AppLocalization.text(LocalizedStringResource("Not Available")))
+                            let label: String = if voice.canTalkLive {
+                                switch VoiceDirect.account {
+                                case .openai: AppLocalization.text(LocalizedStringResource("OpenAI key"))
+                                case .gemini: AppLocalization.text(LocalizedStringResource("Gemini key"))
+                                case .custom?: VoiceDirect.account?.name ?? AppLocalization.text(LocalizedStringResource("Voice bridge"))
+                                case nil: AppLocalization.text(LocalizedStringResource("Voice bridge"))
+                                }
+                            } else {
+                                AppLocalization.text(LocalizedStringResource("Not Available"))
+                            }
+                            Text(label)
                                 .foregroundStyle(voice.canTalkLive ? Color.secondary : Color.orange)
                         }
                     } label: {
@@ -44,7 +54,7 @@ struct VoiceView: View {
                         else if voice.canTalkLive {
                             Text("In the chat, the waveform button starts a live conversation: Poki listens, acts and answers out loud, also while you are in another app. It ends by itself 8 seconds after an answer if nobody speaks. Tap End to stop sooner. The microphone in the message field only dictates.")
                         } else {
-                            Text("A live conversation uses OpenAI’s Realtime voice, which needs an OpenAI API key in Settings › Models. Dictation in the message field works with every model.")
+                            Text("A live conversation uses ChatGPT, OpenAI, or Gemini Live in Settings › Models. Dictation in the message field works with every model.")
                         }
                     }
                     .settingsFooter()
@@ -61,26 +71,6 @@ struct VoiceView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
-
-    private var symbol: String {
-        switch voice.phase {
-        case .off: "waveform.slash"
-        case .connecting: "antenna.radiowaves.left.and.right"
-        case .listening, .hearing: "waveform"
-        case .thinking: "hand.tap.fill"
-        case .speaking: "speaker.wave.2.fill"
-        case .lost: "exclamationmark.triangle.fill"
-        }
-    }
-
-    private static func icon(_ role: VoiceLine.Role) -> String {
-        switch role {
-        case .you: "person.wave.2"
-        case .poki: "pawprint.fill"
-        case .tool: "hand.tap"
-        case .note: "info.circle"
-        }
-    }
 }
 
 #if canImport(ScreenCaptureKit)
@@ -166,12 +156,5 @@ struct VoiceAdvancedRows: View {
     private func saveBridge() {
         bridgeRejected = !voice.setBridge(bridgeText)
         if !bridgeRejected { editingBridge = false }
-    }
-}
-
-private extension View {
-    /// Liquid Glass on iOS 26; the bordered prominent style before it.
-    @ViewBuilder func prominentGlass() -> some View {
-        if #available(iOS 26, *) { buttonStyle(.glassProminent) } else { buttonStyle(.borderedProminent) }
     }
 }

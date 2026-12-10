@@ -7,7 +7,7 @@ import XCTest
 final class SettingsRowLayoutTests: XCTestCase {
     private var storage: IsolatedTestStorage!
     private var previousLanguage: String?
-    private var window: UIWindow?
+    private let host = TestWindowHost()
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -16,8 +16,7 @@ final class SettingsRowLayoutTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        window?.isHidden = true
-        window = nil
+        host.hide()
         if let previousLanguage {
             AppLocalization.shared.preference = previousLanguage
         }
@@ -43,14 +42,14 @@ final class SettingsRowLayoutTests: XCTestCase {
                 )
                 let referenceHeight = reference.sizeThatFits(in: CGSize(width: width, height: 2_000)).height
 
-                let referenceWindow = try show(
+                let referenceWindow = try host.show(
                     SettingsRow(title: "Models", symbol: "sparkles", value: "On")
                         .frame(width: width)
                         .environment(\.locale, locale)
                 )
-                settle { self.accessibilityFrame(label: expectedTitle, in: referenceWindow) != nil }
-                let referenceTitleFrame = try XCTUnwrap(accessibilityFrame(label: expectedTitle, in: referenceWindow))
-                let referenceValueFrame = try XCTUnwrap(accessibilityFrame(label: "On", in: referenceWindow))
+                TestWindowHost.settle { TestAccessibility.frame(label: expectedTitle, in: referenceWindow) != nil }
+                let referenceTitleFrame = try XCTUnwrap(TestAccessibility.frame(label: expectedTitle, in: referenceWindow))
+                let referenceValueFrame = try XCTUnwrap(TestAccessibility.frame(label: "On", in: referenceWindow))
 
                 for longValue in longValues {
                     let row = UIHostingController(
@@ -64,14 +63,14 @@ final class SettingsRowLayoutTests: XCTestCase {
                         "\(localeCode) width=\(width) value=\(longValue): row must stay single-line (got \(rowHeight), reference \(referenceHeight))"
                     )
 
-                    let longWindow = try show(
+                    let longWindow = try host.show(
                         SettingsRow(title: "Models", symbol: "sparkles", value: longValue)
                             .frame(width: width, alignment: .leading)
                             .environment(\.locale, locale)
                     )
-                    settle { self.accessibilityFrame(label: expectedTitle, in: longWindow) != nil }
-                    let titleFrame = try XCTUnwrap(accessibilityFrame(label: expectedTitle, in: longWindow))
-                    let valueFrame = try XCTUnwrap(accessibilityFrame(label: longValue, in: longWindow))
+                    TestWindowHost.settle { TestAccessibility.frame(label: expectedTitle, in: longWindow) != nil }
+                    let titleFrame = try XCTUnwrap(TestAccessibility.frame(label: expectedTitle, in: longWindow))
+                    let valueFrame = try XCTUnwrap(TestAccessibility.frame(label: longValue, in: longWindow))
                     let rowMaxX = (longWindow.bounds.width + width) / 2
 
                     XCTAssertGreaterThanOrEqual(
@@ -112,15 +111,15 @@ final class SettingsRowLayoutTests: XCTestCase {
         )
         XCTAssertLessThan(signingRow.sizeThatFits(in: CGSize(width: 321, height: 2_000)).height, 60)
 
-        let baselineAllowWindow = try show(
+        let baselineAllowWindow = try host.show(
             SettingsRow(title: "Notifications", symbol: "bell.badge", value: "Allow", valueIsAction: true)
                 .frame(width: 321)
                 .environment(\.locale, locale)
         )
-        settle { self.accessibilityFrame(label: "Allow", in: baselineAllowWindow) != nil }
-        let baselineAllowFrame = try XCTUnwrap(accessibilityFrame(label: "Allow", in: baselineAllowWindow))
+        TestWindowHost.settle { TestAccessibility.frame(label: "Allow", in: baselineAllowWindow) != nil }
+        let baselineAllowFrame = try XCTUnwrap(TestAccessibility.frame(label: "Allow", in: baselineAllowWindow))
 
-        let captionedWindow = try show(
+        let captionedWindow = try host.show(
             SettingsRow(
                 title: "Notifications",
                 caption: "Approvals and finished tasks",
@@ -131,11 +130,11 @@ final class SettingsRowLayoutTests: XCTestCase {
             .frame(width: 321)
             .environment(\.locale, locale)
         )
-        settle { self.accessibilityFrame(label: "Allow", in: captionedWindow) != nil }
-        let captionedAllowFrame = try XCTUnwrap(accessibilityFrame(label: "Allow", in: captionedWindow))
+        TestWindowHost.settle { TestAccessibility.frame(label: "Allow", in: captionedWindow) != nil }
+        let captionedAllowFrame = try XCTUnwrap(TestAccessibility.frame(label: "Allow", in: captionedWindow))
         XCTAssertGreaterThanOrEqual(captionedAllowFrame.width, baselineAllowFrame.width - 1)
 
-        let baselineScreenHistoryWindow = try show(
+        let baselineScreenHistoryWindow = try host.show(
             SettingsRow(
                 title: "Screen History",
                 caption: "Experimental Feature",
@@ -145,11 +144,11 @@ final class SettingsRowLayoutTests: XCTestCase {
             .frame(width: 295)
             .environment(\.locale, locale)
         )
-        settle { self.accessibilityFrame(label: "Screen History", in: baselineScreenHistoryWindow) != nil }
-        let baselineScreenHistoryTitle = try XCTUnwrap(accessibilityFrame(label: "Screen History", in: baselineScreenHistoryWindow))
+        TestWindowHost.settle { TestAccessibility.frame(label: "Screen History", in: baselineScreenHistoryWindow) != nil }
+        let baselineScreenHistoryTitle = try XCTUnwrap(TestAccessibility.frame(label: "Screen History", in: baselineScreenHistoryWindow))
 
         let longCaptionedValue = "workbuddy/deepseek-v4.1-flash-extra-long-status"
-        let longCaptionedWindow = try show(
+        let longCaptionedWindow = try host.show(
             SettingsRow(
                 title: "Screen History",
                 caption: "Experimental Feature",
@@ -159,23 +158,23 @@ final class SettingsRowLayoutTests: XCTestCase {
             .frame(width: 295)
             .environment(\.locale, locale)
         )
-        settle { self.accessibilityFrame(label: "Screen History", in: longCaptionedWindow) != nil }
-        let longCaptionedTitle = try XCTUnwrap(accessibilityFrame(label: "Screen History", in: longCaptionedWindow))
-        let longCaptionedValueFrame = try XCTUnwrap(accessibilityFrame(label: longCaptionedValue, in: longCaptionedWindow))
+        TestWindowHost.settle { TestAccessibility.frame(label: "Screen History", in: longCaptionedWindow) != nil }
+        let longCaptionedTitle = try XCTUnwrap(TestAccessibility.frame(label: "Screen History", in: longCaptionedWindow))
+        let longCaptionedValueFrame = try XCTUnwrap(TestAccessibility.frame(label: longCaptionedValue, in: longCaptionedWindow))
         let captionedRowMaxX = (longCaptionedWindow.bounds.width + 295) / 2
         XCTAssertGreaterThanOrEqual(longCaptionedTitle.width, baselineScreenHistoryTitle.width - 1)
         XCTAssertLessThanOrEqual(longCaptionedTitle.height, baselineScreenHistoryTitle.height + 1)
         XCTAssertLessThanOrEqual(longCaptionedValueFrame.maxX, captionedRowMaxX + 1)
 
         let accessibilityValue = "enterprise-very-long-custom-model-name-that-exceeds-row-width-2026"
-        let accessibilityWindow = try show(
+        let accessibilityWindow = try host.show(
             SettingsRow(title: "Models", symbol: "sparkles", value: accessibilityValue)
                 .frame(width: 295)
                 .environment(\.locale, locale)
                 .environment(\.dynamicTypeSize, .accessibility2)
         )
-        settle { self.accessibilityFrame(label: accessibilityValue, in: accessibilityWindow) != nil }
-        let accessibilityValueFrame = try XCTUnwrap(accessibilityFrame(label: accessibilityValue, in: accessibilityWindow))
+        TestWindowHost.settle { TestAccessibility.frame(label: accessibilityValue, in: accessibilityWindow) != nil }
+        let accessibilityValueFrame = try XCTUnwrap(TestAccessibility.frame(label: accessibilityValue, in: accessibilityWindow))
         let accessibilityRowMaxX = (accessibilityWindow.bounds.width + 295) / 2
         XCTAssertLessThanOrEqual(
             accessibilityValueFrame.maxX,
@@ -202,24 +201,24 @@ final class SettingsRowLayoutTests: XCTestCase {
         XCTAssertEqual(ModelKeys.selectedModelName(in: store), rawModel)
 
         AppLocalization.shared.preference = "zh-Hans"
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: store)
+        let app = TestAppFactory.makeApp(storage: store)
         let chat = ChatModel(app: app)
         defer { app.stopSession() }
 
-        let window = try show(
+        let window = try host.show(
             PokiDetailsView(openSetup: {}, path: .constant(NavigationPath()))
                 .environment(app)
                 .environment(chat)
                 .environment(\.locale, AppLocalization.locale)
         )
-        settle {
-            self.accessibilityElement(identifier: "details.accountsAndModels", in: window) != nil
-                && self.accessibilityElement(identifier: "details.hands", in: window) != nil
+        TestWindowHost.settle {
+            TestAccessibility.element(identifier: "details.accountsAndModels", in: window) != nil
+                && TestAccessibility.element(identifier: "details.hands", in: window) != nil
         }
 
-        let setupRow = try XCTUnwrap(accessibilityElement(identifier: "details.hands", in: window))
-        let modelRow = try XCTUnwrap(accessibilityElement(identifier: "details.accountsAndModels", in: window))
-        let rowTexts = visibleTexts(in: modelRow)
+        let setupRow = try XCTUnwrap(TestAccessibility.element(identifier: "details.hands", in: window))
+        let modelRow = try XCTUnwrap(TestAccessibility.element(identifier: "details.accountsAndModels", in: window))
+        let rowTexts = TestAccessibility.visibleTexts(in: modelRow)
         XCTAssertTrue(rowTexts.contains { $0.contains("模型") }, "Expected Settings Models title, got: \(rowTexts)")
         XCTAssertTrue(rowTexts.contains { $0.contains("v4.1-flash") }, "Expected short model name without provider prefix, got: \(rowTexts)")
         XCTAssertFalse(rowTexts.contains { $0.contains("workbuddy/") }, "Provider prefix must not appear on Settings Models row, got: \(rowTexts)")
@@ -231,11 +230,11 @@ final class SettingsRowLayoutTests: XCTestCase {
 
         let overflowChoiceID = CustomProviders.choiceID(workbuddy.id, overflowModel)
         ModelKeys.choose(.custom, model: overflowChoiceID, in: store)
-        settle {
-            guard let row = self.accessibilityElement(identifier: "details.accountsAndModels", in: window) else { return false }
-            return self.visibleTexts(in: row).contains { $0.contains(overflowModel) }
+        TestWindowHost.settle {
+            guard let row = TestAccessibility.element(identifier: "details.accountsAndModels", in: window) else { return false }
+            return TestAccessibility.visibleTexts(in: row).contains { $0.contains(overflowModel) }
         }
-        let overflowRow = try XCTUnwrap(accessibilityElement(identifier: "details.accountsAndModels", in: window))
+        let overflowRow = try XCTUnwrap(TestAccessibility.element(identifier: "details.accountsAndModels", in: window))
         XCTAssertLessThanOrEqual(
             overflowRow.accessibilityFrame.height,
             setupRow.accessibilityFrame.height + 2,
@@ -248,23 +247,23 @@ final class SettingsRowLayoutTests: XCTestCase {
         let locale = AppLocalization.locale
         let rowWidth: CGFloat = 295
 
-        let shortActionWindow = try show(
+        let shortActionWindow = try host.show(
             SettingsRow(title: "Setup", symbol: "checklist", value: "On", valueIsAction: true)
                 .frame(width: rowWidth)
                 .environment(\.locale, locale)
                 .environment(\.dynamicTypeSize, .accessibility5)
         )
-        settle { self.accessibilityFrame(label: "On", in: shortActionWindow) != nil }
-        let singleLineActionFrame = try XCTUnwrap(accessibilityFrame(label: "On", in: shortActionWindow))
+        TestWindowHost.settle { TestAccessibility.frame(label: "On", in: shortActionWindow) != nil }
+        let singleLineActionFrame = try XCTUnwrap(TestAccessibility.frame(label: "On", in: shortActionWindow))
 
-        let finishSetupWindow = try show(
+        let finishSetupWindow = try host.show(
             SettingsRow(title: "Setup", symbol: "checklist", value: "Finish Setup", valueIsAction: true)
                 .frame(width: rowWidth)
                 .environment(\.locale, locale)
                 .environment(\.dynamicTypeSize, .accessibility5)
         )
-        settle { self.accessibilityFrame(label: "Finish Setup", in: finishSetupWindow) != nil }
-        let finishSetupFrame = try XCTUnwrap(accessibilityFrame(label: "Finish Setup", in: finishSetupWindow))
+        TestWindowHost.settle { TestAccessibility.frame(label: "Finish Setup", in: finishSetupWindow) != nil }
+        let finishSetupFrame = try XCTUnwrap(TestAccessibility.frame(label: "Finish Setup", in: finishSetupWindow))
         let finishSetupRowMaxX = (finishSetupWindow.bounds.width + rowWidth) / 2
         XCTAssertLessThanOrEqual(
             finishSetupFrame.maxX,
@@ -277,23 +276,23 @@ final class SettingsRowLayoutTests: XCTestCase {
             "Finish Setup must wrap onto multiple lines instead of truncating at maximum Dynamic Type (\(finishSetupFrame.height) vs single-line \(singleLineActionFrame.height))"
         )
 
-        let shortWarningWindow = try show(
+        let shortWarningWindow = try host.show(
             SettingsRow(title: "Signing & Updates", symbol: "signature", value: "On", warns: true)
                 .frame(width: rowWidth)
                 .environment(\.locale, locale)
                 .environment(\.dynamicTypeSize, .accessibility5)
         )
-        settle { self.accessibilityFrame(label: "On", in: shortWarningWindow) != nil }
-        let singleLineWarningFrame = try XCTUnwrap(accessibilityFrame(label: "On", in: shortWarningWindow))
+        TestWindowHost.settle { TestAccessibility.frame(label: "On", in: shortWarningWindow) != nil }
+        let singleLineWarningFrame = try XCTUnwrap(TestAccessibility.frame(label: "On", in: shortWarningWindow))
 
-        let warningWindow = try show(
+        let warningWindow = try host.show(
             SettingsRow(title: "Signing & Updates", symbol: "signature", value: "Sign In Again", warns: true)
                 .frame(width: rowWidth)
                 .environment(\.locale, locale)
                 .environment(\.dynamicTypeSize, .accessibility5)
         )
-        settle { self.accessibilityFrame(label: "Sign In Again", in: warningWindow) != nil }
-        let warningFrame = try XCTUnwrap(accessibilityFrame(label: "Sign In Again", in: warningWindow))
+        TestWindowHost.settle { TestAccessibility.frame(label: "Sign In Again", in: warningWindow) != nil }
+        let warningFrame = try XCTUnwrap(TestAccessibility.frame(label: "Sign In Again", in: warningWindow))
         let warningRowMaxX = (warningWindow.bounds.width + rowWidth) / 2
         XCTAssertLessThanOrEqual(
             warningFrame.maxX,
@@ -307,14 +306,14 @@ final class SettingsRowLayoutTests: XCTestCase {
         )
 
         let rawModel = "workbuddy/deepseek-v4.1-flash"
-        let modelsWindow = try show(
+        let modelsWindow = try host.show(
             SettingsRow(title: "Models", symbol: "sparkles", value: rawModel)
                 .frame(width: rowWidth)
                 .environment(\.locale, locale)
                 .environment(\.dynamicTypeSize, .accessibility5)
         )
-        settle { self.accessibilityFrame(label: rawModel, in: modelsWindow) != nil }
-        let modelsValueFrame = try XCTUnwrap(accessibilityFrame(label: rawModel, in: modelsWindow))
+        TestWindowHost.settle { TestAccessibility.frame(label: rawModel, in: modelsWindow) != nil }
+        let modelsValueFrame = try XCTUnwrap(TestAccessibility.frame(label: rawModel, in: modelsWindow))
         let modelsRowMaxX = (modelsWindow.bounds.width + rowWidth) / 2
         XCTAssertLessThanOrEqual(
             modelsValueFrame.maxX,
@@ -339,26 +338,26 @@ final class SettingsRowLayoutTests: XCTestCase {
         )
         ModelKeys.choose(.custom, model: CustomProviders.choiceID(workbuddy.id, longUnprefixedModel), in: store)
 
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: store)
+        let app = TestAppFactory.makeApp(storage: store)
         let chat = ChatModel(app: app)
         defer { app.stopSession() }
 
-        let detailsWindow = try show(
+        let detailsWindow = try host.show(
             PokiDetailsView(openSetup: {}, path: .constant(NavigationPath()))
                 .environment(app)
                 .environment(chat)
                 .environment(\.locale, locale)
                 .environment(\.dynamicTypeSize, .accessibility5)
         )
-        settle {
-            self.accessibilityElement(identifier: "details.hands", in: detailsWindow) != nil
-                && self.accessibilityElement(identifier: "details.accountsAndModels", in: detailsWindow) != nil
+        TestWindowHost.settle {
+            TestAccessibility.element(identifier: "details.hands", in: detailsWindow) != nil
+                && TestAccessibility.element(identifier: "details.accountsAndModels", in: detailsWindow) != nil
         }
 
-        let liveSetupRow = try XCTUnwrap(accessibilityElement(identifier: "details.hands", in: detailsWindow))
-        let liveModelsRow = try XCTUnwrap(accessibilityElement(identifier: "details.accountsAndModels", in: detailsWindow))
-        let setupTexts = visibleTexts(in: liveSetupRow)
-        let modelTexts = visibleTexts(in: liveModelsRow)
+        let liveSetupRow = try XCTUnwrap(TestAccessibility.element(identifier: "details.hands", in: detailsWindow))
+        let liveModelsRow = try XCTUnwrap(TestAccessibility.element(identifier: "details.accountsAndModels", in: detailsWindow))
+        let setupTexts = TestAccessibility.visibleTexts(in: liveSetupRow)
+        let modelTexts = TestAccessibility.visibleTexts(in: liveModelsRow)
         XCTAssertTrue(setupTexts.contains { $0.contains("Setup") }, "Expected Setup title, got: \(setupTexts)")
         XCTAssertTrue(setupTexts.contains { $0.contains("Finish Setup") }, "Expected Finish Setup action, got: \(setupTexts)")
         XCTAssertTrue(modelTexts.contains { $0.contains("Models") }, "Expected Models title, got: \(modelTexts)")
@@ -368,91 +367,5 @@ final class SettingsRowLayoutTests: XCTestCase {
             liveModelsRow.accessibilityFrame.height + 20,
             "Setup row must grow to wrap Finish Setup while Models stays one-line at maximum Dynamic Type (setup=\(liveSetupRow.accessibilityFrame.height), models=\(liveModelsRow.accessibilityFrame.height))"
         )
-    }
-
-    private func show(_ view: some View) throws -> UIWindow {
-        window?.isHidden = true
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let next = UIWindow(windowScene: scene)
-        next.frame = scene.screen.bounds
-        next.rootViewController = UIHostingController(rootView: view.environment(\.accessibilityEnabled, true))
-        next.makeKeyAndVisible()
-        next.layoutIfNeeded()
-        UIAccessibility.post(notification: .screenChanged, argument: next.rootViewController?.view)
-        self.window = next
-        return next
-    }
-
-    private func settle(for seconds: TimeInterval = 2, until done: () -> Bool) {
-        let end = Date().addingTimeInterval(seconds)
-        while !done(), Date() < end {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-    }
-
-    private func accessibilityElement(identifier: String, in root: NSObject) -> NSObject? {
-        var pending = [root]
-        var visited = Set<ObjectIdentifier>()
-        let selector = NSSelectorFromString("accessibilityIdentifier")
-        while let item = pending.popLast() {
-            guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
-            let id = item.responds(to: selector) ? item.perform(selector)?.takeUnretainedValue() as? String : nil
-            if id == identifier { return item }
-            if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
-            if let children = item.accessibilityElements {
-                pending.append(contentsOf: children.compactMap { $0 as? NSObject })
-            }
-            let count = item.accessibilityElementCount()
-            if count > 0 && count < 1000 {
-                for index in 0..<count {
-                    if let child = item.accessibilityElement(at: index) as? NSObject { pending.append(child) }
-                }
-            }
-        }
-        return nil
-    }
-
-    private func accessibilityFrame(label: String, in root: NSObject) -> CGRect? {
-        var pending = [root]
-        var visited = Set<ObjectIdentifier>()
-        while let item = pending.popLast() {
-            guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
-            if item.accessibilityLabel == label, !item.accessibilityFrame.isEmpty {
-                return item.accessibilityFrame
-            }
-            if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
-            if let children = item.accessibilityElements {
-                pending.append(contentsOf: children.compactMap { $0 as? NSObject })
-            }
-            let count = item.accessibilityElementCount()
-            if count > 0 && count < 1000 {
-                for index in 0..<count {
-                    if let child = item.accessibilityElement(at: index) as? NSObject { pending.append(child) }
-                }
-            }
-        }
-        return nil
-    }
-
-    private func visibleTexts(in root: NSObject) -> [String] {
-        var pending = [root]
-        var visited = Set<ObjectIdentifier>()
-        var result: [String] = []
-        while let item = pending.popLast() {
-            guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
-            if let label = item.accessibilityLabel, !label.isEmpty { result.append(label) }
-            if let uiLabel = item as? UILabel, let text = uiLabel.text, !text.isEmpty { result.append(text) }
-            if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
-            if let children = item.accessibilityElements {
-                pending.append(contentsOf: children.compactMap { $0 as? NSObject })
-            }
-            let count = item.accessibilityElementCount()
-            if count > 0 && count < 1000 {
-                for index in 0..<count {
-                    if let child = item.accessibilityElement(at: index) as? NSObject { pending.append(child) }
-                }
-            }
-        }
-        return result
     }
 }
