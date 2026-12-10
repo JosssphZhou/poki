@@ -47,15 +47,23 @@ extension InProcessProbe {
             _ = await call("Settings in front", "do", "{\"app\":false,\"intent\":\"Put Settings in front\",\"actions\":[{\"launch\":\"com.apple.Preferences\"},{\"wait\":1500}]}")
         }
         await putSettingsInFront()
+        // Every background step must run with Settings in front: with the fixture (or anything else) in
+        // front, a step would not be a background step at all, so the probe stops there and fails.
+        let settings = "com.apple.Preferences"
         let settled = await front()
         note("the app in front before the background steps: \(settled)", ["step": "front_before", "bundle": settled])
+        guard settled == settings else {
+            note("Settings is not in front before the background steps (\(settled)): FAIL", ["step": "verify", "what": "Settings in front before the background steps", "pass": false, "answer": settled])
+            lab.end()
+            return
+        }
 
         var jumps = 0
         func bg(_ label: String, _ args: String) async -> String {
             let text = await call(label, "background", "{\"app\":\"\(bundle)\",\(args)}")
             let now = await front()
-            if now != settled { jumps += 1 }
-            note("after \(label): front app \(now)", ["step": "front_check", "label": label, "bundle": now, "jumped": now != settled])
+            if now != settings { jumps += 1 }
+            note("after \(label): front app \(now)", ["step": "front_check", "label": label, "bundle": now, "jumped": now != settings])
             return text
         }
         func verdict(_ step: String, _ ok: Bool, _ text: String) { note("\(step): \(ok ? "PASS" : "FAIL")", ["step": "verify", "what": step, "pass": ok, "answer": String(text.prefix(400))]) }
@@ -85,6 +93,9 @@ extension InProcessProbe {
         // 3. A SwiftUI-style control with an accessibility action opens the next screen.
         _ = await call("open Level 2 in front", "do", "{\"app\":\"\(bundle)\",\"intent\":\"Open level 2\",\"actions\":[{\"path\":{\"goal\":\"open level 2\",\"steps\":[{\"tap\":\"Push level 2\"}],\"expect\":[\"Activate push\"]}}]}")
         await putSettingsInFront()
+        let refronted = await front()
+        verdict("Settings back in front before the next background steps", refronted == settings, refronted)
+        if refronted != settings { jumps += 1 }
         let level2 = await bg("background look at Level 2", "\"op\":\"look\"")
         if let n = ref("Activate push", in: level2) {
             let pushed = await bg("background activate Activate push", "\"op\":\"activate\",\"ref\":\(n)")
