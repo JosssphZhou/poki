@@ -102,9 +102,8 @@ struct PillView: View {
         }
         _ = iconChangeObserver
         let key = "\(data.app.id)|\(data.label)|\(data.fontData.pointSize)|\(scale)|\(dark)|\(data.onAccent)"
-        // A capsule drawn with the placeholder is never kept: the icon is asked for (the App Store's,
-        // for an app this iPhone has no icon of), and the capsule is drawn again when it arrives
-        // (AppIconStore.changed).
+        // Keep placeholder renders separately until an icon arrival or directory revision clears them.
+        // Ask for each missing icon once between those invalidations.
         guard data.app.symbol != nil || iconStore.icon(data.app.id, dark: false) != nil else {
             drawn[key] = nil
             let id = data.app.id
