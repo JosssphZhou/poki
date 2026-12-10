@@ -98,7 +98,7 @@ enum KnownApps {
         KnownApp("com.apple.weather", icon: "weather", "Weather", "天气", "天氣"),
         KnownApp("com.apple.mobiletimer", icon: "clock", "Clock", "时钟", "時鐘"),
         KnownApp("com.apple.calculator", icon: "calculator", "Calculator", "计算器", "計算機"),
-        KnownApp("com.apple.Music", icon: "music", "Music", "音乐", "音樂"),
+        KnownApp("com.apple.Music", icon: "music", "Music", "音乐", "音樂", aliases: ["Apple Music"]),
         KnownApp("com.apple.shortcuts", icon: "shortcuts", "Shortcuts", "快捷指令", "捷徑"),
         KnownApp("com.apple.DocumentsApp", icon: "files", "Files", "文件", "檔案"),
         KnownApp("com.apple.TestFlight", icon: "testflight", "TestFlight"),

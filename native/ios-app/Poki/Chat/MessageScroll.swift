@@ -27,7 +27,10 @@ struct MessageScroll {
     var reachedTop: Bool { problem == .stationary }
     var observedStopReason: String? { problem?.words }
 
-    init(target: Int) { self.target = target }
+    init?(request: String) {
+        guard let target = MessageScrollTarget.messageCount(in: request) else { return nil }
+        self.target = target
+    }
 
     func boundedDrag(_ drag: Any?) -> (action: [String: Any], distance: Double)? {
         guard let page, page.rows.count >= 2 else { return nil }

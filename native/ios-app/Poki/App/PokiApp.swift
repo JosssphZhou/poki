@@ -31,9 +31,11 @@ struct PokiApp: App {
         // reads what that version left behind, so it runs before the conversations and the model load.
         FieldDictation.keepButtonForUpgrade()
         #if DEBUG
+        RecentAppPreferences.cleanFixtureIfRequested()
         // Only a dedicated UI-test launch flag installs the disposable Memory
         // source records; production launches never write synthetic conversations.
         MemorySourceUITestFixture.installIfRequested()
+        ComposerDraftUITestFixture.installIfRequested()
         #endif
         // Whether this phone gets the first run: not when an earlier version was used here. Read before
         // anything this version writes, like the line above.
@@ -62,7 +64,11 @@ struct PokiApp: App {
         // Started by iOS in the background (a change of place, a shortcut) with Screen History on:
         // reading starts without waiting for Poki to be opened.
         HistoryCapture.shared.monitor(model: model)
-        BackgroundRefresh.register { model.background.woke("background refresh") }
+        BackgroundRefresh.register(shouldContinue: {
+            model.background.isOn || HistoryCapture.isEnabled
+        }, onWake: {
+            model.background.woke("background refresh")
+        })
         _model = State(initialValue: model)
         let chat = ChatModel(app: model)
         _chat = State(initialValue: chat)
@@ -77,6 +83,14 @@ struct PokiApp: App {
                 #if DEBUG
                 .overlay { if UserDefaults.standard.string(forKey: "pokiScreen") == "fonts" { FontCompare().background(Color(.systemBackground)) } }
                 .overlay { if UserDefaults.standard.string(forKey: "pokiScreen") == "bear" { BearStage() } }
+                .overlay(alignment: .top) {
+                    if ProcessInfo.processInfo.arguments.contains("-pokiUITestRecentsFingerprint") {
+                        Text(RecentAppPreferences.persistedFingerprint)
+                            .font(.caption2).accessibilityIdentifier("fixture.recents.fingerprint")
+                        Text(RecentAppPreferences.fixtureHistoryIsNonempty ? "nonempty" : "empty")
+                            .font(.caption2).accessibilityIdentifier("fixture.recents.history")
+                    }
+                }
                 #endif
                 .environment(\.startupLog, startupLog)
                 .environment(\.inDuoSplitView, inDuoSplitView)
@@ -321,7 +335,6 @@ struct RootView: View {
             openSession: { id, entryID in openRun(id, entryID: entryID) },
             searchJump: searchJump,
             onSearchJumpApplied: consumeSearchJump,
-            revealedSearchEntryID: { id in searchNavigation.revealedEntry(in: id) },
             sessionStore: sessionStore,
             path: $detailsPath
         )
@@ -395,6 +408,7 @@ struct RootView: View {
         }))
         // The welcome is an overlay in this window, so one alert serves it and the app.
         .modifier(LinkAskAlert())
+        .modifier(MacPairingStatusBanner())
         .onGeometryChange(for: CGFloat?.self) { geometry in
             let width = geometry.size.width
             guard width >= Self.regularSidebarWidth + 1 + Self.minimumChatWidth else { return nil }
@@ -502,6 +516,14 @@ struct RootView: View {
         AppLog.shared.add("app", "opened by link poki://\(url.host() ?? "")")
         // Pairing is not interrupted: it stays on the pairing step, where the PIN is.
         guard !model.pairingUnderWay else { return }
+        if MacForwardPairingLink.isPairingLink(url) {
+            if whatsNewOpen { whatsNewOpen = false }
+            if !welcoming && !detailsOpen {
+                show(.chat)
+            }
+            _ = model.voice.handleMacPairingLink(url)
+            return
+        }
         let opening = model.open(link: url)
         guard opening != .ignored else { return }
         // During the first run a pairing file or a setup link opens its step there; nothing else moves.
@@ -562,12 +584,17 @@ struct RootView: View {
     /// way to the key in Settings.
     private func openLiveVoice() {
         show(.chat)
-        guard model.voice.canTalkLive else { model.voice.keyAsked = true; return }
-        if !model.voice.isOn {
+        Self.openLiveVoice(model.voice) {
             ApprovalNotice.requestPermission()
             model.prepareForTask()
-            Task { await model.voice.start() }
         }
+    }
+
+    static func openLiveVoice(_ voice: VoiceModel, prepare: () -> Void) {
+        guard voice.canTalkLive else { voice.keyAsked = true; return }
+        guard !voice.isOn else { return }
+        prepare()
+        Task { await voice.start(captureOpening: true) }
     }
 
     /// The Action Button, Control Center, Shortcuts or Spotlight (PokiEntry), once Poki is in front. A task
@@ -608,7 +635,7 @@ struct RootView: View {
             detailsOpen = true
             searchNavigation.open(entryID.map { ConversationSearchJump(sessionID: id, entryID: $0) }, preview: true)
             // A preview is separate from the active chat; don't perturb its transcript selection.
-            detailsPath.append(DetailsRoute.sessionPreview(id))
+            detailsPath.append(DetailsRoute.sessionPreview(id, entryID: entryID))
             return
         }
         detailsOpen = false
@@ -659,6 +686,8 @@ struct RootView: View {
             openDetails([DetailsRoute.connection])
         case "rules", "approvals":
             openDetails([DetailsRoute.approvals])
+        case "autoUnlock":
+            openDetails([DetailsRoute.autoUnlock])
         case "health", "advanced":
             openDetails([DetailsRoute.advanced])
         case "connect", "settings", "agents":

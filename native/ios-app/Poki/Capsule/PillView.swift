@@ -97,7 +97,10 @@ struct PillView: View {
             drawn.removeAll()
             drawnSource = source
             drawnRevision = iconStore.arrivals
+            placeholderDrawn.removeAll()
+            requestedLookups.removeAll()
         }
+        _ = iconChangeObserver
         let key = "\(data.app.id)|\(data.label)|\(data.fontData.pointSize)|\(scale)|\(dark)|\(data.onAccent)"
         // A capsule drawn with the placeholder is never kept: the icon is asked for (the App Store's,
         // for an app this iPhone has no icon of), and the capsule is drawn again when it arrives
@@ -105,9 +108,14 @@ struct PillView: View {
         guard data.app.symbol != nil || iconStore.icon(data.app.id, dark: false) != nil else {
             drawn[key] = nil
             let id = data.app.id
-            Task { await iconStore.load(id) }
-            return draw(data, scale: scale, dark: dark, iconStore: iconStore)
+            if requestedLookups.insert(id).inserted { Task { await iconStore.load(id) } }
+            if let cached = placeholderDrawn[key] { return cached }
+            let image = draw(data, scale: scale, dark: dark, iconStore: iconStore)
+            if placeholderDrawn.count > 200 { placeholderDrawn.removeAll() }
+            placeholderDrawn[key] = image
+            return image
         }
+        placeholderDrawn[key] = nil
         if let drawn = drawn[key] { return drawn }
         let image = draw(data, scale: scale, dark: dark, iconStore: iconStore)
         if drawn.count > 200 { drawn.removeAll() }
@@ -118,6 +126,18 @@ struct PillView: View {
     @MainActor private static var drawn: [String: UIImage] = [:]
     @MainActor private static var drawnSource: ObjectIdentifier?
     @MainActor private static var drawnRevision = -1
+    @MainActor private static var placeholderDrawn: [String: UIImage] = [:]
+    @MainActor private static var requestedLookups: Set<String> = []
+    @MainActor private static let iconChangeObserver: NSObjectProtocol = NotificationCenter.default.addObserver(
+        forName: AppIconStore.changed,
+        object: nil,
+        queue: .main
+    ) { _ in
+        MainActor.assumeIsolated {
+            placeholderDrawn.removeAll()
+            requestedLookups.removeAll()
+        }
+    }
 
     @MainActor
     private static func draw(_ data: PillTextAttachmentData, scale: CGFloat, dark: Bool, iconStore: AppIconStore) -> UIImage? {

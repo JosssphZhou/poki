@@ -71,7 +71,7 @@ final class TalkActivity {
         guard talk != shown else { return }
         let started = shown == nil
         shown = talk
-        activity.update { $0.voice = talk }
+        activity.showVoice(talk)
         // Started from a tap in Poki, or from Talk Here's intent: the times iOS lets a Live Activity start.
         if started, talk != nil { activity.start(deviceName: deviceName(), fromIntent: fromIntent) }
         // Only a Live Activity that shows nothing else goes with the talk: an approval, a hand-off, a
@@ -80,15 +80,10 @@ final class TalkActivity {
         if talk == nil, !started { ended() }
     }
 
-    /// The talk's turn is over: Poki has answered and has nothing left to do for the request. A run of
-    /// steps the turn took finishes now, with what Poki said, as the chat finishes its task's run. A talk
-    /// that ends mid-turn leaves its run to the Live Activity's quiet wait.
+    /// Phone steps belong to the turn. The Live Activity stays with the ongoing conversation.
     private func turn(_ mid: Bool) {
         defer { wasMidTurn = mid }
-        guard wasMidTurn, !mid, voice.isOn, activity.state.stepCount > 0 else { return }
-        let asked = voice.lines.lastIndex { $0.role == .you }
-        let said = voice.lines[(asked.map { $0 + 1 } ?? 0)...].last { $0.role == .poki }?.text
-        activity.finishNow(alert: false, result: said, task: asked.map { voice.lines[$0].text })
+        if wasMidTurn, !mid, voice.isOn { activity.finishVoiceTurn() }
     }
 
     /// Talk Here (TalkHereIntent), with Poki in the background: the Live Activity starts first in
@@ -131,86 +126,57 @@ final class TalkActivity {
                 return true
             }
         )
-        if activityUnavailableAtClaim {
-            return .liveActivityUnavailable
+        func stopAndSync(_ session: Int, log message: String? = nil, outcome: TalkHereOutcome) -> TalkHereOutcome {
+            if let message { AppLog.shared.add("voice", message) }
+            voice.stop(ifOwningSession: session)
+            show(Self.state(of: voice))
+            return outcome
         }
+        func checkActiveSession(_ startedSession: Int) -> TalkHereOutcome? {
+            guard activeIntentToken == intentToken else { return .superseded }
+            if let why = voice.lostReason(forSession: startedSession) {
+                show(Self.state(of: voice))
+                return .lost(why)
+            }
+            guard voice.ownsSession(startedSession) else {
+                show(Self.state(of: voice))
+                return .ended
+            }
+            show(Self.state(of: voice))
+            return voice.isOn ? nil : .ended
+        }
+        if activityUnavailableAtClaim { return .liveActivityUnavailable }
         guard let startedSession = startResult else {
             if let claimedSession, activeIntentToken == intentToken {
-                if Task.isCancelled, voice.ownsSession(claimedSession) {
-                    voice.stop(ifOwningSession: claimedSession)
-                }
+                if Task.isCancelled, voice.ownsSession(claimedSession) { voice.stop(ifOwningSession: claimedSession) }
                 show(Self.state(of: voice))
-                if let why = voice.lostReason(forSession: claimedSession) {
-                    return .lost(why)
-                }
-                return .ended
+                return voice.lostReason(forSession: claimedSession).map(TalkHereOutcome.lost) ?? .ended
             }
             return Task.isCancelled ? .ended : .superseded
         }
-        guard activeIntentToken == intentToken else {
-            return .superseded
-        }
+        guard activeIntentToken == intentToken else { return .superseded }
         if Task.isCancelled {
-            if voice.ownsSession(startedSession) {
-                voice.stop(ifOwningSession: startedSession)
-                show(Self.state(of: voice))
-            }
-            return .ended
+            return voice.ownsSession(startedSession) ? stopAndSync(startedSession, outcome: .ended) : .ended
         }
-        if let why = voice.lostReason(forSession: startedSession) {
-            show(Self.state(of: voice))
-            return .lost(why)
-        }
-        guard voice.ownsSession(startedSession) else {
-            show(Self.state(of: voice))
-            return .ended
-        }
-        show(Self.state(of: voice))
-        guard voice.isOn else {
-            return .ended
-        }
+        if let earlyOutcome = checkActiveSession(startedSession) { return earlyOutcome }
         // Keep AudioRecordingIntent active long enough for VPIO zero-input recovery within the safe
         // monotonic window; returns immediately once live audio arrives or if capture stops.
         let timeout = voice.recommendedLiveInputWaitTimeout(for: grant)
         let waitResult = await voice.waitForOpeningLiveInput(session: startedSession, timeout: timeout)
-        guard activeIntentToken == intentToken else {
-            return .superseded
-        }
-        if let why = voice.lostReason(forSession: startedSession) {
-            show(Self.state(of: voice))
-            return .lost(why)
-        }
-        guard voice.ownsSession(startedSession) else {
-            show(Self.state(of: voice))
-            return .ended
-        }
-        show(Self.state(of: voice))
-        guard voice.isOn else {
-            return .ended
-        }
+        if let postWaitOutcome = checkActiveSession(startedSession) { return postWaitOutcome }
         switch waitResult {
         case .live, .skippedMuted, .skippedDisabled:
             guard voice.ensureBackgroundAudioActive(session: startedSession) else {
-                AppLog.shared.add("voice", "Talk Here: background audio inactive for session \(startedSession); stopping silent session")
-                voice.stop(ifOwningSession: startedSession)
-                show(Self.state(of: voice))
-                return .microphoneUnavailable
+                return stopAndSync(startedSession, log: "Talk Here: background audio inactive for session \(startedSession); stopping silent session", outcome: .microphoneUnavailable)
             }
             return .started
         case .timedOut:
-            AppLog.shared.add("voice", "Talk Here: opening microphone stayed silent for session \(startedSession); stopping silent session")
-            voice.stop(ifOwningSession: startedSession)
-            show(Self.state(of: voice))
-            return .microphoneUnavailable
+            return stopAndSync(startedSession, log: "Talk Here: opening microphone stayed silent for session \(startedSession); stopping silent session", outcome: .microphoneUnavailable)
         case .stopped:
             return .ended
         case .cancelled:
-            if voice.ownsSession(startedSession) {
-                AppLog.shared.add("voice", "Talk Here: live input wait cancelled for session \(startedSession); stopping unverified session")
-                voice.stop(ifOwningSession: startedSession)
-                show(Self.state(of: voice))
-            }
-            return .ended
+            guard voice.ownsSession(startedSession) else { return .ended }
+            return stopAndSync(startedSession, log: "Talk Here: live input wait cancelled for session \(startedSession); stopping unverified session", outcome: .ended)
         }
     }
 

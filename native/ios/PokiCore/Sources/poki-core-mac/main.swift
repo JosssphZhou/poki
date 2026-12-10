@@ -15,17 +15,53 @@ setvbuf(stdout, nil, _IOLBF, 0)
 
 final class Host: CoreHost, @unchecked Sendable {
     struct NoKey: Error {}
+    private struct CacheEntry {
+        var png: Data
+        var width: Int
+        var quality: Double
+        var jpeg: Data
+    }
+    private let cacheLock = NSLock()
+    private var lastEncoded: CacheEntry?
     let simulator = ProcessInfo.processInfo.environment["POKI_SIM_UDID"] ?? "booted"
     func signingKey() throws -> RelayKey { throw NoKey() }
     func accessHashes() -> [String] { [] }
     func jpeg(fromPNG png: Data, width: Int, quality: Double) throws -> Data {
-        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: width * 3] as CFDictionary) else { throw NoKey() }
+        if let cached = cacheLock.withLock({ lastEncoded }),
+           cached.width == width, cached.quality == quality, cached.png == png {
+            return cached.jpeg
+        }
+        guard png.count >= 16,
+              let source = CGImageSourceCreateWithData(png as CFData, nil),
+              CGImageSourceGetCount(source) > 0 else { throw NoKey() }
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let srcW = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
+        let srcH = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
+        let maxSide: Int
+        if srcW > 0, srcH > 0 {
+            let scale = min(1.0, Double(width) / srcW)
+            maxSide = max(1, Int((max(srcW, srcH) * scale).rounded()))
+        } else {
+            maxSide = width * 3
+        }
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide,
+        ] as CFDictionary) else { throw NoKey() }
         let out = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { throw NoKey() }
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw NoKey() }
-        return out as Data
+        let data = out as Data
+        cacheLock.withLock {
+            lastEncoded = CacheEntry(png: png, width: width, quality: quality, jpeg: data)
+        }
+        return data
+    }
+    func jpegPair(fromPNG png: Data, width: Int, quality: Double, thumbnailWidth: Int, thumbnailQuality: Double) throws -> EncodedPicturePair {
+        // The macOS stdio bridge does not consume CoreEvent thumbnails; skip encoding the extra 96 px JPEG.
+        EncodedPicturePair(jpeg: try jpeg(fromPNG: png, width: width, quality: quality), thumbnail: nil)
     }
     func runnerState() -> RunnerState { .running }
     func restartRunner() {}
