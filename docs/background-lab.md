@@ -66,7 +66,7 @@ Foreground app changes during the background steps: 0.
 - **Approvals.** A step that the existing rules flag waits for the owner's approval on the card, the Live Activity and the notification before anything is sent. This covers payments, deletions, calls, messages, guarded apps and controls with no readable text.
 - **Indicator.** Each step shows on the Live Activity ("Read an app in the background", "Act in an app in the background"). Settings shows the app in use.
 - **Stop.** Stop, Turn Off, a task ending and the switch going off all end the session. Every later action needs a new look.
-- **Outside agents.** The tool is never listed over Poki MCP. A `tools/call` for it gets the same answer as any tool that does not exist.
+- **Outside agents.** The tool is never listed over Poki MCP. A `tools/call` for it gets the same answer as any tool that does not exist. A task an outside agent hands to Poki through `ask_poki` does not get the tool either, so only the owner's own chat can use it.
 - **Logs.** The app log records the op, its status and its duration. It never records labels, values or typed text.
 
 ## First iPhone check

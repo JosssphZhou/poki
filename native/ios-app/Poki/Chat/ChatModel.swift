@@ -1168,7 +1168,7 @@ final class ChatModel {
                           tools: Harness.toolSpecs(inSplitView: inSplitView, includeScreenHistory: true,
                                                    includeMemoryAttribution: true,
                                                    includeAskUser: asks && !inSplitView,
-                                                   includeBackground: true,
+                                                   includeBackground: kind == .poki,
                                                    resultCardMode: .all),
                           inSplitView: inSplitView, carrying: changedWorkspace ? [] : loop?.messages ?? []) { [weak self] call in
             guard let self else { return PokiCore.ToolAnswer(text: "Task stopped. Action not executed.", jpeg: nil, isError: true) }
@@ -1518,6 +1518,7 @@ final class ChatModel {
                                              includeCountedScrollReply: kind == .poki && messageScroll != nil,
                                              includePersonalContext: SensesContext.offered,
                                              includeAskUser: taskAsks,
+                                             includeBackground: kind == .poki && BackgroundLabSwitch.shared.isOn,
                                              resultCardMode: taskResultCardMode)
             do {
                 turn = try await client.next(instructions: Harness.historyInstructions(instructions, allowed: HistoryCapture.agentQueryAllowed),
@@ -1851,6 +1852,8 @@ final class ChatModel {
             }
             return response
         case PokiCore.backgroundToolName:
+            // The owner's own chat only: a task an outside agent handed over (ask_poki) has no background tool.
+            guard kind == .poki else { return PokiCore.ToolAnswer(text: "unknown tool background. Use look and do.", jpeg: nil, isError: true) }
             if let refusal = selectRoute(.app) { return refusal }
             let answer = await app.runTool(call.name, arguments: call.arguments, localTask: localTask)
             if answer.text.hasPrefix("background_unavailable") { BackgroundLab.shared.markUnavailable() }
