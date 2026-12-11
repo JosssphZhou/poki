@@ -3707,3 +3707,41 @@ static NSString *PKDaemonReply(NSTimeInterval seconds, void (^send)(void (^)(NSE
 }
 
 @end
+
+// Background Lab (PKBackground.m): the session and AX client Poki already holds, an app's tree by pid
+// whether or not it is in front, and the pid Poki saw for a bundle in this session's front-app reads.
+@implementation PKInProcess (Background)
+- (nullable id)backgroundSessionCode:(NSString **)code {
+    PKOutcome *refused;
+    uint64_t generation = 0;
+    id session = [self current:&generation outcome:&refused];
+    if (!session && code) *code = refused.code ?: @"no_session";
+    return session;
+}
+- (int)backgroundPIDForBundle:(NSString *)bundle {
+    int found = 0;
+    @synchronized (self) {
+        if (_bundleGeneration != _sessions.generation) return 0;
+        for (NSNumber *pid in _bundleByPID) if ([_bundleByPID[pid] isEqualToString:bundle] && pid.intValue > found) found = pid.intValue;
+    }
+    return found;
+}
+- (nullable id)backgroundSnapshotForPID:(int)pid code:(NSString **)code {
+    PKOutcome *refused;
+    uint64_t generation = 0;
+    id session = [self current:&generation outcome:&refused];
+    if (!session) { if (code) *code = refused.code ?: @"no_session"; return nil; }
+    id ax = [self accessibilityFor:generation];
+    Class elementClass = NSClassFromString(@"XCAccessibilityElement");
+    SEL make = NSSelectorFromString(@"elementWithProcessIdentifier:");
+    if (![elementClass respondsToSelector:make]) { if (code) *code = @"no_element_api"; return nil; }
+    id element = ((id (*)(id, SEL, int))objc_msgSend)(elementClass, make, pid);
+    return PKRequestSnapshotWithin(10, ax, element, 64, 2000, code);
+}
+- (nullable id)backgroundAccessibility {
+    PKOutcome *refused;
+    uint64_t generation = 0;
+    id session = [self current:&generation outcome:&refused];
+    return session ? [self accessibilityFor:generation] : nil;
+}
+@end

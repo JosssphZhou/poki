@@ -416,6 +416,9 @@ final class PiLoop {
                     messages.append(.system(SystemMessage(content: .text(""), toolsRemoved: [ToolReference(name: "screen_history")])))
                 }
                 messages = Self.withoutRevokedPersonalContext(messages, offered: SensesContext.offeredNow)
+                if !BackgroundLabSwitch.shared.isOn, getCurrentTools(messages).contains(where: { $0.name == PokiCore.backgroundToolName }) {
+                    messages.append(.system(SystemMessage(content: .text(""), toolsRemoved: [ToolReference(name: PokiCore.backgroundToolName)])))
+                }
                 var options = options
                 if let endpoint { options.httpClient = endpoint }
                 if provider == .custom {
@@ -666,6 +669,7 @@ final class PiLoop {
             }
             if tool.name == "screen_history", !allowed { return nil }
             if tool.name == SensesContext.name, !SensesContext.offeredNow { return nil }
+            if tool.name == PokiCore.backgroundToolName, !BackgroundLabSwitch.shared.isOn { return nil }
             if tool.name == "get_screenshot", resultCardMode == .none { return nil }
             if tool.name == "count_messages", !includeCountedScroll { return nil }
             if tool.name == Harness.countedScrollReplyTool, !(includeCountedScroll && includeCountedScrollReply) { return nil }

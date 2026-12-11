@@ -157,6 +157,8 @@ final class InProcessWDA: DirectAutomationTransport, @unchecked Sendable {
                 return ["sessionId": .string("inprocess-\(self.native.generation())")]
             },
             "DELETE /session": { _, _ in .null },
+            // Background Lab: a read or one semantic action in an app behind the one in front.
+            "POST /poki/background": { body, _ in BackgroundRoute.answer(body) },
             "POST /poki/pane": { [unowned self] body, _ in
                 guard let side = body?["side"]?.string, ["left", "right", "auto"].contains(side) else {
                     throw Refusal("invalid argument", "pane must be left, right, or auto")

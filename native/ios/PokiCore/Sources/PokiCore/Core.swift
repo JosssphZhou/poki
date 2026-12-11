@@ -72,6 +72,12 @@ public struct CoreConfig: Sendable {
     /// host turns it off (the app's Testing Options).
     public var quickRead: @Sendable () -> Bool = { true }
     public var screenHistory: ScreenHistorySource?
+    /// Background Lab: the in-app chat's background tool works only while this answers true. Read at
+    /// each call. Nil (off) unless the host's off-by-default switch is wired in.
+    public var background: (@Sendable () -> Bool)?
+    /// Background Lab: the host's session number, read when a background request is created and sent
+    /// with it, so the phone runs it only in the session that made it.
+    public var backgroundSession: (@Sendable () -> Int)?
 
     public init(runnerURL: URL = URL(string: "http://127.0.0.1:8100")!, sensitive: SensitivityRules = SensitivityRules(), approvalWait: Double = 115, toolDeadline: Double = 25, actionCap: Double = 6, readTimeout: Double = 4, busyWait: Double = 2, runnerWait: Double = 15, treeFormat: String = "xml", ownApps: [String] = ["nz.zheha.poki"], accessibilityDeadline: Double = 2, taskGap: Double = 300, humanize: Bool? = nil, screenHistory: ScreenHistorySource? = nil) {
         self.accessibilityDeadline = accessibilityDeadline
@@ -417,7 +423,16 @@ public final class PokiCore: @unchecked Sendable {
     let approvals: Approvals
     private let continuation: AsyncStream<CoreEvent>.Continuation
     public let events: AsyncStream<CoreEvent>
-    private let gate = Gate()
+    let gate = Gate()
+    /// Background Lab: the elements of each app's latest background look, by number, so that an action
+    /// is checked against the policy and the approval rules before anything is sent.
+    let backgroundLooks = LockedBox<[String: [Int: BackgroundTarget]]>([:])
+    /// Background Lab: changes when a background session ends. A request made under an earlier one sends nothing.
+    let backgroundEpoch = LockedBox(0)
+    /// Background Lab: the approval a background request is waiting on, withdrawn when its session ends.
+    let backgroundApprovalID = LockedBox<String?>(nil)
+    /// Background Lab: why this iPhone answered that it cannot do background steps, until the session ends.
+    let backgroundUnsupported = LockedBox<String?>(nil)
     private var itemPictureSources = ItemPictureSources()
     private let taskScreenshots = TaskScreenshotStore()
     private let sessions = LockedBox<Set<String>>([])
@@ -442,7 +457,7 @@ public final class PokiCore: @unchecked Sendable {
 
     /// Replaces the app's tools (none: only look, do, skills and status are listed).
     public func setHostTools(_ tools: [HostTool]) {
-        let own: Set<String> = ["look", "do", "skills", "routines", "status", "screen_history"]
+        let own: Set<String> = ["look", "do", "skills", "routines", "status", "screen_history", Self.backgroundToolName]
         hostTools.value = tools.filter { !own.contains($0.name) }
     }
     /// Told when an MCP client's session starts or ends.
@@ -811,15 +826,19 @@ public final class PokiCore: @unchecked Sendable {
     /// The tools as MCP lists them (name, description, inputSchema), as a JSON array, and the
     /// instructions MCP clients get, for a model loop inside the app.
     public static var toolCatalogJSON: String { toolCatalogJSON(includeScreenHistory: false) }
-    public static func toolCatalogJSON(includeScreenHistory: Bool) -> String {
-        JSON.array(includeScreenHistory ? tools + [screenHistoryTool] : tools).serialized()
+    public static func toolCatalogJSON(includeScreenHistory: Bool, includeBackground: Bool = false) -> String {
+        JSON.array((includeScreenHistory ? tools + [screenHistoryTool] : tools) + (includeBackground ? [backgroundTool] : [])).serialized()
     }
     public static var toolInstructions: String { toolInstructions(includeScreenHistory: false) }
-    public static func toolInstructions(includeScreenHistory: Bool) -> String {
-        includeScreenHistory ? instructions + " " + screenHistoryInstructions : instructions
+    public static func toolInstructions(includeScreenHistory: Bool, includeBackground: Bool = false) -> String {
+        (includeScreenHistory ? instructions + " " + screenHistoryInstructions : instructions) + (includeBackground ? " " + backgroundInstructions : "")
     }
     var isScreenHistoryEnabled: Bool { config.screenHistory?.isEnabled() == true }
     var listedTools: [JSON] { isScreenHistoryEnabled ? Self.tools + [Self.screenHistoryTool] : Self.tools }
+
+    func unknownTool(_ name: String) -> ToolResult {
+        ToolResult(text: "unknown tool \(name); the tools are \((listedTools.compactMap { $0["name"]?.string } + hostTools.value.map(\.name)).joined(separator: ", "))", jpeg: nil, isError: true)
+    }
 
     /// A cancelled call answers at once, while the action it had sent may still be running on the
     /// phone. True once the runner is through with it, false if it is not within `timeout`.
@@ -893,6 +912,7 @@ public final class PokiCore: @unchecked Sendable {
         if name == "status" { return status() }
         guard !PhoneOperationCancellation.stopped else { return Computer.stoppedResult }
         if name == "screen_history" { return await screenHistoryCall(args, answerBy: answerBy) }
+        if name == Self.backgroundToolName { return await backgroundCall(args, local: local) }
         if name == "get_screenshot", local, !byOwnersVoice {
             guard let id = args["screenshot_id"]?.string, !id.isEmpty, let localTask else {
                 return ToolResult(text: "Use a screenshot_id from this task.", jpeg: nil, isError: true)
@@ -917,7 +937,7 @@ public final class PokiCore: @unchecked Sendable {
             computer.lastCallTook = now() - received
             return result
         }
-        guard name == "look" || name == "do" else { return ToolResult(text: "unknown tool \(name); the tools are \((listedTools.compactMap { $0["name"]?.string } + hostTools.value.map(\.name)).joined(separator: ", "))", jpeg: nil, isError: true) }
+        guard name == "look" || name == "do" else { return unknownTool(name) }
         let actions = args["actions"]?.array ?? []
         if name == "do", args["actions"]?.array == nil || actions.count > 20 || actions.contains(where: { $0.object == nil }) {
             return ToolResult(text: "error: actions must be an array of 0 to 20 action objects; nothing was sent.", jpeg: nil, isError: true)

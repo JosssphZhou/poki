@@ -28,7 +28,7 @@ struct SettingsView: View {
 }
 
 enum SettingsRoute: Hashable {
-    case connector(ConnectorSecret), relay, diagnostics, log, activityPreview, memory
+    case connector(ConnectorSecret), relay, diagnostics, log, activityPreview, memory, testingOptions
     /// A page under Memory: About You, an app, Recent Updates.
     case memoryPage(MemoryPage)
 }
@@ -50,6 +50,7 @@ struct SettingsDestination: View {
         case .memory: MemoryView(back: pop)
         case .memoryPage(let page): MemoryDestination(page: page)
         case .activityPreview: ActivityPreview()
+        case .testingOptions: TestingOptionsView().settingsPage()
         }
     }
 }

@@ -694,6 +694,8 @@ struct RootView: View {
             openDetails([DetailsRoute.agents])
         case "debug":
             openDetails([DetailsRoute.advanced, SettingsRoute.diagnostics])
+        case "testing":
+            openDetails([DetailsRoute.advanced, SettingsRoute.testingOptions])
         case "activity":
             openDetails([DetailsRoute.advanced, SettingsRoute.diagnostics, SettingsRoute.activityPreview])
         case "connector":

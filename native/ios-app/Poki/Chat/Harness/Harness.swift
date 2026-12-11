@@ -139,8 +139,8 @@ enum Harness {
     private static let externalFinishToolClause = " finish: true on the do that completes the owner's task (actions may be empty): after the actions and the read, the phone goes back to the app the task began in, where the owner asked, so they see your reply there; leave it off while more steps follow."
     private static let externalFinishAppReleaseClause = " or finish"
 
-    nonisolated static func chatToolInstructions(includeScreenHistory: Bool) -> String {
-        PokiCore.toolInstructions(includeScreenHistory: includeScreenHistory)
+    nonisolated static func chatToolInstructions(includeScreenHistory: Bool, includeBackground: Bool = BackgroundLabSwitch.shared.isOn) -> String {
+        PokiCore.toolInstructions(includeScreenHistory: includeScreenHistory, includeBackground: includeBackground)
             .replacingOccurrences(of: externalFinishInstruction, with: "")
     }
 
@@ -392,6 +392,7 @@ enum Harness {
                           includeCountedScrollReply: Bool = true,
                           includePersonalContext: Bool = true,
                           includeAskUser: Bool = false,
+                          includeBackground: Bool = BackgroundLabSwitch.shared.isOn,
                           resultCardMode: ResultCardMode = .all) -> [ToolSpec] {
         let senses = includePersonalContext ? [SensesContext.spec] : []
         let taskTools = Self.taskTools(includeCountedScroll: includeCountedScroll,
@@ -402,7 +403,9 @@ enum Harness {
             let webTools = includeMemoryAttribution ? WebTools.specs.map(withActionMemoryIDs) : WebTools.specs
             let extra = resultCardMode == .none ? [findApp] : [findApp, getScreenshot]
             // Screen History reaches Poki's chat through personal_context only (SensesContext).
-            return catalogTools(includeScreenHistory: false, includeMemoryAttribution: includeMemoryAttribution) + extra + webTools + senses + [hideLiveActivity] + taskTools
+            // Background Lab's tool only while its switch is on, and never in Split View.
+            let background = includeBackground ? [backgroundSpec] : []
+            return catalogTools(includeScreenHistory: false, includeMemoryAttribution: includeMemoryAttribution) + background + extra + webTools + senses + [hideLiveActivity] + taskTools
         }
         return [
             ToolSpec(name: "look", description: "Read the app, numbered UI elements and screenshot of the left or right pane. Select a pane explicitly when you first read and whenever moving between apps. Points use the selected screenshot’s own coordinates.",
@@ -419,6 +422,13 @@ enum Harness {
         _ = allowed
         return text.replacingOccurrences(of: PokiCore.screenHistoryInstructions, with: "")
     }
+
+    /// Background Lab's tool, as PokiCore describes it.
+    static let backgroundSpec: ToolSpec = {
+        let json = PokiCore.backgroundTool
+        let schema = (json["inputSchema"]?.serialized().data(using: .utf8)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+        return ToolSpec(name: PokiCore.backgroundToolName, description: json["description"]?.string ?? "", schema: schema)
+    }()
 
     /// PokiCore's catalog: look, do and status.
     static let phoneTools: [ToolSpec] = catalogTools(includeScreenHistory: false, includeMemoryAttribution: true)
