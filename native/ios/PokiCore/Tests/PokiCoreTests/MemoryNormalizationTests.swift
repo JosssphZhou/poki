@@ -31,6 +31,15 @@ final class MemoryNormalizationTests: XCTestCase {
         XCTAssertEqual(reopened.page("test.app"), original)
     }
 
+    func testPageUsesTheSameCaseComparisonAsExistingLineLookup() throws {
+        let store = SkillStore(url: nil)
+        store.writePage(app: nil, text: "Straße", by: SkillStore.owner)
+        let original = try XCTUnwrap(store.page(nil)?.lines.first)
+
+        store.writePage(app: nil, text: "Straße\nSTRASSE", by: "Poki")
+        XCTAssertEqual(store.page(nil)?.lines, [original])
+    }
+
     func testRememberReusesTheStoredPrefixAndKeepsTheOriginalMetadata() throws {
         let store = SkillStore(url: nil)
         let prefix = String(repeating: "é", count: SkillStore.maxNoteLength)

@@ -73,7 +73,7 @@ public struct MemoryPage: Codable, Equatable, Sendable {
             for mark in ["- ", "* ", "• ", "· "] where line.hasPrefix(mark) { line = String(line.dropFirst(mark.count)) }
             line = line.trimmingCharacters(in: .whitespaces)
             line = String(line.prefix(limit))
-            guard !line.isEmpty, seen.insert(line.lowercased()).inserted else { return nil }
+            guard !line.isEmpty, seen.insert(line.folding(options: .caseInsensitive, locale: nil)).inserted else { return nil }
             return line
         }
     }
