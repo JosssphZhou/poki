@@ -13,6 +13,25 @@ private final class DirectVoiceTimingStub: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class PhoneTimingBridgeStub: URLProtocol {
+    static let address = "http://voice-phone-timing.test/voice/0123456789abcdef"
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host() == "voice-phone-timing.test"
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let token = request.url?.lastPathComponent == "token"
+        let body = token
+            ? #"{"value":"ek_phone_timing","model":"gpt-realtime","local_tools":["get_ios_version","look","open_app","do"]}"#
+            : #"{"error":"unexpected fixture request"}"#
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: token ? 200 : 500,
+                           httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 private final class MacToolsBridgeStub: URLProtocol {
     static let address = "http://voice-mac-tools-timing.test/voice/0123456789abcdef"
     private static let lock = NSLock()
@@ -86,12 +105,14 @@ final class VoiceTurnTimingTests: XCTestCase {
         VoiceDirect.setEnabled(false, in: storage.storage)
         AppLog.shared.clear()
         URLProtocol.registerClass(BridgeStub.self)
+        URLProtocol.registerClass(PhoneTimingBridgeStub.self)
         URLProtocol.registerClass(DirectVoiceTimingStub.self)
         URLProtocol.registerClass(MacToolsBridgeStub.self)
         MacToolsBridgeStub.reset()
     }
 
     override func tearDownWithError() throws {
+        URLProtocol.unregisterClass(PhoneTimingBridgeStub.self)
         URLProtocol.unregisterClass(BridgeStub.self)
         URLProtocol.unregisterClass(DirectVoiceTimingStub.self)
         URLProtocol.unregisterClass(MacToolsBridgeStub.self)
@@ -327,7 +348,7 @@ final class VoiceTurnTimingTests: XCTestCase {
     func testPhoneCalculatorTarget7RejectsUnconfirmedTouchAndWrongScreen9() async throws {
         let time = FakeTime()
         var step = 0
-        let h = await startMutedSession(time: time, phoneTool: { _, _ in
+        let h = await startMutedSession(bridge: PhoneTimingBridgeStub.address, time: time, phoneTool: { _, _ in
             step += 1
             await time.clock.sleep(.milliseconds(50))
             switch step {
@@ -397,7 +418,7 @@ final class VoiceTurnTimingTests: XCTestCase {
     func testPhoneSettingsEntryDoesNotConfirmBatteryPageUntilItsTitleIsRead() async throws {
         let time = FakeTime()
         var step = 0
-        let h = await startMutedSession(time: time, phoneTool: { _, _ in
+        let h = await startMutedSession(bridge: PhoneTimingBridgeStub.address, time: time, phoneTool: { _, _ in
             step += 1
             await time.clock.sleep(.milliseconds(50))
             let title = step < 3 ? "Settings" : "Battery"
@@ -416,7 +437,7 @@ final class VoiceTurnTimingTests: XCTestCase {
         defer { h.voice.stop() }
         sayAndTranscribe("Open battery settings", on: h)
 
-        for (index, name, args) in [(1, "open_app", #"{"page":"battery"}"#), (2, "look", "{}"), (3, "look", "{}"), (4, "look", "{}")] {
+        for (index, name, args) in [(1, "open_app", #"{"app":"Settings","page":"battery"}"#), (2, "look", "{}"), (3, "look", "{}"), (4, "look", "{}")] {
             await time.advance(0.05)
             h.link.playToolCall("battery-\(index)", name, arguments: args, responseID: "battery-\(index)")
             await time.advance(0.05)
@@ -424,6 +445,9 @@ final class VoiceTurnTimingTests: XCTestCase {
             if index < 3 { XCTAssertNil(h.voice.clock.targetConfirmed, "the Battery entry on Settings must not confirm entering Battery") }
             else { XCTAssertNotNil(h.voice.clock.targetConfirmed, "the Battery page title confirms the target after the action") }
         }
+        XCTAssertEqual(step, 4, "The launch and all three reads must use the local phone fixture")
+        XCTAssertEqual(h.voice.clock.entryRoute, .voiceBridge)
+        XCTAssertEqual(h.voice.clock.actionHost, .phoneLocal)
         XCTAssertEqual(timingLines().filter { $0.contains("event=first_effective_action") }.count, 1)
         XCTAssertEqual(timingLines().filter { $0.contains("event=target_confirmed") }.count, 1)
     }
