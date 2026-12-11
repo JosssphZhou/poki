@@ -620,5 +620,18 @@
       "ko": "소셜 미디어에서 Poki를 알려 새로운 사용자를 끌어들였습니다.",
       "es": "Dio a conocer Poki en las redes sociales y atrajo a nuevos usuarios."
     }
+  },
+  "ImSingee": {
+    "status": "counted",
+    "categories": [
+      "code"
+    ],
+    "basis": [
+      "#791"
+    ],
+    "summary": "Added GPT-6.2 Astra to the OpenRouter model list in #791.",
+    "lines": {
+      "en": "Added GPT-6.2 Astra to the OpenRouter model list in #791."
+    }
   }
 }
