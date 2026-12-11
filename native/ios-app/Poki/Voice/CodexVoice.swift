@@ -46,6 +46,7 @@ final class CodexVoice: SubscriptionVoice {
 
     typealias JSON = [String: Any]
     private struct Pending {
+        let id: UUID
         let continuation: CheckedContinuation<JSON, any Error>
         let timeout: Task<Void, Never>
     }
@@ -287,14 +288,27 @@ final class CodexVoice: SubscriptionVoice {
     }
 
     private func awaitMessage(_ key: String, timeout: Duration, send request: (() -> Bool)? = nil) async throws -> JSON {
+        try Task.checkCancellation()
         if let answer = completed.removeValue(forKey: key) { return try answer.get() }
-        return try await withCheckedThrowingContinuation { continuation in
-            let deadline = Task { [weak self] in
-                do { try await Task.sleep(for: timeout) } catch { return }
-                self?.finish(key, .failure(Failure.timedOut))
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let deadline = Task { [weak self] in
+                    do { try await Task.sleep(for: timeout) } catch { return }
+                    self?.finish(key, .failure(Failure.timedOut))
+                }
+                pending[key] = Pending(id: id, continuation: continuation, timeout: deadline)
+                if let request, !request() { finish(key, .failure(Failure.unavailable)) }
             }
-            pending[key] = Pending(continuation: continuation, timeout: deadline)
-            if let request, !request() { finish(key, .failure(Failure.unavailable)) }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, self.pending[key]?.id == id else { return }
+                self.finish(key, .failure(CancellationError()))
+            }
         }
     }
 
