@@ -212,6 +212,8 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
     private(set) var sent: [[String: Any]] = []
     private(set) var liveAnswer: String?
     private(set) var remoteVolume = 1.0
+    @MainActor private(set) var microphoneMuted = false
+    @MainActor var sentMicrophoneAudio = false
     @MainActor var remoteSpeech = false
     @MainActor var failNetworkPath = false
     var failSend = false
@@ -273,6 +275,8 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
         return true
     }
 
+    @MainActor func setMicrophoneMuted(_ muted: Bool) { microphoneMuted = muted }
+    @MainActor func sentMicrophoneAudioSource() async -> VoiceLaunchTiming.InputReadySource? { sentMicrophoneAudio ? .webRTC : nil }
     func setRemoteVolume(_ value: Double) { remoteVolume = value }
     func hasRemoteSpeech() async -> Bool { await MainActor.run { remoteSpeech } }
     func diagnose(_ write: @escaping @MainActor (String) -> Void) {}

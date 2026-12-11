@@ -326,6 +326,7 @@ final class TalkRehearsal: VoiceConnection, @unchecked Sendable {
     }
 
     func hasRemoteSpeech() async -> Bool { false }
+    @MainActor func setMicrophoneMuted(_ muted: Bool) {}
 
     func setRemoteVolume(_ value: Double) {
         if Self.behaviors {

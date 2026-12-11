@@ -512,6 +512,11 @@ struct VoiceClock {
 @MainActor
 @Observable
 final class VoiceModel {
+    struct CallMicrophone {
+        let callID = UUID()
+        var isMuted = false
+    }
+
     private(set) var bridge: VoiceBridge?
     private(set) var phase = VoicePhase.off
     private(set) var needsChatGPTSignIn = false
@@ -530,6 +535,28 @@ final class VoiceModel {
     #endif
     /// Model audio off: for silent test runs. Speech is still transcribed into `lines`.
     var muted = false { didSet { link?.setRemoteVolume(muted || quietMode || liveSpeechStopped || liveCloseTimeout != nil ? 0 : 1) } }
+    private(set) var microphone: CallMicrophone?
+
+    @discardableResult
+    func setMicrophoneMuted(_ muted: Bool, callID: UUID) -> Bool {
+        guard let microphone, microphone.callID == callID else {
+            log.add("voice", "Ignored microphone mute for call \(callID): the call is no longer active")
+            return false
+        }
+        guard microphone.isMuted != muted else { return true }
+        self.microphone?.isMuted = muted
+        link?.setMicrophoneMuted(muted)
+        log.add("voice", "Microphone \(muted ? "muted" : "unmuted") for call \(callID), session \(session)")
+        return true
+    }
+
+    @discardableResult
+    func toggleMicrophoneMute() -> Bool? {
+        guard let microphone else { return nil }
+        let muted = !microphone.isMuted
+        setMicrophoneMuted(muted, callID: microphone.callID)
+        return muted
+    }
     /// The last measured turn: from the end of speech to the first audio of the answer that carries a tool result.
     private(set) var lastTurnMS: Int?
     /// Timestamps of the current turn, from the end of the person's speech.
@@ -883,6 +910,8 @@ final class VoiceModel {
     /// The server opened this session: it takes events now.
     private var ready = false
     private var session = 0
+    @ObservationIgnored private var awaitingFirstLaunchUtterance: PokiEntry.Request?
+    @ObservationIgnored private var inputReadyWatch: Task<Void, Never>?
     private var activeResponse: String?
     private var wantsResponse = false
     private var manualRealtimeTurns = false
@@ -1046,6 +1075,7 @@ final class VoiceModel {
     /// while AirPods switch to their microphone) the button and the bar already show it, and a second
     /// tap ends it instead of starting another one.
     var isOn: Bool { liveCloseTimeout == nil && (link != nil || dictation != nil || openingDictation != nil || isConnecting) }
+    var activeEntrySession: Int? { isOn ? session : nil }
     private var isConnecting: Bool { if case .connecting = phase { return true }; return false }
 
     /// Voice can start: the OpenAI key on this iPhone (Realtime, no bridge), the Mac's voice bridge, or
@@ -1224,31 +1254,44 @@ final class VoiceModel {
     func start(microphone: Bool = true, captureOpening: Bool = false,
                backgroundRecordingGrant grant: BackgroundRecordingGrant? = nil,
                presentSpeechPermission: SpeechPermissionPresenter = { request in await request() },
-               onSessionClaimed: (@MainActor (Int) -> Bool)? = nil) async -> Int? {
+               onSessionClaimed: (@MainActor (Int) -> Bool)? = nil,
+               admitEntry: (() -> PokiEntry.Request?)? = nil) async -> Int? {
         guard !Task.isCancelled else { return nil }
         var expectedSessionAfterClose: Int?
         if liveCloseTimeout != nil {
             expectedSessionAfterClose = session + 1
             await waitForLiveClose()
         }
-        guard !Task.isCancelled, liveCloseTimeout == nil, !isOn else { return nil }
+        guard !Task.isCancelled, liveCloseTimeout == nil else { return nil }
         if let expectedSessionAfterClose, session != expectedSessionAfterClose {
+            if let admitEntry { _ = admitEntry() }
             return nil
         }
+        let request = admitEntry?()
+        if admitEntry != nil, request == nil { return nil }
+        guard !isOn else { return nil }
         let nextSession = session + 1
         if let onSessionClaimed, !onSessionClaimed(nextSession) {
             return nil
         }
+        let account = VoiceDirect.account(in: storage)
+        let key = VoiceDirect.apiKey(for: account, storage: storage)
+        let wantsSubscription = usesChatGPTSubscription && microphone && !rehearsing
         phase = .connecting
         needsChatGPTSignIn = false
         sessionEntryRoute = nil
         sessionVoiceHost = nil
         session = nextSession
+        PokiEntry.shared.advanceEpoch()
         let number = session
         if let grant {
             backgroundRecordingGrant = (grant, number)
         }
         openingSpeechAuthorized = false
+        if wantsSubscription || key != nil || bridge != nil || rehearsing {
+            awaitingFirstLaunchUtterance = request
+            request?.record(.started, reason: "newTalk", session: number)
+        }
         func isStillActive() -> Bool {
             guard number == session else { return false }
             guard Task.isCancelled else { return true }
@@ -1263,9 +1306,6 @@ final class VoiceModel {
         let context = microphone ? await recentAppAudio() : nil
         guard isStillActive() else { return nil }
         appAudio = context
-        let account = VoiceDirect.account(in: storage)
-        let key = VoiceDirect.apiKey(for: account, storage: storage)
-        let wantsSubscription = usesChatGPTSubscription && microphone && !rehearsing
         let subscription = wantsSubscription && appAudio == nil
         let entryRoute = VoiceEntryRoute.resolve(
             usesChatGPTSubscription: usesChatGPTSubscription,
@@ -1290,10 +1330,13 @@ final class VoiceModel {
                 guard isStillActive() else { return nil }
             } else {
                 appAudio = nil
+                awaitingFirstLaunchUtterance = nil
                 setLost(wantsSubscription ? VoiceError.appAudioNeedsKeyOrBridge.words : VoiceError.noBridge.words, session: number)
+                PokiEntry.shared.advanceEpoch()
             }
             return number
         }
+        self.microphone = microphone ? CallMicrophone() : nil
         let bridge = self.bridge
         func configuration(macSnapshot: MacForwardSessionSnapshot) async throws -> VoiceBridge.Token {
             if rehearsing { return macForwardRehearsalToken(macTools: macSnapshot) }
@@ -1371,6 +1414,7 @@ final class VoiceModel {
         }
         func connect(_ link: VoiceConnection, _ token: VoiceBridge.Token, macSnapshot: MacForwardSessionSnapshot, direct: Bool) async throws {
             macForward.activateSession(macSnapshot)
+            link.setMicrophoneMuted(self.microphone?.isMuted ?? false)
             usesLive = token.live == true
             localTools = Set(token.local_tools)
             let mode = resolveStartupMode(for: token)
@@ -1500,6 +1544,10 @@ final class VoiceModel {
             watchForStall(session: number)
             link.setRemoteVolume(muted || quietMode || liveSpeechStopped ? 0 : 1)
             if usesLive { watchLivePlayback(link, session: number) }
+            if let request {
+                request.recordStage(.transportConnected, session: number)
+                if microphone, !rehearsing { watchForInputReady(link, request: request, session: number) }
+            }
             return number
         } catch {
             // Ended while connecting: stop() already put everything back.
@@ -1525,7 +1573,11 @@ final class VoiceModel {
             }
             transcript = nil
             appAudio = nil
+            self.microphone = nil
             _ = releaseOpeningCapture(session: number)
+            awaitingFirstLaunchUtterance = nil
+            inputReadyWatch?.cancel()
+            inputReadyWatch = nil
             if subscription {
                 endSession()
             } else {
@@ -1536,8 +1588,29 @@ final class VoiceModel {
             }
             setLost(captureOpening ? Self.openingAudioUnsent : VoiceError.reason(for: error), session: number)
             needsChatGPTSignIn = error as? CodexVoice.Failure == .signIn
+            PokiEntry.shared.advanceEpoch()
             return number
         }
+    }
+
+    private func watchForInputReady(_ connection: VoiceConnection, request: PokiEntry.Request, session number: Int) {
+        inputReadyWatch?.cancel()
+        inputReadyWatch = Task { [weak self, time] in
+            while !Task.isCancelled {
+                let source = await connection.sentMicrophoneAudioSource()
+                guard !Task.isCancelled, self?.session == number, self?.link === connection, self?.isOn == true else { return }
+                if let source {
+                    request.recordStage(.inputReady, session: number, inputSource: source)
+                    return
+                }
+                await time.sleep(.milliseconds(250))
+            }
+        }
+    }
+
+    private func recordFirstLaunchUtterance(session number: Int) {
+        awaitingFirstLaunchUtterance?.recordStage(.firstUtterance, session: number)
+        awaitingFirstLaunchUtterance = nil
     }
 
     private static var openingAudioUnsent: String {
@@ -1576,6 +1649,7 @@ final class VoiceModel {
         endVoiceConnection()
         session += 1
         setLost(Self.openingAudioUnsent, session: number)
+        PokiEntry.shared.advanceEpoch()
         return false
     }
 
@@ -1595,6 +1669,7 @@ final class VoiceModel {
             session += 1
             let note = Self.openingUncertainAfterAction
             setLost(note, session: number)
+            PokiEntry.shared.advanceEpoch()
             lines.append(VoiceLine(role: .note, text: note))
             endTranscript()
             return true
@@ -1622,7 +1697,10 @@ final class VoiceModel {
             openingDictation = Task { [weak self] in
                 guard let self else { return }
                 defer {
-                    if session == number { openingDictation = nil }
+                    if session == number {
+                        openingDictation = nil
+                        PokiEntry.shared.advanceEpoch()
+                    }
                 }
                 await openingSpeech.announce(Self.openingSpeechUnavailable)
                 if session == number { setLost(Self.openingSpeechUnavailable, session: number) }
@@ -1638,6 +1716,7 @@ final class VoiceModel {
                 if session == number {
                     openingDictation = nil
                     waitsForOpeningDictation = false
+                    PokiEntry.shared.advanceEpoch()
                 }
             }
             let deadline = Task { [time, weak audio = capture.controller] in
@@ -1758,6 +1837,8 @@ final class VoiceModel {
     /// Ends the conversation. Calls already running keep running; the next session hears how they ended.
     func stop() {
         guard liveCloseTimeout == nil else { return }
+        PokiEntry.shared.advanceEpoch()
+        microphone = nil
         releaseOpeningCapture(session: session)
         if let dictation {
             dictation.cancel()
@@ -1819,6 +1900,7 @@ final class VoiceModel {
     }
 
     private func endVoiceConnection() {
+        microphone = nil
         if usesCodexLive {
             codex.stop()
             usesCodexLive = false
@@ -1832,6 +1914,9 @@ final class VoiceModel {
         usesLocalDelegation = false
         localDelegationAccount = nil
         keepOpen()
+        inputReadyWatch?.cancel()
+        inputReadyWatch = nil
+        awaitingFirstLaunchUtterance = nil
         openingTiming = nil
         livePlayback?.cancel()
         livePlayback = nil
@@ -2238,6 +2323,7 @@ final class VoiceModel {
         guard number == session, !Task.isCancelled else { return }
         guard allowed else {
             setLost(AppLocalization.text(LocalizedStringResource("Poki needs the microphone and speech recognition: allow them in Settings › Poki.")), session: number)
+            PokiEntry.shared.advanceEpoch()
             return
         }
         let dictation = Dictation()
@@ -2260,6 +2346,7 @@ final class VoiceModel {
             holdingMicrophone = false
             log.add("voice", VoiceBehaviorSpec.startupLogLine(templateVersion: VoiceBehaviorSpec.version, mode: .dictation, commitState: .failed, errorCode: Self.startupErrorCode(for: error)))
             setLost(VoiceError.reason(for: error), session: number ?? session)
+            PokiEntry.shared.advanceEpoch()
         }
     }
 
@@ -2367,6 +2454,7 @@ final class VoiceModel {
         }
         if !confirmed, allowOpeningDictation, startOpeningDictation() { return }
         if usesLive && ready { logLiveClose(reason, confirmed: confirmed) }
+        PokiEntry.shared.advanceEpoch()
         endSession()
         session += 1
         setLost(lostMessage ?? TalkState.connectionLost, session: number)
@@ -2470,6 +2558,7 @@ final class VoiceModel {
             lastActivity = time.now()
             keepOpen()
             phase = .hearing
+            if delta.contains(where: { !$0.isWhitespace }) { recordFirstLaunchUtterance(session: number) }
             if appAudio == nil, deltaSource.isInstructional, !delta.isEmpty {
                 let itemID: String
                 if let existing = activeCodexPartialItemID {
@@ -2514,6 +2603,7 @@ final class VoiceModel {
                         endIfDone()
                     }
                 }
+                if text.contains(where: { !$0.isWhitespace }) { recordFirstLaunchUtterance(session: number) }
                 switch intent {
                 case .nonOwner(let nonOwner):
                     if !codexBusy { codexTurnDisposition = .nonOwner(nonOwner) }
@@ -2646,6 +2736,7 @@ final class VoiceModel {
                     endIfDone()
                     return
                 }
+                if text.contains(where: { !$0.isWhitespace }) { recordFirstLaunchUtterance(session: number) }
                 let explicitSource = VoiceBehaviorClassifier.explicitSource(from: event)
                 appendLiveSpeech(text, audio: audio, itemID: itemID, explicitSource: explicitSource)
                 if let tag = event["source"] as? String {
@@ -2860,6 +2951,7 @@ final class VoiceModel {
                 if !effectiveSource.isInstructional, !localDelegationBusy { realtimeTurnDisposition = .nonOwner(effectiveSource) }
                 let intent = VoiceBehaviorClassifier.classify(text: text, source: effectiveSource)
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { recordFirstLaunchUtterance(session: number) }
                 if !trimmed.isEmpty, intent != .noise { lines.append(VoiceLine(role: .you, text: trimmed)) }
                 switch intent {
                 case .command, .backchannel, .cancelTask:
@@ -3226,7 +3318,7 @@ final class VoiceModel {
         emitTiming("turn_spoken", at: start, turn: clock.turn, fields: VoiceTurnTiming.summaryFields(for: clock))
         let firstAction = clock.ms(.firstEffectiveAction).map { "\($0) ms" } ?? "none"
         let confirmed = clock.ms(.targetConfirmed).map { "\($0) ms" } ?? "none"
-        log.add("voice", "turn: end of speech to spoken result \(elapsed) ms (tool result in \(delivered) ms, first action in \(firstAction), target confirmed in \(confirmed); entry=\(clock.entryRoute?.rawValue ?? "none"), voice_host=\(clock.voiceHost?.rawValue ?? "none"), action_host=\(clock.actionHost.rawValue), observation=\(clock.observationSource.rawValue), phone_local_ms=\(clock.phoneLocalMS), mac_tools_ms=\(clock.macToolsMS), mac_tools_roundtrip_ms=\(clock.macToolsRoundtripMS))")
+        log.add("voice", "turn: end of speech to spoken result \(elapsed) ms (tool result in \(delivered) ms, first action in \(firstAction), target confirmed in \(confirmed); entry=\(clock.entryRoute?.rawValue ?? "none"), voice_host=\(clock.voiceHost?.rawValue ?? "none"), action_host=\(clock.actionHost.rawValue), observation=\(clock.observationSource.rawValue), phone_local_ms=\(clock.phoneLocalMS), mac_tools_ms=\(clock.macToolsMS), mac_tools_roundtrip_ms=\(clock.macToolsRoundtripMS)) session=\(session)")
     }
 
     private func emitTiming(_ event: String, at moment: TurnMoment, turn: Int, fields: [(String, String)]) {
