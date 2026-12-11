@@ -10616,6 +10616,38 @@
         }
       }
     },
+    "Clash iOS TestFlight 1.0.21 (247) reportedly removed local loopback. Existing YAML settings may be silently ignored.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "据上游反馈，Clash iOS TestFlight 1.0.21 (247) 已移除本地回环，现有 YAML 设置可能被静默忽略。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "據上游回報，Clash iOS TestFlight 1.0.21 (247) 已移除本機環回，現有 YAML 設定可能被靜默忽略。"
+          }
+        }
+      }
+    },
+    "Clash's current documentation says loopback-address does not work on iPhone or iPad. The old UI and YAML cannot restore it on affected builds.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clash 当前文档说明，loopback-address 在 iPhone 或 iPad 上不生效。旧版界面和 YAML 无法在受影响版本中恢复此功能。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clash 目前文件說明，loopback-address 在 iPhone 或 iPad 上不生效。舊版介面與 YAML 無法在受影響版本中恢復此功能。"
+          }
+        }
+      }
+    },
     "Claude Sonnet 5.5, your Anthropic key": {
       "localizations": {
         "zh-Hans": {
@@ -14311,6 +14343,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "更早"
+          }
+        }
+      }
+    },
+    "Earlier 1.0.20 reports cover local loopback only, not a complete Poki connection. Choose another app above for Local Connection.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "早期 1.0.20 的报告仅验证了本地回环，未验证完整的 Poki 连接。请在上方选择其他应用用于本地连接。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "早期 1.0.20 的報告僅驗證了本機環回，未驗證完整的 Poki 連線。請在上方選擇其他 App 用於本機連線。"
           }
         }
       }
@@ -21697,6 +21745,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "未能恢復本機連線"
+          }
+        }
+      }
+    },
+    "Local Connection unavailable": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地连接不可用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本機連線無法使用"
           }
         }
       }

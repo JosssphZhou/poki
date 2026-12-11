@@ -156,6 +156,8 @@ private struct LoopbackPage: View {
                     Text(verbatim: localTrouble.text)
                 } else if localReady {
                     Text("The network loopback is unavailable.")
+                } else if chosen?.install == .unavailable {
+                    Text("Local Connection unavailable")
                 } else if monitor.proxyAnswers {
                     // A proxy took 10.7.0.1 for itself: its setting is the fix, whichever app was picked.
                     Text(LoopbackMonitor.proxyHint)
@@ -240,7 +242,9 @@ private struct LoopbackPage: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: choice.name).foregroundStyle(Color(.label))
-                if choice.isInstalled {
+                if choice.install == .unavailable {
+                    Text("Local Connection unavailable").font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel))
+                } else if choice.isInstalled {
                     Text("On This iPhone").font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel))
                 } else if choice.id == LoopbackChoice.free.id {
                     Text("Free on the App Store").font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel))
@@ -255,6 +259,8 @@ private struct LoopbackPage: View {
 
     @ViewBuilder private func actions(_ choice: LoopbackChoice) -> some View {
         switch choice.install {
+        case .unavailable:
+            EmptyView()
         case .url(let url):
             Button(choice.id == "surge" ? LocalizedStringKey("Install Module") : LocalizedStringKey("Install Plugin")) { start(); UIApplication.shared.open(url) }
         case .appStore(let url):
