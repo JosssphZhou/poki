@@ -2516,6 +2516,29 @@ final class ChatHarnessTests: XCTestCase {
         restored.stop()
     }
 
+    func testContinuationPickerRejectsInvalidSignedAndOverflowingChoices() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let sessions = ["Check the settings", "Organize the photos"].enumerated().map { index, text in
+            SavedSession(id: "choice-\(index)", kind: .poki, client: nil, title: text,
+                         started: now, updated: now, live: false, outcome: .interrupted,
+                         entries: [ChatEntry(.you(text, delivered: true))], calls: [])
+        }
+        let choices = sessions.map(\.id)
+        for input in ["-1", "-2", "-1.", "(-1)", "−1", "－1", "–1", "—1", "‑1", "- 1", "--1", "1-", String(Int.min), String(Int.max),
+                      "99999999999999999999999999", "0", "3"] {
+            switch ChatContinuation.resolve(input, current: "new", choices: choices, sessions: sessions) {
+            case .clarify(let listed): XCTAssertEqual(listed.map(\.id), choices, input)
+            case .resume, .newTask: XCTFail("Invalid choice must not select or start a task: \(input)")
+            }
+        }
+        for (input, index) in [("1", 0), ("1.", 0), ("+1", 0), ("第一个", 0), ("2", 1)] {
+            switch ChatContinuation.resolve(input, current: "new", choices: choices, sessions: sessions) {
+            case .resume(let session): XCTAssertEqual(session.id, choices[index], input)
+            case .clarify, .newTask: XCTFail("Valid choice must still select the requested task: \(input)")
+            }
+        }
+    }
+
     func testTimeQualifiedContinuationRequiresTheOwnersChoice() async throws {
         let store = SessionStore.shared
         let previous = store.sessions.filter { $0.archived == nil }.map(\.id)
