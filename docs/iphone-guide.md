@@ -103,19 +103,26 @@ You can also call Poki without opening it: press and hold the Action Button to t
 
 More limits, with test results, are in [Verification and known limits](verification.md).
 
-### Use Local Connection with Clash for iOS
+### Clash for iOS compatibility
 
-In Clash for iOS, use the settings for your active configuration.
+**Current Clash for iOS versions do not support the loopback method used by Poki Local Connection.** Clash's [current loopback documentation](https://clash.md/zh/guide/config/inbound#回环地址loopback-address) says that `tun.loopback-address` does not take effect on iPhone or iPad. Adding the YAML below or changing the old Loopback Address UI does not restore this feature on affected builds.
+
+Clash's [TestFlight announcement for **1.0.21 (247)**](https://t.me/clashbyclash/176) says that iOS/iPadOS no longer supports local loopback and ignores its configuration without an error. The [preceding announcement](https://t.me/clashbyclash/175) says the next public iOS release will also remove the feature; [#875's compatibility report](https://github.com/JosssphZhou/poki/pull/875#issuecomment-7615897382) brought this change to Poki's attention. These are upstream statements, not an independent Poki test on a physical iPhone. Do not infer support for another build from its version number alone.
+
+Choose another Local Connection app in **Poki > Settings > Setup > Local Connection**, then follow that app's instructions and check that Poki connects. This warning concerns Clash for iOS; it does not change the Clash Mi instructions below or the behavior of Clash on macOS or Apple TV.
+
+<details>
+<summary>Historical Clash iOS instructions — builds that still support local loopback only</summary>
+
+These steps are retained for older builds that actually provide this feature. They are not a workaround for builds that removed it, and are not a recommendation to downgrade.
 
 1. Open **Configuration Center** and tap the info button next to the active configuration.
-2. Open **Inbound** and tap **Loopback Address**. Clash TestFlight **1.0.20 (237)** was verified to open **Tunnel Address > Loopback Address** directly.
-3. If the row opens **VPN & Routing**, go to **Advanced > Tunnel Address > Loopback Address**. If your version has neither entry, use the YAML method below.
+2. Open **Inbound** and tap **Loopback Address**. The navigation was reported for TestFlight **1.0.20 (237)** to open **Tunnel Address > Loopback Address** directly.
+3. If the row opens **VPN & Routing**, go to **Advanced > Tunnel Address > Loopback Address**.
 4. Select **Override**, add `10.7.0.1`, and tap **Save**.
 5. Reconnect Clash and retry **Local Connection** in Poki.
 
-**Override Range / Coverage** controls the TUN routing range (`route-address`). Enter the Poki address in **Loopback Address**.
-
-Alternatively, edit the active profile's source YAML:
+**Override Range / Coverage** controls the TUN routing range (`route-address`), not the loopback address. On older builds that support it, the source YAML alternative is:
 
 ```yaml
 tun:
@@ -123,11 +130,11 @@ tun:
     - 10.7.0.1
 ```
 
-If the profile already defines `tun` or `loopback-address`, merge the address into the existing section or list. Save the profile, disconnect Clash, and reconnect it. Then open Poki's **Settings > Setup > Local Connection** and retry.
+Merge the address into an existing `tun` section or `loopback-address` list. Save, disconnect, and reconnect Clash. Changing **Include All Networks** is optional troubleshooting for a reproducible local TCP failure on a supported build; it does not restore removed loopback support.
 
-If the connection still fails, check **More > Connection Behavior > VPN** in Clash. If local TCP fails repeatedly while **Include All Networks** is enabled, you can test with it off and reconnect. Check whether a Clash module overrides that setting.
+The report in [#873](https://github.com/JosssphZhou/poki/issues/873) verified local HTTP loopback with **1.0.20 (235)** on a physical iPhone. That is historical evidence for that build, not proof of current support or full Poki-to-Clash connectivity. Full Poki end-to-end acceptance remains unverified.
 
-Clash automatically adds a host route for the IPv4 loopback address. The address sends connections back to the iPhone itself. For routing details and the effects on IPv6, see [Clash's loopback documentation](https://clash.md/zh/guide/config/inbound). The report in [#873](https://github.com/JosssphZhou/poki/issues/873) verified local HTTP loopback with Clash 1.0.20 (235) on a physical iPhone.
+</details>
 
 ### Start automation after a restart with Clash Mi
 

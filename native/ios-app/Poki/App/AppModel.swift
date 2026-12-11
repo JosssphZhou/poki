@@ -1143,6 +1143,7 @@ final class AppModel {
             return "Install the free LocalDevVPN from the App Store and tap Connect in it. Another VPN app that can reach 10.7.0.1 also works, such as Karing, Surge, Loon or Shadowrocket: in Poki, open Setup > Connect to this iPhone and follow the line for it."
         }
         switch app.install {
+        case .unavailable: return "In Poki, open Setup > Connect to this iPhone and choose another app for Local Connection."
         case .url: return "In Poki, open Setup > Connect to this iPhone > \(app.name), tap Install, then confirm in \(app.name)."
         case .toggle(let setting): return "In \(app.name), set \(setting), and keep \(app.name) connected."
         case .snippet: return "In Poki, open Setup > Connect to this iPhone > \(app.name) and add the lines it shows to \(app.name)."
