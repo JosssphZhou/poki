@@ -387,7 +387,11 @@ final class SessionStore {
     @ObservationIgnored private var cachedOrdered: [SavedSession]?
     @ObservationIgnored private var cachedListed: [SavedSession]?
     @ObservationIgnored private var cachedArchived: [SavedSession]?
-    @ObservationIgnored private var savedChatRevisions: [String: UInt64] = [:]
+    private struct SavedChatRevision {
+        weak var chat: ChatModel?
+        let revision: UInt64
+    }
+    @ObservationIgnored private var savedChatRevisions: [String: SavedChatRevision] = [:]
     private(set) var isInitialReady = false
     private(set) var isLoaded = false
     /// A conversation that just left the list, archived or deleted. The screen that still shows it
@@ -803,7 +807,9 @@ final class SessionStore {
         let saved = self.session(chat.sessionID)
         var session = saved ?? SavedSession(id: chat.sessionID, kind: chat.kind, client: chat.requester, title: chat.title,
                                             started: Date(), updated: Date(), live: false, outcome: nil, entries: [], calls: [])
-        let entriesUnchanged = saved != nil && savedChatRevisions[chat.sessionID] == chat.entriesRevision
+        let cachedRevision = savedChatRevisions[chat.sessionID]
+        let entriesUnchanged = saved != nil && cachedRevision?.chat === chat
+            && cachedRevision?.revision == chat.entriesRevision
         let changed = saved == nil || (!entriesUnchanged && session.entries != chat.entries)
         if !entriesUnchanged {
             session.entries = chat.entries
@@ -819,7 +825,7 @@ final class SessionStore {
             if !preservingArchive { session.archived = nil }
         }
         session.live = chat.running
-        savedChatRevisions[chat.sessionID] = chat.entriesRevision
+        savedChatRevisions[chat.sessionID] = SavedChatRevision(chat: chat, revision: chat.entriesRevision)
         guard session != saved else { return }
         put(session)
     }
