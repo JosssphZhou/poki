@@ -9,6 +9,7 @@ import PiSwiftAI
 enum ConnectionCheck {
     /// How the test ended, in the owner's words.
     enum Result: Equatable {
+        case modelDiscovery(String)
         case works(model: String)
         case badKey(reason: String?)
         case unreachable(reason: String?)
@@ -26,6 +27,7 @@ enum ConnectionCheck {
 
         var words: String {
             switch self {
+            case .modelDiscovery(let message): message
             case .works(let model): AppLocalization.text(LocalizedStringResource("Connection works. Model: \(model)"))
             case .badKey: AppLocalization.text(LocalizedStringResource("The key is not valid. Check that it was copied in full."))
             case .unreachable: AppLocalization.text(LocalizedStringResource("Poki can’t reach this address. Check the address and the network."))
@@ -43,6 +45,7 @@ enum ConnectionCheck {
         var detail: String? {
             switch self {
             case .badKey(let reason), .unreachable(let reason), .noModel(_, let reason), .notAllowed(let reason), .failed(_, let reason): reason
+            case .modelDiscovery(let message): message
             case .works, .noEndpoint, .timedOut, .customTransport: nil
             }
         }
@@ -129,7 +132,7 @@ enum ConnectionCheck {
         switch result {
         case .noEndpoint, .noModel: true
         case .failed(let status, _): status.map { [400, 404, 405, 415, 422, 501].contains($0) || (200..<300).contains($0) } ?? true
-        case .works, .badKey, .unreachable, .customTransport, .timedOut, .notAllowed: false
+        case .works, .badKey, .unreachable, .customTransport, .timedOut, .notAllowed, .modelDiscovery: false
         }
     }
 
