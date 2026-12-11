@@ -1102,7 +1102,24 @@ final class AppModel {
 
     @ObservationIgnored private var lastHandoffTickAt = Date.distantPast
     @ObservationIgnored private var handoffBusy = false
-    @ObservationIgnored private var cachedPhonePairing: (path: String?, value: Bool) = (nil, false)
+    private struct PairingFileVersion: Equatable {
+        let path: String
+        let modified: Date
+        let size: UInt64
+        let fileNumber: UInt64
+
+        init?(path: String) {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+                  let modified = attributes[.modificationDate] as? Date,
+                  let size = (attributes[.size] as? NSNumber)?.uint64Value,
+                  let fileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value else { return nil }
+            self.path = path
+            self.modified = modified
+            self.size = size
+            self.fileNumber = fileNumber
+        }
+    }
+    @ObservationIgnored private var cachedPhonePairing: (version: PairingFileVersion, value: Bool)?
     private static let handoffQueue = DispatchQueue(label: "nz.zheha.poki.handoff", qos: .utility)
 
     /// Takes a model key the installer sealed to this phone, then tells the installer how Poki is.
@@ -3314,10 +3331,13 @@ final class AppModel {
 
     /// The pairing is an RPPairing record made on this iPhone, the only kind the launcher can hand to the mounted image.
     private var hasPhonePairing: Bool {
-        let path = pairingPath
-        if cachedPhonePairing.path == path { return cachedPhonePairing.value }
-        let value = path.flatMap(Self.pairingRecord(at:)).map(Self.isRemotePairingRecord) ?? false
-        cachedPhonePairing = (path, value)
+        guard let path = pairingPath else { cachedPhonePairing = nil; return false }
+        // Poki Setup or on-device pairing can replace the record without changing its path.
+        // The file number also detects atomic replacement preserving the size and date.
+        let version = PairingFileVersion(path: path)
+        if let version, cachedPhonePairing?.version == version { return cachedPhonePairing!.value }
+        let value = Self.pairingRecord(at: path).map(Self.isRemotePairingRecord) ?? false
+        cachedPhonePairing = version.map { (version: $0, value: value) }
         return value
     }
     var setupReadyForUse: Bool { SetupStep.shown.allSatisfy(stepReadyForUse) }
