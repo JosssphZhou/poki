@@ -12,7 +12,7 @@ import SwiftUI
 /// top bar too, and it moves clear of the keyboard as any page does. The cover comes without the
 /// system's slide (`HomePage` opens it in a transaction without animations); the card fades in itself.
 struct ShortcutEditor: View {
-    var shortcut: HomeShortcut
+    var shortcut: HomeShortcut?
     /// The sentence took or gave up the keyboard. The page behind follows that keyboard as well.
     var typing: (Bool) -> Void = { _ in }
     var save: (_ sentence: String, _ app: String?) -> Void
@@ -31,14 +31,14 @@ struct ShortcutEditor: View {
     /// Every app Poki knows by name, by its name on this iPhone.
     private let apps: [(id: String, name: String)]
 
-    init(shortcut: HomeShortcut, typing: @escaping (Bool) -> Void = { _ in },
+    init(shortcut: HomeShortcut? = nil, typing: @escaping (Bool) -> Void = { _ in },
          save: @escaping (_ sentence: String, _ app: String?) -> Void) {
         self.shortcut = shortcut
         self.typing = typing
         self.save = save
-        _sentence = State(initialValue: shortcut.prompt)
-        _app = State(initialValue: shortcut.app)
-        apps = KnownApps.all.map { app -> (id: String, name: String) in (app.id, app.name(in: .current)) }
+        _sentence = State(initialValue: shortcut?.prompt ?? "")
+        _app = State(initialValue: shortcut?.app ?? "")
+        apps = AppPickerCatalog.allEntries().map { ($0.id, $0.displayName) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -103,7 +103,7 @@ struct ShortcutEditor: View {
 
     private var card: some View {
         VStack(spacing: 14) {
-            Text("Edit Shortcut").font(.allo(.headline)).foregroundStyle(Color(.label))
+            Text(shortcut == nil ? LocalizedStringKey("Add Shortcut") : "Edit Shortcut").font(.allo(.headline)).foregroundStyle(Color(.label))
                 .accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) {
                 TextField("What Poki should do", text: $sentence, axis: .vertical)
