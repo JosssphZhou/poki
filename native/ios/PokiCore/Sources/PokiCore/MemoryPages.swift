@@ -72,8 +72,9 @@ public struct MemoryPage: Codable, Equatable, Sendable {
             var line = raw.trimmingCharacters(in: .whitespaces)
             for mark in ["- ", "* ", "• ", "· "] where line.hasPrefix(mark) { line = String(line.dropFirst(mark.count)) }
             line = line.trimmingCharacters(in: .whitespaces)
+            line = String(line.prefix(limit))
             guard !line.isEmpty, seen.insert(line.lowercased()).inserted else { return nil }
-            return String(line.prefix(limit))
+            return line
         }
     }
 }

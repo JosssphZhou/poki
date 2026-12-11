@@ -825,11 +825,11 @@ public final class SkillStore: @unchecked Sendable {
     /// it came up in; the owner's own notes come locked.
     @discardableResult
     public func remember(_ text: String, by: String, app: String? = nil, heard: NoteOrigin? = nil, locked: Bool = false) -> MemoryNote? {
-        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxNoteLength))
         guard !clean.isEmpty else { return nil }
         return withFile(true) { f in
             if let same = f.notes.first(where: { $0.text.caseInsensitiveCompare(clean) == .orderedSame }) { return same }
-            let note = MemoryNote(id: String(UUID().uuidString.prefix(8)).lowercased(), text: String(clean.prefix(Self.maxNoteLength)), by: by, at: Date(),
+            let note = MemoryNote(id: String(UUID().uuidString.prefix(8)).lowercased(), text: clean, by: by, at: Date(),
                                   locked: locked ? true : nil, app: app, heard: heard)
             f.notes.append(note)
             Self.trim(&f.notes, to: Self.maxNotes, keeping: \.isLocked)
