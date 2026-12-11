@@ -155,13 +155,16 @@ final class MemoryLibrary {
     var message: String?
 
     @ObservationIgnored private let store: RoutineStore?
+    @ObservationIgnored private let sessionStore: SessionStore?
 
     var isSample: Bool { store == nil }
     /// When the owner last opened Recent Updates: Poki's changes after it light the dot.
     @ObservationIgnored private let seenKey = "memory.recentSeen"
 
-    init(store: RoutineStore? = UserDefaults.standard.bool(forKey: MemoryLibrary.sampleKey) ? nil : .shared) {
+    init(store: RoutineStore? = UserDefaults.standard.bool(forKey: MemoryLibrary.sampleKey) ? nil : .shared,
+         sessionStore: SessionStore? = nil) {
         self.store = store
+        self.sessionStore = sessionStore
         if store == nil { loadSample(); return }
         reload()
         // What Poki keeps or forgets in a conversation shows up here while the page is open.
@@ -357,12 +360,17 @@ final class MemoryLibrary {
         reload()
     }
 
-    func importFile(_ url: URL) {
+    func importFile(_ url: URL) async {
         guard let store else { return }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
-            message = try store.importData(try Data(contentsOf: url), by: "import")
+            let data = try Data(contentsOf: url)
+            let sessions = sessionStore ?? SessionStore.shared
+            await sessions.waitUntilLoaded()
+            message = try store.importOwnerData(data) { extras in
+                try sessions.restoreBackupSessions(extras)
+            }
         } catch {
             message = AppLocalization.text(LocalizedStringResource("That file could not be imported: \(String(describing: error))"))
         }

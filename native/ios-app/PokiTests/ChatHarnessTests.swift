@@ -2468,6 +2468,70 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertEqual(Set(offered), expected)
     }
 
+    func testOwnerBackupFileImportWaitsForManualContinuation() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("OwnerBackup-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let suite = "OwnerBackup-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: SessionStore.archivedEarlierKey)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let sessions = SessionStore(folder: folder.appendingPathComponent("Sessions"), defaults: defaults, deferLoad: true)
+        let memory = RoutineStore(url: folder.appendingPathComponent("memory.json"))
+        let library = MemoryLibrary(store: memory, sessionStore: sessions)
+        let task = "Inspect the saved Wi-Fi task and report the result."
+        let evidence = "Earlier action was confirmed; do not repeat it."
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var request = ChatEntry(.you(task, delivered: true))
+        request.at = now
+        var card = ChatEntry(.plan([]))
+        card.at = now
+        var receipt = ChatEntry(.step(evidence, ok: true))
+        receipt.at = now
+        let saved = SavedSession(id: "owner-backup-task", kind: .poki, client: nil, title: task,
+                                 started: now, updated: now, live: true, outcome: nil,
+                                 entries: [request, card, receipt], calls: [])
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try JSON.parse(String(decoding: encoder.encode(saved), as: UTF8.self))
+        let export = RoutineStore(url: nil)
+        export.extrasProvider = { ["sessions": .array([encoded])] }
+        let file = folder.appendingPathComponent(RoutineStore.backupName)
+        try export.exportData(includeExtras: true).write(to: file)
+
+        let received = expectation(description: "only the owner's continuation reaches the model")
+        let server = try FakeCompletions(replies: [FakeCompletions.text("Ready to continue.")],
+                                         onRequest: { _ in received.fulfill() })
+        let chat = chat(on: server, kind: .poki, store: sessions)
+        chat.newConversation()
+        // Exercise the same file-import handler as Settings > Memory > Import.
+        await library.importFile(file)
+        let restored = try XCTUnwrap(sessions.session(saved.id), library.message ?? "")
+        XCTAssertEqual(restored.outcome, .interrupted)
+        XCTAssertEqual(restored.entries[1].interrupted, true)
+        XCTAssertEqual(restored.entries[2], receipt)
+        XCTAssertFalse(chat.running)
+        XCTAssertTrue(server.requests.isEmpty, "Import must not send a model request")
+        XCTAssertTrue(chat.savedCalls.isEmpty, "Import must not replay saved actions")
+
+        let reopened = SessionStore(folder: folder.appendingPathComponent("Sessions"), defaults: defaults)
+        XCTAssertEqual(reopened.session(saved.id), restored, "The import must survive reopening the store")
+        chat.restore(restored)
+        XCTAssertTrue(server.requests.isEmpty, "Opening history must not run the task")
+        let completed = expectation(description: "manual continuation finished")
+        ChatModel.afterTask = { _ in completed.fulfill() }
+        chat.send("continue")
+        await fulfillment(of: [received, completed], timeout: 10)
+        let payload = Self.json(try XCTUnwrap(server.requests.first))
+        XCTAssertTrue(payload.contains(task), "The owner's continuation must reach the actual model request")
+        XCTAssertTrue(payload.contains(evidence), "The model must receive the prior action evidence")
+        XCTAssertFalse(chat.running)
+        sessions.flush()
+        ChatModel.afterTask = nil
+    }
+
     func testInterruptedConversationReachesModelAfterReload() async throws {
         let waiting = expectation(description: "model received the published plan")
         let ended = expectation(description: "stopped task ended")
