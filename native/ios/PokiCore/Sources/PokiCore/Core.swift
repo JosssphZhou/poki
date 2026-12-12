@@ -649,6 +649,7 @@ public final class PokiCore: @unchecked Sendable {
             if let s = request.headers["mcp-session-id"] {
                 _ = sessions.update { $0.remove(s) }
                 clientNames.update { $0[s] = nil }
+                sessionComputers.update { $0[s] = nil }
                 sessionSignal.value?(.ended(id: s))
                 _ = await endTask(session: s)
             }
