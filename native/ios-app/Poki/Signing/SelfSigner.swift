@@ -413,6 +413,7 @@ final class SelfSigner {
 
     /// Follows another release channel and looks up its newest build.
     func setChannel(_ id: String) async {
+        guard working == nil else { return }
         await run(nil) { _ = try await self.call(["op": "set_channel", "channel": id]) }
         await reload()
         latest = nil
@@ -420,6 +421,7 @@ final class SelfSigner {
     }
 
     func setAnisette(_ url: String) async {
+        guard working == nil else { return }
         await run(nil) { _ = try await self.call(["op": "set_anisette", "url": url]) }
         await reload()
     }

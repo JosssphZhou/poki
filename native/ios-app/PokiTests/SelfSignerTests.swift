@@ -12,6 +12,14 @@ private final class FakeSignerTransport {
     var teamsFailsOnce = false
     var signInError: SignerError?
     var finishClearsPendingAndRequiresReauth = false
+    var holdPrepare = false
+    private var heldPrepares: [CheckedContinuation<Void, Never>] = []
+    func releasePrepares() {
+        holdPrepare = false
+        let pending = heldPrepares
+        heldPrepares = []
+        for continuation in pending { continuation.resume() }
+    }
     var holdTeams = false
     private var heldTeams: [CheckedContinuation<Void, Never>] = []
     private(set) var ops: [String] = []
@@ -69,6 +77,7 @@ private final class FakeSignerTransport {
                 "v": [["team_id": "TEAMID1234", "name": "Tester", "kind": "Individual", "is_free": true]],
             ])
         case "prepare":
+            if holdPrepare { await withCheckedContinuation { heldPrepares.append($0) } }
             if let prepareError { throw prepareError }
             return try JSONSerialization.data(withJSONObject: [
                 "v": [
@@ -120,6 +129,34 @@ private final class FakeSignerTransport {
 final class SelfSignerTests: XCTestCase {
     private func settle() async {
         for _ in 0..<40 { await Task.yield() }
+    }
+
+    func testAdvancedSettingsCannotReleaseAnInFlightPreparation() async {
+        let fake = FakeSignerTransport()
+        fake.holdPrepare = true
+        let signer = SelfSigner(transport: { req, prog in try await fake.send(req, prog) })
+        signer.phone = { ["host": "10.7.0.1"] }
+        await signer.reload()
+        let first = Task { await signer.prepare(kind: "refresh") }
+        await settle()
+        XCTAssertEqual(fake.ops.filter { $0 == "prepare" }.count, 1)
+        XCTAssertNotNil(signer.working)
+        await signer.setAnisette("https://ani.example.com")
+        await signer.setChannel("beta")
+        XCTAssertFalse(fake.ops.contains("set_anisette"))
+        XCTAssertFalse(fake.ops.contains("set_channel"))
+        XCTAssertNotNil(signer.working, "Changing settings must not release another operation's busy state")
+        let second = Task { await signer.prepare(kind: "refresh") }
+        await settle()
+        let preparations = fake.ops.filter { $0 == "prepare" }.count
+        fake.releasePrepares()
+        await first.value
+        await second.value
+        XCTAssertEqual(preparations, 1, "A second prepare must not share the first prepare's artifacts")
+        await signer.setAnisette("https://ani.example.com")
+        await signer.setChannel("beta")
+        XCTAssertEqual(fake.ops.filter { $0 == "set_anisette" }.count, 1)
+        XCTAssertEqual(fake.ops.filter { $0 == "set_channel" }.count, 1)
     }
 
     func testDueUpdatePreflightsAndResumesWithTheRestoredPhoneConnection() async {
