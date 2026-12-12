@@ -1115,6 +1115,7 @@ final class Gate: @unchecked Sendable {
     }
 
     func enter(waiting seconds: Double) async -> Bool {
+        guard !Task.isCancelled else { return false }
         if tryEnter() { return true }
         guard seconds > 0 else { return false }
         let waiter: Waiter = lock.withLock {
