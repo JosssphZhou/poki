@@ -420,10 +420,16 @@ final class SelfSigner {
         await checkLatest()
     }
 
-    func setAnisette(_ url: String) async {
-        guard working == nil else { return }
-        await run(nil) { _ = try await self.call(["op": "set_anisette", "url": url]) }
+    @discardableResult
+    func setAnisette(_ url: String) async -> Bool {
+        guard working == nil else { return false }
+        var accepted = false
+        await run(nil) {
+            _ = try await self.call(["op": "set_anisette", "url": url])
+            accepted = true
+        }
         await reload()
+        return accepted
     }
 
     // MARK: Builds

@@ -5,6 +5,7 @@ import XCTest
 private final class FakeSignerTransport {
     var statusValue: [String: Any]
     var latestValue: [String: Any]
+    var anisetteError: SignerError?
     var prepareError: SignerError?
     var finishError: SignerError?
     var teamsError: SignerError?
@@ -76,6 +77,9 @@ private final class FakeSignerTransport {
             return try JSONSerialization.data(withJSONObject: [
                 "v": [["team_id": "TEAMID1234", "name": "Tester", "kind": "Individual", "is_free": true]],
             ])
+        case "set_anisette":
+            if let anisetteError { throw anisetteError }
+            return try JSONSerialization.data(withJSONObject: ["v": [:]])
         case "prepare":
             if holdPrepare { await withCheckedContinuation { heldPrepares.append($0) } }
             if let prepareError { throw prepareError }
@@ -141,7 +145,8 @@ final class SelfSignerTests: XCTestCase {
         await settle()
         XCTAssertEqual(fake.ops.filter { $0 == "prepare" }.count, 1)
         XCTAssertNotNil(signer.working)
-        await signer.setAnisette("https://ani.example.com")
+        let rejected: Any = await signer.setAnisette("https://ani.example.com")
+        XCTAssertEqual(rejected as? Bool, false, "The editor must know that the busy signer rejected this edit")
         await signer.setChannel("beta")
         XCTAssertFalse(fake.ops.contains("set_anisette"))
         XCTAssertFalse(fake.ops.contains("set_channel"))
@@ -153,10 +158,23 @@ final class SelfSignerTests: XCTestCase {
         await first.value
         await second.value
         XCTAssertEqual(preparations, 1, "A second prepare must not share the first prepare's artifacts")
-        await signer.setAnisette("https://ani.example.com")
+        let accepted: Any = await signer.setAnisette("https://ani.example.com")
+        XCTAssertEqual(accepted as? Bool, true, "The same edit must be accepted when retried after preparation")
         await signer.setChannel("beta")
         XCTAssertEqual(fake.ops.filter { $0 == "set_anisette" }.count, 1)
         XCTAssertEqual(fake.ops.filter { $0 == "set_channel" }.count, 1)
+    }
+
+    func testFailedServerEditCanBeRetried() async {
+        let fake = FakeSignerTransport()
+        let signer = SelfSigner(transport: { req, prog in try await fake.send(req, prog) })
+        fake.anisetteError = SignerError(message: "Synthetic rejected server", code: "needs_person")
+        let rejected = await signer.setAnisette("https://ani.example.com")
+        XCTAssertFalse(rejected)
+        fake.anisetteError = nil
+        let accepted = await signer.setAnisette("https://ani.example.com")
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(fake.ops.filter { $0 == "set_anisette" }.count, 2)
     }
 
     func testDueUpdatePreflightsAndResumesWithTheRestoredPhoneConnection() async {
