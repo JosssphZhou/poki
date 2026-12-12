@@ -642,6 +642,9 @@ public final class PokiCore: @unchecked Sendable {
             if let session { headers["mcp-session-id"] = session }
             return RelayResponse(id: request.id, status: status, headers: headers, body: body?.serialized() ?? "")
         }
+        if let session = request.headers["mcp-session-id"], !sessions.value.contains(session) {
+            return answer(404, rpcError(nil, -32001, "Session not found. Initialize a new session."))
+        }
         switch request.method {
         case "GET": return RelayResponse(id: request.id, status: 405, headers: ["allow": "POST, DELETE"], body: "")
         case "DELETE":
@@ -704,8 +707,7 @@ public final class PokiCore: @unchecked Sendable {
         case "tools/call":
             let name = message["params"]?["name"]?.string ?? ""
             let args = message["params"]?["arguments"] ?? .object([:])
-            // A session Poki never saw begin (it began before Poki last started): the app is told,
-            // so it can name the client from what it kept (the connector's agent, the last client).
+            // An initialized client may have omitted its name. Keep a fallback for the app's record.
             if let session, clientNames.value[session] == nil {
                 clientNames.update { $0[session] = "" }
                 sessionSignal.value?(.started(id: session, client: "", version: nil, connector: connector))
