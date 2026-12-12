@@ -13,6 +13,28 @@ final class DeciderDeadlineTests: XCTestCase {
         await checkHeldToken(cancel: true)
     }
 
+    func testAnAlreadyCancelledCallerDoesNotRefreshOrPost() async {
+        let refreshes = LockedBox(0), posts = LockedBox(0)
+        let decider = SystemOneDecider(url: URL(string: "https://decision.example.invalid")!, model: "fixture", token: "", tokenSource: {
+            refreshes.update { $0 += 1 }
+            return Task.isCancelled ? nil : "fixture-token"
+        }, send: { _ in
+            posts.update { $0 += 1 }
+            return (200, Self.reply)
+        })
+        let cancelled = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            do {
+                _ = try await decider.decide(state: "fixture", questions: [Self.question], timeout: 0.3)
+                return false
+            } catch is CancellationError { return true }
+              catch { return false }
+        }.value
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(refreshes.value, 0)
+        XCTAssertEqual(posts.value, 0)
+    }
+
     private func checkHeldToken(cancel: Bool) async {
         let token = LockedBox<CheckedContinuation<String?, Never>?>(nil)
         let result = LockedBox<String?>(nil)

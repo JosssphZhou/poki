@@ -362,6 +362,7 @@ public struct SystemOneDecider: Decider {
     }
 
     public func decide(state: JSON, questions: [DecisionQuestion], timeout: Double) async throws -> [String: DecisionAnswer] {
+        try Task.checkCancellation()
         // Credential refresh and HTTP share the decision's budget. A refresh may ignore cancellation;
         // check again when it returns so a late token cannot start an expired request.
         return try await withDeadline(max(0.3, timeout), "the decision") {
