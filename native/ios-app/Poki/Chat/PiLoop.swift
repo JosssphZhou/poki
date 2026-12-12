@@ -66,6 +66,8 @@ final class PiLoop {
     /// answered for the log.
     private let endpoint: CustomEndpointClient?
     private let stall = StallWatch()
+    private let lastObservation = LastObservation()
+    private let reflectorTracker = ReflectorTracker()
     private let tokenBudget = TaskTokenBudget()
     /// The connectors' tools for the message under way (Settings › Connectors), beside the phone's.
     private let shelf = ToolShelf()
@@ -194,6 +196,8 @@ final class PiLoop {
         self.endpoint = endpoint
         let stall = self.stall
         let tokenBudget = self.tokenBudget
+        let lastObservation = self.lastObservation
+        let reflectorTracker = self.reflectorTracker
         let shelf = self.shelf
         let grants = HistoryDeliveryGrants()
         let policy = self.toolPolicy
@@ -213,10 +217,40 @@ final class PiLoop {
                 let call = Task { @MainActor in await perform(ToolCall(id: id, name: spec.name, arguments: arguments)) }
                 let forget = signal?.onCancel { call.cancel() }
                 defer { forget?() }
+                let before = lastObservation.current()
                 let rawAnswer = await call.value
-                let answer = spec.name == "screen_history"
+                var answer = spec.name == "screen_history"
                     ? HistoryCapture.validateAgentAnswer(rawAnswer, revision: revision) : rawAnswer
                 trace?.record("action_end", "\(action) ok=\(!answer.isError)")
+
+                if spec.name == "do", !answer.waitingForOwner, !answer.automationAuthorizationDeclined {
+                    let reflection = await ActionReflector.evaluate(
+                        actionArguments: arguments,
+                        beforeScreen: before.screen,
+                        afterScreen: answer.screen ?? answer.text,
+                        isError: answer.isError
+                    )
+                    let failures = reflectorTracker.record(reflection.verdict)
+                    if let note = reflectorTracker.annotation(for: reflection, failures: failures) {
+                        answer = PokiCore.ToolAnswer(
+                            text: answer.text + note,
+                            jpeg: answer.jpeg,
+                            isError: answer.isError,
+                            splitView: answer.splitView,
+                            splitViewNeedsRead: answer.splitViewNeedsRead,
+                            screen: answer.screen,
+                            waitingForOwner: answer.waitingForOwner,
+                            automationAuthorizationDeclined: answer.automationAuthorizationDeclined,
+                            replayedSkills: answer.replayedSkills,
+                            numberedScreen: answer.numberedScreen,
+                            offeredMemories: answer.offeredMemories,
+                            readApp: answer.readApp
+                        )
+                    }
+                }
+                if spec.name == "look" || spec.name == "do" {
+                    lastObservation.update(screen: answer.screen ?? answer.text, jpeg: answer.jpeg)
+                }
                 // The call and what it left on the screen, so a task that keeps working is told from a
                 // loop: the arguments have sorted keys, and the screen has no clock or read time in it.
                 if spec.name == Harness.countedScrollReplyTool, !answer.isError {
@@ -225,6 +259,8 @@ final class PiLoop {
                     gate.end(.authorizationDeclined)
                 } else if spec.name == Harness.askUser.name || answer.waitingForOwner {
                     stall.reset()
+                    lastObservation.reset()
+                    reflectorTracker.reset()
         tokenBudget.reset()
                 } else if stall.record(call: "\(spec.name)\n\(arguments)", screen: answer.screen ?? answer.text) {
                     gate.end(.stuck)
@@ -379,8 +415,12 @@ final class PiLoop {
                         trace.record("model_request", "boundary=provider_handoff")
                     }
                 }
-                return try streamSimple(model: model, context: Context(messages: messages), options: options)
-            },
+                if reflectorTracker.shouldEscalate {
+                    messages.append(.system(SystemMessage(content: .text(
+                        "Yerel denetçi üst üste 2 başarısız adım tespit etti. Aynı koordinata veya butona tekrar basma; önceki yaklaşımı bırakıp farklı bir yol veya geri dönme adımı seç."
+                    ))))
+                }
+                return try streamSimple(model: model, context: Context(messages: messages), options: options)            },
             sessionId: Self.sessionCacheKey(for: provider, model: model, sessionID: sessionID),
             identity: provider == .custom ? Self.clientIdentity() : nil,
             getApiKey: { _ in await ModelCredential.apiKey(for: provider, piProvider: model.provider) },
@@ -446,6 +486,8 @@ final class PiLoop {
              timing: ChatStepTiming? = nil, onText: @escaping @MainActor (String) -> Void) async -> Outcome {
         gate.reset()
         stall.reset()
+        lastObservation.reset()
+        reflectorTracker.reset()
         toolPolicy.set(includeMemoryAttribution: includeMemoryAttribution,
                        includeCountedScroll: includeCountedScroll,
                        includeCountedScrollReply: includeCountedScrollReply,

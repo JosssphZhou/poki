@@ -2020,3 +2020,37 @@ extension PokiCore {
         }
     }
 }
+
+// MARK: - Midscene-style in-place step healing
+extension SkillStore {
+    /// Replaces a single stale step target in place when a button moved or was renamed,
+    /// keeping the previous target in `also`, resetting `failuresInARow`, and respecting locked skills.
+    @discardableResult
+    public func healStep(
+        skillNamed name: String,
+        stepIndex: Int,
+        newTarget: SkillTarget,
+        by: String = SkillStore.owner
+    ) -> Bool {
+        return update(name, by: by) { skill in
+            guard skill.steps.indices.contains(stepIndex) else { return }
+            var step = skill.steps[stepIndex]
+            if let oldTarget = step.target, oldTarget != newTarget {
+                var alternatives = step.also ?? []
+                if !alternatives.contains(oldTarget) {
+                    alternatives.append(oldTarget)
+                }
+                if alternatives.count > 4 {
+                    alternatives = Array(alternatives.suffix(4))
+                }
+                step.also = alternatives
+            }
+            step.target = newTarget
+            skill.steps[stepIndex] = step
+            skill.failuresInARow = 0
+            skill.lastStop = nil
+            skill.fixes = (skill.fixes ?? 0) + 1
+            skill.updated = Date()
+        }
+    }
+}

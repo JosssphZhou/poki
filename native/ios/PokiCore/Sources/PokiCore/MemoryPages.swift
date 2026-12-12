@@ -193,3 +193,34 @@ extension SkillStore {
         return out.joined(separator: "\n")
     }
 }
+
+// MARK: - AppAgent-style per-app element guide notes
+extension SkillStore {
+    /// Saves a concise button/element guide line onto an app's memory page.
+    /// Skips locked pages and avoids duplicate entries for the same element and action.
+    @discardableResult
+    public func recordElementGuide(
+        app: String,
+        elementLabel: String,
+        action: String,
+        outcome: String,
+        by: String = "poki"
+    ) -> MemoryNote? {
+        let cleanApp = app.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLabel = elementLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAction = action.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanOutcome = outcome.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanApp.isEmpty, !cleanLabel.isEmpty, !cleanOutcome.isEmpty else { return nil }
+
+        if let existingPage = page(cleanApp) {
+            if existingPage.isLocked { return nil }
+            let prefix = "[Kılavuz] \"\(cleanLabel)\" (\(cleanAction))"
+            if existingPage.lines.contains(where: { $0.text.hasPrefix(prefix) }) {
+                return nil
+            }
+        }
+
+        let line = "[Kılavuz] \"\(cleanLabel)\" (\(cleanAction)) -> \(cleanOutcome)"
+        return remember(line, by: by, app: cleanApp)
+    }
+}
