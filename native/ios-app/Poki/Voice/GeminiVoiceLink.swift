@@ -743,12 +743,11 @@ final class GeminiVoiceAdapter: VoiceSocketAdapter {
     }
 
     private func handleFunctionCalls(_ calls: [[String: Any]], controls: VoiceSocketControls) {
-        let fresh = calls.filter { call in
-            guard let id = call["id"] as? String, !id.isEmpty else { return true }
-            return !state.emittedCallIDs.contains(id)
-        }
-        let entries = fresh.compactMap { call -> (call: [String: Any], name: String, behavior: String)? in
+        let entries = calls.compactMap { call -> (call: [String: Any], name: String, behavior: String)? in
             guard let name = call["name"] as? String, !name.isEmpty else { return nil }
+            if let id = call["id"] as? String, !id.isEmpty {
+                guard state.emittedCallIDs.insert(id).inserted else { return nil }
+            }
             return (call, name, resolvedToolBehavior(forName: name))
         }
         guard !entries.isEmpty else { return }
