@@ -25,6 +25,8 @@ private struct SizingPortrait: View {
 @MainActor
 final class BearCanvasSizingTests: XCTestCase {
     func testExistingCanvasUpdatesResolutionWhenPortraitSizeOrDisplayScaleChanges() async throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled,
+                      "The bare bear intentionally has no Metal canvas with Reduce Motion enabled")
         let sizing = PortraitSizing()
         let host = TestWindowHost()
         defer { host.hide() }
