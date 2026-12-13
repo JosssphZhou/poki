@@ -453,6 +453,28 @@ private final class LocalFixtureVoiceExecutor: VoiceTaskExecuting {
 
 @MainActor
 final class GeminiVoiceTests: XCTestCase {
+    func testRevokedGeminiResumptionCannotReconnectWithAnOlderHandle() throws {
+        let adapter = GeminiVoiceAdapter(model: GeminiVoiceAdapter.defaultModel, instructions: "Test", tools: [])
+        var reconnects = 0
+        let controls = VoiceSocketControls(playPCM16LE: { _ in }, clearPlayback: {}, emitEvent: { _ in }, reconnect: { reconnects += 1 })
+        adapter.translateServerMessage(["sessionResumptionUpdate": ["resumable": true, "newHandle": "old-handle"]], controls: controls)
+        adapter.prepareToResume()
+        adapter.translateServerMessage(["sessionResumptionUpdate": ["resumable": false, "newHandle": ""]], controls: controls)
+        XCTAssertFalse(adapter.canResume)
+        let setup = try XCTUnwrap(adapter.setupPayload()["setup"] as? [String: Any])
+        XCTAssertNil((setup["sessionResumption"] as? [String: Any])?["handle"])
+        adapter.translateServerMessage(["goAway": ["timeLeft": "5s"]], controls: controls)
+        XCTAssertEqual(reconnects, 0)
+
+        adapter.translateServerMessage(["sessionResumptionUpdate": ["resumable": true, "newHandle": "new-handle"]], controls: controls)
+        XCTAssertTrue(adapter.canResume)
+        adapter.prepareToResume()
+        let renewed = try XCTUnwrap(adapter.setupPayload()["setup"] as? [String: Any])
+        XCTAssertEqual((renewed["sessionResumption"] as? [String: Any])?["handle"] as? String, "new-handle")
+        adapter.translateServerMessage(["goAway": ["timeLeft": "5s"]], controls: controls)
+        XCTAssertEqual(reconnects, 1)
+    }
+
     private var isolated: IsolatedTestStorage!
     private var hostLocalization: HostLocalizationSnapshot!
 
