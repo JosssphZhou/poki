@@ -205,6 +205,28 @@ class VoiceSpeedCompareTests(unittest.TestCase):
         self.assertIn("100.0% (5/5)", report)
         self.assertIsNone(re.search(r"\b\d+(?:\.\d+)?x\s+faster\b", report, re.I))
 
+    def test_report_rejects_nonfinite_negative_and_boolean_latencies_via_cli(self):
+        for invalid in (-100, float("nan"), float("inf"), True):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as tmp:
+                records = make_paired_rounds(
+                    [{"target_confirmed_ms": 1200}] * 5,
+                    [{"target_confirmed_ms": 800}] * 5,
+                )
+                for record in records:
+                    if record["side"] == "candidate":
+                        record["milestones_ms"]["target_confirmed_ms"] = invalid
+                root = Path(tmp)
+                input_path, output_path = root / "measurements.jsonl", root / "report.md"
+                input_path.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPT_PATH), "report", "--input", str(input_path),
+                     "--out", str(output_path), "--exit-on-not-faster"],
+                    text=True, capture_output=True, timeout=15,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("target_confirmed_ms must be a finite non-negative number", proc.stderr)
+                self.assertFalse(output_path.exists(), "Invalid timings must not produce a comparison report")
+
     def test_report_counts_only_independent_paired_observations_via_cli(self):
         records = make_paired_rounds(
             [{"target_confirmed_ms": 1200}] * 5,
