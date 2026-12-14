@@ -25,7 +25,7 @@ final class SkillUndoNameCollisionTests: XCTestCase {
             XCTAssertEqual(store.skill(named: occupiedName)?.description, "replacement skill")
             XCTAssertNotEqual(store.changes.first { $0.id == rename.id }?.undone, true)
             let reopened = SkillStore(url: url)
-            XCTAssertEqual(reopened.skills, store.skills)
+            XCTAssertEqual(try SkillStore.encoder.encode(reopened.skills), try SkillStore.encoder.encode(store.skills))
 
             XCTAssertTrue(store.forget(occupiedName))
             XCTAssertTrue(store.undo(rename.id), "The rejected undo must remain retryable once the name is free")
