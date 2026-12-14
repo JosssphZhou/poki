@@ -849,7 +849,7 @@ def extract_metric_value(record: dict[str, Any], metric: str) -> float | None:
         if first is not None and confirmed is not None:
             first_ms = _latency_ms(first, "first_effective_action_ms")
             confirmed_ms = _latency_ms(confirmed, "target_confirmed_ms")
-            return _latency_ms(confirmed_ms - first_ms, metric)
+            return max(0.0, confirmed_ms - first_ms)
     return None
 
 
