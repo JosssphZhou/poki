@@ -127,27 +127,6 @@ def make_paired_rounds(baseline_specs: list[dict], candidate_specs: list[dict]) 
 
 
 class VoiceSpeedCompareTests(unittest.TestCase):
-    def test_bridge_success_keeps_observed_app_failures_and_timeouts(self):
-        sample = MOD.load_samples_manifest(SAMPLES_PATH)["samples"][0]
-        report = {"ok": True, "reply": "Done", "calls": ["do"],
-                  "ms": {"said": 0, "first_effective_action": 100, "target_confirmed": 200, "spoken": 300}}
-        for event, timeout in [("12:00:01.000 [voice] realtime error: upstream disconnected", False),
-                               ("12:00:00.000 [voice] tool do {}\n12:00:01.000 [voice] tool do failed | chars=0", False),
-                               ("", True), ("", False)]:
-            with self.subTest(event=event, timeout=timeout):
-                parsed = MOD.parse_poki_log(event, entry_mode="bridge_replay", sample=sample, timed_out=timeout)
-                record = MOD.record_from_bridge_report(
-                    report, side="candidate", build_label="candidate", commit_sha="candidate", changed_variable="test",
-                    round_num=1, order_index=0, sample=sample, log_parsed=parsed,
-                )
-                has_failure = bool(event) or timeout
-                self.assertEqual(record["verified_success"], not has_failure)
-                self.assertEqual(record["timeout"], timeout)
-                self.assertEqual(record["status"], "timeout" if timeout else "failed" if event else "ok")
-                if has_failure:
-                    self.assertTrue(record["error"])
-                self.assertEqual(record["milestones_ms"]["target_confirmed_ms"], 200)
-
     def test_sample_manifest_validates_all_required_dimensions_via_cli(self):
         proc = subprocess.run(
             [sys.executable, str(SCRIPT_PATH), "validate", "--samples", str(SAMPLES_PATH)],
@@ -491,6 +470,27 @@ class VoiceSpeedCompareTests(unittest.TestCase):
         self.assertIsNone(legacy["milestones_ms"]["target_confirmed_ms"])
         self.assertFalse(legacy["target_confirmed"])
         self.assertFalse(legacy["verified_success"])
+
+    def test_bridge_success_keeps_observed_app_failures_and_timeouts(self):
+        sample = MOD.load_samples_manifest(SAMPLES_PATH)["samples"][0]
+        report = {"ok": True, "reply": "Done", "calls": ["do"],
+                  "ms": {"said": 0, "first_effective_action": 100, "target_confirmed": 200, "spoken": 300}}
+        for event, timeout in [("12:00:01.000 [voice] realtime error: upstream disconnected", False),
+                               ("12:00:00.000 [voice] tool do {}\n12:00:01.000 [voice] tool do failed | chars=0", False),
+                               ("", True), ("", False)]:
+            with self.subTest(event=event, timeout=timeout):
+                parsed = MOD.parse_poki_log(event, entry_mode="bridge_replay", sample=sample, timed_out=timeout)
+                record = MOD.record_from_bridge_report(
+                    report, side="candidate", build_label="candidate", commit_sha="candidate", changed_variable="test",
+                    round_num=1, order_index=0, sample=sample, log_parsed=parsed,
+                )
+                has_failure = bool(event) or timeout
+                self.assertEqual(record["verified_success"], not has_failure)
+                self.assertEqual(record["timeout"], timeout)
+                self.assertEqual(record["status"], "timeout" if timeout else "failed" if event else "ok")
+                if has_failure:
+                    self.assertTrue(record["error"])
+                self.assertEqual(record["milestones_ms"]["target_confirmed_ms"], 200)
 
     def test_ingest_bridge_honors_timestamps_honest_failures_legacy_reports_and_false_completions(self):
         def base_row(sec: int) -> dict:
