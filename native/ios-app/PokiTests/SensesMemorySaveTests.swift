@@ -4,7 +4,10 @@ import XCTest
 
 @MainActor
 final class SensesMemorySaveTests: XCTestCase {
-    private struct Seed: Encodable { let topics: [SensesTopic] }
+    private struct Seed: Encodable {
+        let topics: [SensesTopic]
+        let forgotten: [String: Date] = [:]
+    }
 
     func testFailedSaveKeepsProvisionalMemoryAndRetrySavesIntoLockedAboutYou() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
