@@ -981,6 +981,7 @@ public final class SkillStore: @unchecked Sendable {
         // are the owner's change and one of our own conversations, so they are not carried either.
         let agent = !Self.isReserved(by)
         withFile(true) { f in
+            let existingAreas = f.pages.map(\.app)
             for var r in incoming.skills where !r.name.isEmpty {
                 if agent { r.locked = nil; if Self.isReserved(r.savedBy) { r.savedBy = by } }
                 if let i = f.skills.firstIndex(where: { $0.name.caseInsensitiveCompare(r.name) == .orderedSame }) {
@@ -994,7 +995,23 @@ public final class SkillStore: @unchecked Sendable {
                 if f.notes.contains(where: { $0.id == n.id }) { n.id = String(UUID().uuidString.prefix(8)).lowercased() }
                 f.notes.append(n); notes += 1
             }
-            Self.trim(&f.notes, to: Self.maxNotes, keeping: \.isLocked)
+            // Only an owner-directed import/restore may bring page-level owner metadata.
+            // Existing local pages keep their metadata; only newly introduced areas inherit it.
+            if [Self.owner, "import", "restore"].contains(by.lowercased()) {
+                for page in incoming.pages where !existingAreas.contains(where: { MemoryPage.sameArea($0, page.app) }) {
+                    if let i = f.pages.firstIndex(where: { MemoryPage.sameArea($0.app, page.app) }) {
+                        f.pages[i].summary = page.summary
+                        f.pages[i].locked = page.locked
+                        f.pages[i].updated = max(f.pages[i].updated, page.updated)
+                    } else if page.summary != nil {
+                        var restored = page
+                        restored.lines = []
+                        if page.app == nil { f.pages.insert(restored, at: 0) } else { f.pages.append(restored) }
+                    }
+                }
+            }
+            let lockedAreas = Set(f.pages.filter(\.isLocked).map { $0.app?.lowercased() })
+            Self.trim(&f.notes, to: Self.maxNotes) { $0.isLocked || lockedAreas.contains($0.app?.lowercased()) }
         }
         if let extras = incoming.extras, !extras.isEmpty { extrasRestorer?(extras) }
         return "imported: \(added) skills added, \(replaced) replaced by newer ones, \(kept) kept (ours were newer), \(notes) notes added\(incoming.extras?.isEmpty == false ? ", and the app's saved sessions" : "")"
