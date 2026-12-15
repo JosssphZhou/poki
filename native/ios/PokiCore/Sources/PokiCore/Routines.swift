@@ -898,7 +898,17 @@ public final class SkillStore: @unchecked Sendable {
                 f.notes.remove(at: i)
             case (MemoryChangeRecord.added, nil, _):
                 guard let i = routineIndex(change.routineName) else { return false }
-                if let after = change.routineAfter, f.skills[i] != after { return false }
+                if let after = change.routineAfter {
+                    var current = f.skills[i]
+                    // A replay's counters are not a new definition or a replacement identity.
+                    current.runs = after.runs
+                    current.ok = after.ok
+                    current.failuresInARow = after.failuresInARow
+                    current.lastStop = after.lastStop
+                    current.lastMs = after.lastMs
+                    current.fixes = after.fixes
+                    guard current == after else { return false }
+                }
                 f.skills.remove(at: i)
             case (MemoryChangeRecord.edited, let note?, _):
                 guard let i = f.notes.firstIndex(where: { $0.id == note.id }) else { return false }
