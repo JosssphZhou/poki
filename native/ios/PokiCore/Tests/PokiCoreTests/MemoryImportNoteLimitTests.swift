@@ -21,6 +21,23 @@ final class MemoryImportNoteLimitTests: XCTestCase {
         XCTAssertEqual(reopened.notes.map(\.id), ["one"])
     }
 
+    func testFullStoreOwnBackupImportDoesNotDuplicateOrEvictNotes() throws {
+        for pageWrite in [false, true] {
+            let store = SkillStore(url: nil)
+            store.remember("Unrelated oldest fact", by: "Poki")
+            let text = String(repeating: "x", count: SkillStore.maxNoteLength - 1) + " suffix"
+            if pageWrite { store.writePage(app: "com.example.app", text: text, by: "Poki") }
+            else { store.remember(text, by: "Poki", app: "com.example.app") }
+            for i in 2..<SkillStore.maxNotes { store.remember("Fact \(i)", by: "Poki") }
+            let before = store.notes
+            let exported = try store.exportData()
+            let report = try store.importData(exported, by: SkillStore.owner)
+            XCTAssertTrue(report.contains("0 notes added"), report)
+            XCTAssertEqual(store.notes, before)
+            XCTAssertNotNil(store.note("Unrelated oldest fact"))
+        }
+    }
+
     func testNormalizedImportMatchesAnExistingShortNote() throws {
         let store = SkillStore(url: nil)
         let original = try XCTUnwrap(store.remember("Existing fact", by: "Poki"))
