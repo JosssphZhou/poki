@@ -839,6 +839,23 @@ public final class SkillStore: @unchecked Sendable {
         }
     }
 
+    /// An explicit owner save: commit the note before a caller discards its source.
+    /// Automatic agents must keep using remember, which respects whole-page locks.
+    public func rememberOwnerNote(_ text: String, app: String? = nil) -> MemoryNote? {
+        var committed = false
+        let note: MemoryNote? = withFile { file in
+            let staged = SkillStore(url: nil)
+            staged.file = file
+            guard let note = staged.remember(text, by: Self.owner, app: app, locked: true) else { return nil }
+            do { try persist(staged.file) } catch { return nil }
+            file = staged.file
+            committed = true
+            return note
+        }
+        if committed { onChange?() }
+        return note
+    }
+
     /// Forgets a note; an agent cannot forget a locked one. The log keeps it for undo.
     @discardableResult
     public func forgetNote(_ idOrText: String, by: String = SkillStore.owner) -> Bool {

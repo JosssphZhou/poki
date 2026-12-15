@@ -97,10 +97,16 @@ final class SensesMemories: ObservableObject {
     private static let countEvery: TimeInterval = 15 * 60
     private static let topicsEvery: TimeInterval = 12 * 3600
     private static let forgetFor: TimeInterval = 30 * 86_400
-    private let file: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("History", isDirectory: true).appendingPathComponent("senses-memories.json")
+    private let file: URL
+    private let memoryStore: RoutineStore
 
-    private init() { load() }
+    init(file: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("History", isDirectory: true).appendingPathComponent("senses-memories.json"),
+         memoryStore: RoutineStore = .shared) {
+        self.file = file
+        self.memoryStore = memoryStore
+        load()
+    }
 
     // MARK: Keeping
 
@@ -226,9 +232,11 @@ final class SensesMemories: ObservableObject {
     }
 
     /// The owner keeps one as their own note, which every agent then sees like their other notes.
-    func saveAsNote(_ memory: SensesMemory) {
-        _ = RoutineStore.shared.remember(memory.text, by: AppLocalization.text("Screen History"))
+    @discardableResult
+    func saveAsNote(_ memory: SensesMemory) -> Bool {
+        guard memoryStore.rememberOwnerNote(memory.text) != nil else { return false }
         forget(memory.id)
+        return true
     }
 
     /// Everything learned so far is forgotten, and what is kept now never counts again.
