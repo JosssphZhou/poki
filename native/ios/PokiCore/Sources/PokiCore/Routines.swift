@@ -593,12 +593,18 @@ public final class SkillStore: @unchecked Sendable {
     /// Where a copy goes after every change, for Poki Setup's backup (Documents/AgentBackup).
     public let backupDirectory: URL?
     private var lastBackupHash: String?
+    private var pendingOriginal: (data: Data, url: URL)?
 
     public init(url: URL?, backupDirectory: URL? = nil) {
         self.url = url
         self.backupDirectory = backupDirectory
         if let url, let data = try? Data(contentsOf: url) {
             if var saved = try? Self.decoder.decode(MemoryFile.self, from: data) {
+                if !Self.supportedSchemas.contains(saved.schema) {
+                    let aside = url.deletingLastPathComponent().appendingPathComponent("poki-memory.unsupported-\(Self.hash(data)).json")
+                    pendingOriginal = (data, aside)
+                    try? preserveOriginal()
+                }
                 if Self.supportedSchemas.contains(saved.schema), saved.regroupLegacySkills() {
                     saved.schema = Self.schema
                     // Poki Setup may have left a restore in the backup directory for startup to import.
@@ -654,7 +660,21 @@ public final class SkillStore: @unchecked Sendable {
     /// Notified after every change (the app's Memory page).
     public var onChange: (@Sendable () -> Void)?
 
+    private func preserveOriginal() throws {
+        guard let original = pendingOriginal else { return }
+        if FileManager.default.fileExists(atPath: original.url.path) {
+            guard (try? Data(contentsOf: original.url)) == original.data else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+        } else {
+            try original.data.write(to: original.url, options: .atomic)
+        }
+        pendingOriginal = nil
+    }
+
     private func persist(_ snapshot: MemoryFile) throws {
+        // Never replace an unsupported schema before its unrecognized fields are recoverable.
+        try preserveOriginal()
         if let url {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             var diskSnapshot = snapshot
