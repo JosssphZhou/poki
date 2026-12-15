@@ -417,6 +417,8 @@ public struct MemoryChangeRecord: Codable, Equatable, Sendable {
     public var routineName: String?
     public var routineApp: String?
     public var routine: Skill?
+    /// The resulting skill for a new addition; older histories do not have this snapshot.
+    public var routineAfter: Skill? = nil
     /// An edit's text, or a rename's name, before.
     public var previous: String?
     /// The note as it was before an edit (its app, source and lock too), to put back.
@@ -760,7 +762,7 @@ public final class SkillStore: @unchecked Sendable {
                 f.skills.append(s)
                 Self.trim(&f.skills, to: Self.maxSkills, keeping: \.isLocked)
                 Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.added, id: Self.newID(), at: Date(), by: skill.savedBy,
-                                                routineName: s.name, routineApp: s.app))
+                                                routineName: s.name, routineApp: s.app, routineAfter: s))
             }
             return true
         }
@@ -896,6 +898,7 @@ public final class SkillStore: @unchecked Sendable {
                 f.notes.remove(at: i)
             case (MemoryChangeRecord.added, nil, _):
                 guard let i = routineIndex(change.routineName) else { return false }
+                if let after = change.routineAfter, f.skills[i] != after { return false }
                 f.skills.remove(at: i)
             case (MemoryChangeRecord.edited, let note?, _):
                 guard let i = f.notes.firstIndex(where: { $0.id == note.id }) else { return false }
