@@ -8,6 +8,34 @@ final class MemoryCapacityAdmissionTests: XCTestCase {
               savedBy: SkillStore.owner, created: Date(), updated: Date(), locked: locked ? true : nil)
     }
 
+    func testToolsExplainLockedCapacityForValidSkillAndNoteRequests() async throws {
+        let store = SkillStore(url: nil)
+        for i in 0..<SkillStore.maxSkills { store.save(skill("Locked \(i)", locked: true)) }
+        for i in 0..<SkillStore.maxNotes { store.remember("Locked note \(i)", by: "Poki", locked: true) }
+        let helper = RoutineTests()
+        let (core, _, _) = helper.core(store)
+        let save = await helper.recordAbout(core)
+        XCTAssertTrue(save.isError)
+        XCTAssertTrue(save.text.contains("capacity is occupied by locked entries"), save.text)
+        XCTAssertFalse(save.text.contains("another name"), save.text)
+        let remember = await core.call("routines", ["action": "remember", "text": "Valid new fact"])
+        XCTAssertTrue(remember.isError)
+        XCTAssertTrue(remember.text.contains("capacity is occupied by locked entries"), remember.text)
+        XCTAssertFalse(remember.text.contains("give the text"), remember.text)
+    }
+
+    func testToolStillExplainsEmptyTextAndLockedExistingSkill() async throws {
+        let store = SkillStore(url: nil)
+        store.save(skill("iOS version", locked: true))
+        let helper = RoutineTests()
+        let (core, _, _) = helper.core(store)
+        let empty = await core.call("routines", ["action": "remember", "text": "   "])
+        XCTAssertTrue(empty.text.contains("give the text"), empty.text)
+        let save = await helper.recordAbout(core)
+        XCTAssertTrue(save.text.contains("another name"), save.text)
+        XCTAssertFalse(save.text.contains("capacity"), save.text)
+    }
+
     func testSaveReportsRejectionWhenLockedSkillsLeaveNoRoom() throws {
         let store = SkillStore(url: nil)
         for i in 0..<SkillStore.maxSkills { XCTAssertTrue(store.save(skill("Locked \(i)", locked: true))) }
