@@ -850,8 +850,8 @@ public final class SkillStore: @unchecked Sendable {
         }
     }
 
-    /// The owner's change to a note: its text and app. It locks, and no longer links to where it was
-    /// heard, since the words are now the owner's.
+    /// The owner's change to a note: text, app and final lock state are saved together.
+    /// Locks by default; the editor may explicitly leave it unlocked. The source is cleared.
     public func editNote(_ id: String, text: String, app: String?? = .none, locked: Bool = true) {
         withFile(true) { f in
             guard let i = f.notes.firstIndex(where: { $0.id == id }) else { return }
