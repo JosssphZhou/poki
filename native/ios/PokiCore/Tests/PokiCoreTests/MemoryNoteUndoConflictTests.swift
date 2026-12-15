@@ -21,6 +21,23 @@ final class MemoryNoteUndoConflictTests: XCTestCase {
         XCTAssertNil(SkillStore(url: url).note(note.id))
     }
 
+    func testCompletedUnlockedEditIsUndoableAfterReload() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("memory.json")
+        let store = SkillStore(url: url)
+        let note = try XCTUnwrap(store.remember("Original", by: "Poki"))
+        store.editNote(note.id, text: "Owner edit", app: .some("com.example.app"), locked: false)
+        let edited = try XCTUnwrap(store.changes.first)
+        let reopenedEdit = SkillStore(url: url)
+        XCTAssertTrue(reopenedEdit.undo(edited.id))
+        XCTAssertEqual(reopenedEdit.note(note.id)?.text, "Original")
+        XCTAssertTrue(store.undo(edited.id))
+        XCTAssertEqual(store.note(note.id)?.text, "Original")
+        let reopened = SkillStore(url: url)
+        XCTAssertEqual(reopened.note(note.id)?.text, "Original")
+    }
+
     func testUndoEarlierEditDoesNotReplaceALaterEdit() throws {
         let store = SkillStore(url: nil)
         let note = try XCTUnwrap(store.remember("Original", by: "Poki"))

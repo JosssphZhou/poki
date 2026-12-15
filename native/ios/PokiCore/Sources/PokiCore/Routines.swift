@@ -852,13 +852,13 @@ public final class SkillStore: @unchecked Sendable {
 
     /// The owner's change to a note: its text and app. It locks, and no longer links to where it was
     /// heard, since the words are now the owner's.
-    public func editNote(_ id: String, text: String, app: String?? = .none) {
+    public func editNote(_ id: String, text: String, app: String?? = .none, locked: Bool = true) {
         withFile(true) { f in
             guard let i = f.notes.firstIndex(where: { $0.id == id }) else { return }
             let old = f.notes[i]
             f.notes[i].text = String(text.prefix(Self.maxNoteLength))
             if case .some(let app) = app { f.notes[i].app = app }
-            f.notes[i].locked = true
+            f.notes[i].locked = locked ? true : nil
             f.notes[i].heard = nil
             f.notes[i].edited = Date()
             Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.edited, id: Self.newID(), at: Date(), by: Self.owner, note: f.notes[i],
