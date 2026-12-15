@@ -757,8 +757,10 @@ public final class SkillStore: @unchecked Sendable {
                 Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.edited, id: Self.newID(), at: Date(), by: skill.savedBy,
                                                 routineName: s.name, routineApp: s.app, routine: old))
             } else {
+                let previous = f.skills
                 f.skills.append(s)
                 Self.trim(&f.skills, to: Self.maxSkills, keeping: \.isLocked)
+                guard f.skills.contains(where: { $0.name == s.name }) else { f.skills = previous; return false }
                 Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.added, id: Self.newID(), at: Date(), by: skill.savedBy,
                                                 routineName: s.name, routineApp: s.app))
             }
@@ -831,8 +833,10 @@ public final class SkillStore: @unchecked Sendable {
             if let same = f.notes.first(where: { $0.text.caseInsensitiveCompare(clean) == .orderedSame }) { return same }
             let note = MemoryNote(id: String(UUID().uuidString.prefix(8)).lowercased(), text: String(clean.prefix(Self.maxNoteLength)), by: by, at: Date(),
                                   locked: locked ? true : nil, app: app, heard: heard)
+            let previous = f
             f.notes.append(note)
             Self.trim(&f.notes, to: Self.maxNotes, keeping: \.isLocked)
+            guard f.notes.contains(where: { $0.id == note.id }) else { f = previous; return nil }
             Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.added, id: Self.newID(), at: Date(), by: by, note: note))
             return note
         }
