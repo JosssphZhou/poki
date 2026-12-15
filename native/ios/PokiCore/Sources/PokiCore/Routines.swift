@@ -975,6 +975,11 @@ public final class SkillStore: @unchecked Sendable {
         guard incoming.schema.hasPrefix("poki.agent-backup/") else { throw ImportError("not a Poki agent backup (schema \(incoming.schema))") }
         guard Self.supportedSchemas.contains(incoming.schema) else { throw ImportError("a backup of a newer Poki (\(incoming.schema)); update Poki to import it") }
         incoming.regroupLegacySkills()
+        incoming.notes = incoming.notes.compactMap { note in
+            var normalized = note
+            normalized.text = String(note.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxNoteLength))
+            return normalized.text.isEmpty ? nil : normalized
+        }
         var added = 0, replaced = 0, kept = 0, notes = 0
         // An agent's import brings what it says, but not the owner's say: nothing comes locked, and
         // nothing claims to be the owner's, an import's or Dream's. A note's "edited" and "heard"
