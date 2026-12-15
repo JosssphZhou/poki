@@ -892,13 +892,13 @@ public final class SkillStore: @unchecked Sendable {
                 if let locks { routine.locked = locks }
                 f.skills.append(routine.migrated())
             case (MemoryChangeRecord.added, let note?, _):
-                guard let i = f.notes.firstIndex(where: { $0.id == note.id }) else { return false }
+                guard let i = f.notes.firstIndex(where: { $0.id == note.id }), f.notes[i] == note else { return false }
                 f.notes.remove(at: i)
             case (MemoryChangeRecord.added, nil, _):
                 guard let i = routineIndex(change.routineName) else { return false }
                 f.skills.remove(at: i)
             case (MemoryChangeRecord.edited, let note?, _):
-                guard let i = f.notes.firstIndex(where: { $0.id == note.id }) else { return false }
+                guard let i = f.notes.firstIndex(where: { $0.id == note.id }), f.notes[i] == note else { return false }
                 if var old = change.before {
                     if let locks { old.locked = locks }
                     f.notes[i] = old
