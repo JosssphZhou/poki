@@ -828,11 +828,12 @@ public final class SkillStore: @unchecked Sendable {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return nil }
         return withFile(true) { f in
+            guard by == Self.owner || !f.pages.contains(where: { MemoryPage.sameArea($0.app, app) && $0.isLocked }) else { return nil }
             if let same = f.notes.first(where: { $0.text.caseInsensitiveCompare(clean) == .orderedSame }) { return same }
             let note = MemoryNote(id: String(UUID().uuidString.prefix(8)).lowercased(), text: String(clean.prefix(Self.maxNoteLength)), by: by, at: Date(),
                                   locked: locked ? true : nil, app: app, heard: heard)
             f.notes.append(note)
-            Self.trim(&f.notes, to: Self.maxNotes, keeping: \.isLocked)
+            Self.trimNotes(in: &f)
             Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.added, id: Self.newID(), at: Date(), by: by, note: note))
             return note
         }
@@ -843,7 +844,7 @@ public final class SkillStore: @unchecked Sendable {
     public func forgetNote(_ idOrText: String, by: String = SkillStore.owner) -> Bool {
         withFile(true) { f in
             guard let i = f.notes.firstIndex(where: { $0.id == idOrText || $0.text.caseInsensitiveCompare(idOrText) == .orderedSame }),
-                  !f.notes[i].isLocked || by == Self.owner else { return false }
+                  by == Self.owner || (!f.notes[i].isLocked && !f.pages.contains(where: { MemoryPage.sameArea($0.app, f.notes[i].app) && $0.isLocked })) else { return false }
             let old = f.notes.remove(at: i)
             Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.forgot, id: Self.newID(), at: Date(), by: by, note: old))
             return true
@@ -931,6 +932,11 @@ public final class SkillStore: @unchecked Sendable {
     static func newID() -> String { UUID().uuidString.lowercased() }
 
     /// Drops the oldest unlocked items over the cap; locked ones are never dropped.
+    private static func trimNotes(in f: inout MemoryFile) {
+        let lockedAreas = Set(f.pages.filter(\.isLocked).map { $0.app?.lowercased() })
+        Self.trim(&f.notes, to: Self.maxNotes) { $0.isLocked || lockedAreas.contains($0.app?.lowercased()) }
+    }
+
     private static func trim<T>(_ items: inout [T], to cap: Int, keeping kept: (T) -> Bool) {
         while items.count > cap, let i = items.firstIndex(where: { !kept($0) }) { items.remove(at: i) }
     }
@@ -989,12 +995,13 @@ public final class SkillStore: @unchecked Sendable {
                 } else { f.skills.append(r); added += 1 }
             }
             for var n in incoming.notes where !f.notes.contains(where: { $0.text.caseInsensitiveCompare(n.text) == .orderedSame }) {
+                if agent, f.pages.contains(where: { MemoryPage.sameArea($0.app, n.app) && $0.isLocked }) { continue }
                 if agent { n.locked = nil; n.edited = nil; n.heard = nil; if Self.isReserved(n.by) { n.by = by } }
                 // Another note's id would make forgetting or undoing by id reach the wrong one.
                 if f.notes.contains(where: { $0.id == n.id }) { n.id = String(UUID().uuidString.prefix(8)).lowercased() }
                 f.notes.append(n); notes += 1
             }
-            Self.trim(&f.notes, to: Self.maxNotes, keeping: \.isLocked)
+            Self.trimNotes(in: &f)
         }
         if let extras = incoming.extras, !extras.isEmpty { extrasRestorer?(extras) }
         return "imported: \(added) skills added, \(replaced) replaced by newer ones, \(kept) kept (ours were newer), \(notes) notes added\(incoming.extras?.isEmpty == false ? ", and the app's saved sessions" : "")"
