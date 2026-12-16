@@ -976,6 +976,7 @@ public final class SkillStore: @unchecked Sendable {
         guard Self.supportedSchemas.contains(incoming.schema) else { throw ImportError("a backup of a newer Poki (\(incoming.schema)); update Poki to import it") }
         incoming.regroupLegacySkills()
         var added = 0, replaced = 0, kept = 0, notes = 0
+        var appendedNoteIDs = Set<String>()
         // An agent's import brings what it says, but not the owner's say: nothing comes locked, and
         // nothing claims to be the owner's, an import's or Dream's. A note's "edited" and "heard"
         // are the owner's change and one of our own conversations, so they are not carried either.
@@ -992,9 +993,10 @@ public final class SkillStore: @unchecked Sendable {
                 if agent { n.locked = nil; n.edited = nil; n.heard = nil; if Self.isReserved(n.by) { n.by = by } }
                 // Another note's id would make forgetting or undoing by id reach the wrong one.
                 if f.notes.contains(where: { $0.id == n.id }) { n.id = String(UUID().uuidString.prefix(8)).lowercased() }
-                f.notes.append(n); notes += 1
+                f.notes.append(n); appendedNoteIDs.insert(n.id)
             }
             Self.trim(&f.notes, to: Self.maxNotes, keeping: \.isLocked)
+            notes = f.notes.filter { appendedNoteIDs.contains($0.id) }.count
         }
         if let extras = incoming.extras, !extras.isEmpty { extrasRestorer?(extras) }
         return "imported: \(added) skills added, \(replaced) replaced by newer ones, \(kept) kept (ours were newer), \(notes) notes added\(incoming.extras?.isEmpty == false ? ", and the app's saved sessions" : "")"
