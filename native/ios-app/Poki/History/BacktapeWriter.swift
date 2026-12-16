@@ -69,7 +69,7 @@ enum BacktapeWriter {
         sentences that address the person as "you". Leave out buttons, menus, tab names and status \
         bar items. Say only what the text shows. No lists, no headings, no quotation marks.\(who)
         """
-        guard let answer = await answer(to: text, instructions: instructions) else { return nil }
+        guard let answer = await ask(text, instructions: instructions) else { return nil }
         let lines = answer.split(separator: "\n", omittingEmptySubsequences: true)
             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "#*\"“” ").union(.whitespaces)) }
             .filter { !$0.isEmpty }
