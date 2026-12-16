@@ -609,7 +609,7 @@ public final class SkillStore: @unchecked Sendable {
                 file = saved
             } else {
                 // A file this version cannot read is set aside, not written over with an empty memory.
-                let aside = url.deletingPathExtension().appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970)).json")
+                let aside = url.deletingPathExtension().appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString).json")
                 try? FileManager.default.copyItem(at: url, to: aside)
             }
         }
