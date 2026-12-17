@@ -738,7 +738,8 @@ public final class SkillStore: @unchecked Sendable {
     /// owner's. False when it was not saved.
     @discardableResult
     public func save(_ skill: Skill) -> Bool {
-        withFile(true) { f in
+        guard !skill.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return withFile(true) { f in
             var s = skill.migrated()
             if let i = f.skills.firstIndex(where: { $0.name.caseInsensitiveCompare(s.name) == .orderedSame }) {
                 let old = f.skills[i]
