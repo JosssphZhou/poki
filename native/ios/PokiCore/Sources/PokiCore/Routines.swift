@@ -1035,7 +1035,7 @@ public final class SkillStore: @unchecked Sendable {
     /// Non-stale skills ranked by current app and task terms. Unrelated skills (score 0) are omitted.
     public func matchingSkills(for task: String, apps: [String] = [], limit: Int = 12) -> [Skill] {
         rankedSkills(in: withFile { $0.skills }, terms: Self.tokens(task), apps: Self.appIDs(apps))
-            .prefix(limit).map(\.skill)
+            .prefix(max(0, limit)).map(\.skill)
     }
 
     private static func appIDs(_ apps: [String]) -> Set<String> {
@@ -1085,7 +1085,7 @@ public final class SkillStore: @unchecked Sendable {
         let targetApps = Self.appIDs(apps)
         let terms = Self.tokens(task)
         let ranked = rankedSkills(in: skills, terms: terms, apps: targetApps)
-        let fit = ranked.prefix(limit).map(\.skill)
+        let fit = ranked.prefix(max(0, limit)).map(\.skill)
         var memoryApps = targetApps
         if memoryApps.isEmpty, let inferred = Self.inferredMemoryApp(terms: terms, skills: ranked, notes: notes) {
             memoryApps.insert(inferred)
