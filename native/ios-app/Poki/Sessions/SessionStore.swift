@@ -308,8 +308,14 @@ enum ChatContinuation {
             let listed = choices.compactMap { id in recent.first { $0.id == id } }
             let ordinal = ["第一个": 1, "第一個": 1, "第二个": 2, "第二個": 2, "第三个": 3, "第三個": 3,
                            "the first one": 1, "the second one": 2, "the third one": 3]
-            if let number = Int(request) ?? ordinal[request] {
-                guard choices.indices.contains(number - 1), let selected = listed.first(where: { $0.id == choices[number - 1] }) else {
+            // Preserve a numeric reply's sign; general text normalization strips punctuation.
+            let numeric = text.replacingOccurrences(of: #"[‐‑‒–—−﹣－]"#, with: "-", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines.union(
+                    .punctuationCharacters.subtracting(CharacterSet(charactersIn: "-+"))))
+            // Sign-only wrappers around digits are still a choice attempt, even if malformed.
+            if numeric.range(of: #"^[+-]*\s*[0-9]+\s*[+-]*$"#, options: .regularExpression) != nil || ordinal[request] != nil {
+                guard let number = Int(numeric) ?? ordinal[request], number > 0, number <= choices.count,
+                      let selected = listed.first(where: { $0.id == choices[number - 1] }) else {
                     return .clarify(Array(listed.prefix(5)))
                 }
                 return .resume(selected)
