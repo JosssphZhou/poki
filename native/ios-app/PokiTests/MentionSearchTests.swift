@@ -87,6 +87,45 @@ final class MentionSearchTests: XCTestCase {
         XCTAssertTrue(CapsuleText.segments("我想看设置").contains { if case .app = $0 { true } else { false } })
     }
 
+    func testNamedConnectorMentionDoesNotEnableOtherAccounts() throws {
+        try withNamedConnectorAccounts { store, work, personal in
+            XCTAssertEqual(ConnectorTools.mentioned(in: "Search @NotionWork please", store: store), [work.id])
+            XCTAssertEqual(ConnectorTools.mentioned(in: "Search @notionpersonal please", store: store), [personal.id])
+        }
+    }
+
+    func testConnectorMentionDoesNotMatchAnUnknownHandlePrefix() throws {
+        try withNamedConnectorAccounts { store, _, _ in
+            XCTAssertTrue(ConnectorTools.mentioned(in: "Search @NotionUnknown please", store: store).isEmpty)
+        }
+    }
+
+    func testGeneralAndSeparateNamedConnectorMentionsKeepAllRequestedAccounts() throws {
+        try withNamedConnectorAccounts { store, work, personal in
+            let both: Set<UUID> = [work.id, personal.id]
+            XCTAssertEqual(ConnectorTools.mentioned(in: "Search @Notion please", store: store), both)
+            XCTAssertEqual(ConnectorTools.mentioned(in: "Search @NotionWork and @NotionPersonal", store: store), both)
+        }
+    }
+
+    private func withNamedConnectorAccounts(_ check: (MCPConnectors, MCPConnectorAccount, MCPConnectorAccount) -> Void) throws {
+        _ = MCPConnectors.shared
+        let capsules = ConnectorCapsules.current
+        let suite = "ConnectorMentions-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            ConnectorCapsules.set(capsules)
+        }
+        let connector = try XCTUnwrap(MCPConnector.presets.first { $0.id == "notion" })
+        var work = MCPConnectorAccount(id: UUID(), connector: connector.id, label: "Work")
+        var personal = MCPConnectorAccount(id: UUID(), connector: connector.id, label: "Personal")
+        work.automatic = false
+        personal.automatic = false
+        defaults.set(try JSONEncoder().encode([work, personal]), forKey: "connectors.accounts")
+        check(MCPConnectors(defaults: defaults), work, personal)
+    }
+
     func testConnectorToolNamesStayUniqueAndShort() {
         var taken = Set<String>()
         let first = ConnectorTools.uniqueName(prefix: "notion", tool: "search pages", taken: &taken)
