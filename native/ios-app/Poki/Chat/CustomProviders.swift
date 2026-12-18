@@ -176,11 +176,35 @@ enum CustomProviders {
 
     @MainActor
     static func testConnection(to endpoint: CustomEndpoint, key: String, draft: CustomProvider, storage: PokiStorage = .live) async -> (result: ConnectionCheck.Result, api: CustomAPIStyle) {
-        let model = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let configuredModel = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model: String
+        if configuredModel.isEmpty {
+            do {
+                guard let discovered = try await ModelCatalog.fetchCustom(address: endpoint.normalized, key: key).first else {
+                    return (.modelDiscovery(AppLocalization.text("No chat models were returned. You can enter a model ID manually.")), endpoint.api)
+                }
+                model = discovered
+            } catch is CancellationError {
+                return (.failed(status: nil, reason: nil), endpoint.api)
+            } catch let error as ModelCatalog.DiscoveryError {
+                switch error {
+                case .authentication: return (.badKey(reason: error.message), endpoint.api)
+                case .network: return (.unreachable(reason: error.message), endpoint.api)
+                case .transport(let issue): return (.customTransport(issue), endpoint.api)
+                case .permission, .rateLimited: return (.notAllowed(reason: error.message), endpoint.api)
+                default: return (.modelDiscovery(error.message), endpoint.api)
+                }
+            } catch {
+                return (.unreachable(reason: ModelCatalog.DiscoveryError.network.message), endpoint.api)
+            }
+        } else {
+            model = configuredModel
+        }
+        guard !Task.isCancelled else { return (.failed(status: nil, reason: nil), endpoint.api) }
         let run = await ConnectionCheck.runCustom(url: endpoint.normalized, key: key, modelID: model,
                                                   api: endpoint.api, reasoning: draft.reasoning)
         guard !Task.isCancelled, run.result.passed, endpoint.api == .automatic, let saved = provider(draft.id, storage: storage),
-              saved.model == model, saved.reasoning == draft.reasoning else { return run }
+              saved.model == configuredModel, saved.reasoning == draft.reasoning else { return run }
         let keyData = try? (Keychain.read(keyAccount(saved.id), storage: storage) ?? Data())
         let savedKey = keyData.flatMap { String(data: $0, encoding: .utf8) }
         guard savedKey?.trimmingCharacters(in: .whitespacesAndNewlines) == key.trimmingCharacters(in: .whitespacesAndNewlines) else { return run }
