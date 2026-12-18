@@ -24,9 +24,7 @@ enum SettingsVault {
         write: @escaping @Sendable (Data) throws -> Void = { try Keychain.write($0, account: account) }
     ) {
         if !defaults.bool(forKey: containerRestoredKey) {
-            if restore(defaults: defaults, read: read, write: write) {
-                defaults.set(true, forKey: containerRestoredKey)
-            }
+            save(defaults: defaults, read: read, write: write)
         } else {
             nonisolated(unsafe) let targetDefaults = defaults
             ioQueue.async {
@@ -57,13 +55,19 @@ enum SettingsVault {
         return true
     }
 
-    /// The current kept settings, written to the Keychain.
+    /// Restores missing settings on an unmarked container before backing up local settings.
     static func save() {
         save(defaults: .standard, read: { try Keychain.read(account) },
              write: { try Keychain.write($0, account: account) })
     }
 
-    static func save(defaults: UserDefaults, read: () throws -> Data?, write: (Data) throws -> Void) {
+    static func save(defaults: UserDefaults, read: () throws -> Data?, write: @escaping (Data) throws -> Void) {
+        if !defaults.bool(forKey: containerRestoredKey) {
+            if restore(defaults: defaults, read: read, write: write) {
+                defaults.set(true, forKey: containerRestoredKey)
+            }
+            return
+        }
         let data: Data?
         do { data = try read() } catch { return }
         guard let saved = decodeSettings(in: data) else { return }
@@ -96,15 +100,7 @@ enum SettingsVault {
         observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { _ in
             ioQueue.async {
                 pending?.cancel()
-                let work = DispatchWorkItem {
-                    if !UserDefaults.standard.bool(forKey: containerRestoredKey) {
-                        if restore() {
-                            UserDefaults.standard.set(true, forKey: containerRestoredKey)
-                        }
-                    } else {
-                        save()
-                    }
-                }
+                let work = DispatchWorkItem { save() }
                 pending = work
                 ioQueue.asyncAfter(deadline: .now() + 1, execute: work)
             }
