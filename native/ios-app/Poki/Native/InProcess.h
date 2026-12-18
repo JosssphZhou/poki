@@ -171,7 +171,10 @@ FOUNDATION_EXPORT CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSAr
 - (nullable NSDictionary<NSString *, id> *)hitCheckAtPoint:(CGPoint)point timeout:(double)timeout
     NS_SWIFT_NAME(hitCheck(at:timeout:));
 #if DEBUG
-- (nullable NSArray<PKElementNode *> *)historySnapshotForBundle:(NSString *)bundle NS_SWIFT_NAME(historySnapshot(bundle:));
+- (BOOL)openHistoryReader;
+- (BOOL)historyAutomationOn;
+- (BOOL)probeHistoryAccessibility;
+- (NSInteger)probeHistoryTree;
 #endif
 /// home, lock, volumeUp or volumeDown. Nil when pressed, else why not.
 - (nullable NSString *)press:(NSString *)name;

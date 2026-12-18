@@ -5,9 +5,6 @@ import SwiftUI
 
 @main
 struct PokiApp: App {
-    #if DEBUG && POKI_LEARNING_LAB
-    @UIApplicationDelegateAdaptor(HistoryWakeDelegate.self) private var historyWake
-    #endif
     @State private var model: AppModel
     @State private var chat: ChatModel
     @State private var inDuoSplitView = false
@@ -20,9 +17,6 @@ struct PokiApp: App {
     }
 
     init() {
-        #if DEBUG && POKI_LEARNING_LAB
-        LocalHistory.shared.register()
-        #endif
         startupLog = StartupLog.begin()
         // PokiLauncher (Rust) and the relay write to sockets the other side may have closed. In an app,
         // unlike a Rust executable, nothing ignores SIGPIPE, and it would end the whole app.
@@ -73,7 +67,7 @@ struct PokiApp: App {
         // reading starts without waiting for Poki to be opened.
         if !model.computerPrepared { HistoryCapture.shared.monitor(model: model) }
         BackgroundRefresh.register(shouldContinue: {
-            model.background.isOn || model.capabilities.canCollect
+            model.background.isOn || (!model.computerPrepared && model.capabilities.canCollect)
         }, onWake: {
             model.background.woke("background refresh")
         })
@@ -332,6 +326,13 @@ struct RootView: View {
                 ChatGPTSignIn { resumeVoiceAfterSignIn = true }
             }
             .onChange(of: PokiEntry.shared.pending, initial: true) { takeEntry() }
+            #if DEBUG && POKI_LEARNING_LAB
+            .onChange(of: LocalHistory.shared.openSettings, initial: true) { _, open in
+                guard open else { return }
+                LocalHistory.shared.openSettings = false
+                openDetails([DetailsRoute.screenHistorySettings])
+            }
+            #endif
             .onChange(of: scenePhase) { takeEntry() }
     }
 
@@ -757,6 +758,8 @@ struct RootView: View {
             openDetails([DetailsRoute.voice])
         case "conversations":
             openDetails([DetailsRoute.conversations])
+        case "screenHistorySettings":
+            openDetails([DetailsRoute.screenHistorySettings])
         case "screenHistory":
             openDetails([DetailsRoute.screenHistory])
         case "updates":

@@ -3219,44 +3219,38 @@ CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSArray<NSValue *> *> 
 }
 
 #if DEBUG
-- (nullable NSArray<PKElementNode *> *)historySnapshotForBundle:(NSString *)bundle {
+- (BOOL)historyAutomationOn { return _sessions.automationOn || _sessions.enablingSeconds > 0; }
+
+- (BOOL)probeHistoryAccessibility {
     @try {
-        id ax;
-        NSDictionary *info;
-        NSString *why = nil;
-        id app = [self sharedFront:&info ax:&ax code:&why];
-        if (!app || ![info[@"bundleId"] isEqualToString:bundle] || info[@"pane"]) return nil;
-        const NSInteger depthLimit = 64, nodeLimit = 10000;
-        id root = PKRequestSnapshotChecked(3, ax, app, depthLimit, nodeLimit, NULL, YES);
-        if (!root) return nil;
-        NSMutableArray *out = [NSMutableArray array];
-        __block NSInteger count = 0;
-        __block BOOL (^walk)(id, NSInteger);
-        __weak __block BOOL (^recurse)(id, NSInteger);
-        recurse = walk = ^BOOL(id node, NSInteger depth) {
-            if (++count >= nodeLimit || depth >= depthLimit - 1) return NO;
-            if (([node respondsToSelector:NSSelectorFromString(@"isTruncated")] && PKSnapshotFlag(node, @"isTruncated", YES))
-                || ([node respondsToSelector:NSSelectorFromString(@"isPartial")] && PKSnapshotFlag(node, @"isPartial", YES))
-                || ([node respondsToSelector:NSSelectorFromString(@"isComplete")] && !PKSnapshotFlag(node, @"isComplete", NO))) return NO;
-            NSString *type = PKTypeName([node elementType]);
-            if ([type hasSuffix:@"Field"] || [type isEqualToString:@"TextView"] || [type isEqualToString:@"Keyboard"]) return NO;
-            NSArray *children = [node children];
-            if (![children isKindOfClass:NSArray.class] || children.count >= nodeLimit) return NO;
-            PKElementNode *item = [PKElementNode new];
-            item.type = type;
-            item.label = PKText([node label]);
-            item.frame = [node frame];
-            item.depth = depth;
-            [out addObject:item];
-            for (id child in children) if (!recurse(child, depth + 1)) return NO;
-            return YES;
-        };
-        if (!walk(root, 0) || ![[self frontApp][@"bundleId"] isEqualToString:bundle]) return nil;
-        return out;
-    } @catch (__unused NSException *error) {
-        return nil;
-    }
+        if (self.historyAutomationOn || PKPhoneLocked()) return NO;
+        uint64_t generation = _sessions.generation;
+        if (!generation || ![self accessibilityFor:generation]) return NO;
+        @synchronized (self) { return _accessibilityGeneration == generation && !self.historyAutomationOn; }
+    } @catch (__unused NSException *exception) { return NO; }
 }
+
+- (NSInteger)probeHistoryTree {
+    @try {
+        if (self.historyAutomationOn || PKPhoneLocked()) return 0;
+        id ax = [self accessibilityFor:_sessions.generation];
+        for (id app in PKActiveApplications(ax)) {
+            if (PKAXPid(app) != getpid()) continue;
+            id root = PKRequestSnapshotChecked(3, ax, app, 64, 10000, NULL, YES);
+            return root && !self.historyAutomationOn ? (NSInteger)PKCount(root) : 0;
+        }
+    } @catch (__unused NSException *exception) {}
+    return 0;
+}
+
+- (BOOL)openHistoryReader {
+    @try {
+        if (self.historyAutomationOn || PKPhoneLocked()) return NO;
+        NSError *error = nil;
+        return [_sessions openWithoutAutomation:&error] != nil && !self.historyAutomationOn;
+    } @catch (__unused NSException *exception) { return NO; }
+}
+
 #endif
 
 - (nullable NSArray<PKElementNode *> *)sourceSnapshot:(NSDictionary **)frontInfo

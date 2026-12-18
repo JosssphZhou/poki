@@ -455,12 +455,14 @@ final class HistoryCapture: ObservableObject {
 
     /// Whether reads of this app are kept, by the list the owner chose.
     func keeps(_ app: String) -> Bool {
+        Self.keeps(app, mode: listMode, list: listMode == .exclude ? excluded : included)
+    }
+
+    static func keeps(_ app: String, mode: ListMode, list: [String]) -> Bool {
         guard app.range(of: #"\A[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\z"#, options: .regularExpression) != nil else { return false }
         if Self.isPoki(app) { return false }
-        return switch listMode {
-        case .exclude: !excluded.contains { $0.caseInsensitiveCompare(app) == .orderedSame }
-        case .include: included.contains { $0.caseInsensitiveCompare(app) == .orderedSame }
-        }
+        let listed = list.contains { $0.caseInsensitiveCompare(app) == .orderedSame }
+        return mode == .exclude ? !listed : listed
     }
 
     func exclude(_ app: String) {
@@ -562,9 +564,7 @@ final class HistoryCapture: ObservableObject {
             if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
             guard self.run == me else { return }
             #if targetEnvironment(simulator)
-            if let refused = self.refusal(model) { self.end(me, refused); return }
-            self.set(.reading)
-            await self.runOnSimulator(me: me, duration: duration, model: model)
+            self.end(me, .noConnection)
             #else
             // A single read is one try, as before. A run lasts through what interrupts it (the
             // owner, 2026-11-18): while the local connection is down or an agent's task has the
@@ -741,6 +741,9 @@ final class HistoryCapture: ObservableObject {
             // notify_register_dispatch delivers on DispatchQueue.main.
             MainActor.assumeIsolated {
                 guard let self else { return }
+                #if DEBUG && POKI_LEARNING_LAB
+                LocalHistory.shared.conditionsChanged()
+                #endif
                 if self.lockedOrDark {
                     self.deviceLockChanged()
                 } else {
@@ -900,9 +903,36 @@ final class HistoryCapture: ObservableObject {
     func keep(_ line: [String: Any]) -> Bool { keep(HistoryBridge.Read(line)) }
 
     @discardableResult
-    func keep(_ read: HistoryBridge.Read, localSample: Bool = false) -> Bool {
+    func keep(_ read: HistoryBridge.Read) -> Bool {
+        guard let app = eligibleApp(for: read), let text = read.text else { return false }
+        let now = Date()
+        HistoryStore.shared.add(at: now, app: app, title: read.title, text: text, tree: read.tree)
+        lastKept = now
+        changes += 1
+        return true
+    }
+
+    #if DEBUG && POKI_LEARNING_LAB
+    func storeLocal(_ read: HistoryBridge.Read, permit: HistoryStore.WritePermit) async -> Bool {
+        guard enabled, !screenOff, let app = eligibleApp(for: read),
+              app == read.app, let text = read.text else { return false }
+        let now = Date()
+        let written = await withCheckedContinuation { done in
+            HistoryStore.shared.add(at: now, app: app, title: read.title, text: text, localSample: true, permit: permit) {
+                done.resume(returning: $0)
+            }
+        }
+        if written {
+            lastKept = now
+            changes += 1
+        }
+        return written
+    }
+    #endif
+
+    private func eligibleApp(for read: HistoryBridge.Read) -> String? {
         let line = read.line
-        guard read.ok else { return false }
+        guard read.ok else { return nil }
         var app = line["app"] as? String ?? ""
         let home = app.caseInsensitiveCompare("com.apple.springboard") == .orderedSame
         if app.isEmpty || Self.isWeb(app) {
@@ -916,18 +946,13 @@ final class HistoryCapture: ObservableObject {
         }
         // No app of the owner's: the launcher leaves its screen unread from now on.
         if !app.isEmpty, !home, HistoryAppNames.isProcess(app) { learn(process: app) }
-        guard let text = read.text else { return false }
+        guard read.text != nil else { return nil }
         // The Home Screen is left out with its notification banners: a banner names the sending app
         // only by its display name, so the app lists could not leave it out. A left-out app leaves
         // no trace, not even a line in the observing record.
-        if app.caseInsensitiveCompare("com.apple.springboard") == .orderedSame { return false }
-        if HistoryAppNames.isProcess(app) { return false }
-        guard keeps(app) else { return false }
-        let now = Date()
-        HistoryStore.shared.add(at: now, app: app, title: read.title, text: text, tree: read.tree, localSample: localSample)
-        lastKept = now
-        changes += 1
-        return true
+        if app.caseInsensitiveCompare("com.apple.springboard") == .orderedSame { return nil }
+        if HistoryAppNames.isProcess(app) { return nil }
+        return keeps(app) ? app : nil
     }
 
     // MARK: Deleting
@@ -959,103 +984,4 @@ final class HistoryCapture: ObservableObject {
         changes += 1
         SensesMemories.shared.historyCleared(everything: false)
     }
-
-    #if targetEnvironment(simulator)
-    private static let simulatorQueue = DispatchQueue(label: "nz.zheha.poki.history-simulator", qos: .utility)
-
-    private func runOnSimulator(me: Int, duration: Int, model: AppModel) async {
-        let deadline = Date().addingTimeInterval(Double(duration))
-        var lastApp = ""
-        var lastLines: [String] = []
-        var openedSession = false
-        defer {
-            if openedSession {
-                Self.simulatorQueue.async { _ = PKInProcess.shared().close() }
-            }
-        }
-        while self.run == me, self.status == .reading, Date() < deadline {
-            if model.hasOpenInProcessSession { self.end(me, .task); return }
-            let snapshot: (app: String, title: String, lines: [String])? = await withCheckedContinuation { done in
-                Self.simulatorQueue.async {
-                    let probe = PKInProcess.shared()
-                    let ready = (probe.prepare()["ok"] as? Bool) == true
-                    guard ready else { done.resume(returning: nil); return }
-                    let front = probe.frontApp()
-                    let app = (front["bundleId"] as? String) ?? ""
-                    guard !app.isEmpty, !Self.isPoki(app) else { done.resume(returning: nil); return }
-                    guard let xml = probe.sourceXML(nil, maxDepth: 40, maxChildren: 400, code: nil) else {
-                        done.resume(returning: nil)
-                        return
-                    }
-                    let parsed = SimulatorScreenXML.parse(xml)
-                    done.resume(returning: (app, parsed.title, parsed.lines))
-                }
-            }
-            openedSession = true
-            guard self.run == me, self.status == .reading else { return }
-            if let snapshot, !snapshot.lines.isEmpty, (snapshot.app != lastApp || snapshot.lines != lastLines) {
-                lastApp = snapshot.app
-                lastLines = snapshot.lines
-                self.took(HistoryBridge.Read([
-                    "ok": true,
-                    "app": snapshot.app,
-                    "title": snapshot.title,
-                    "text": snapshot.lines,
-                    "changed": true,
-                ]), run: me, model: model)
-            }
-            guard self.run == me, self.status == .reading else { return }
-            // The simulator has no phone to spare: it reads at the old pace.
-            try? await Task.sleep(for: .seconds(5))
-        }
-    }
-    #endif
 }
-
-#if targetEnvironment(simulator)
-private final class SimulatorScreenXML: NSObject, XMLParserDelegate {
-    private var skipDepth = 0
-    private var title = ""
-    private var lines: [String] = []
-    private static let secretTerms = [
-        "password", "passcode", "verification code", "one-time code",
-        "密码", "密碼", "验证码", "驗證碼",
-    ]
-
-    static func parse(_ xml: String) -> (title: String, lines: [String]) {
-        let reader = SimulatorScreenXML()
-        let parser = XMLParser(data: Data(xml.utf8))
-        parser.delegate = reader
-        _ = parser.parse()
-        return (reader.title, reader.lines)
-    }
-
-    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String] = [:]) {
-        if skipDepth > 0 {
-            skipDepth += 1
-            return
-        }
-        let type = attributes["type"] ?? elementName
-        if type == "XCUIElementTypeKeyboard" || type == "XCUIElementTypeKey" || type == "XCUIElementTypeSecureTextField" {
-            skipDepth = 1
-            return
-        }
-        if type == "XCUIElementTypeApplication" { return }
-        let label = (attributes["label"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = (attributes["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let value = (attributes["value"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let descriptor = "\(name) \(label)".lowercased()
-        let isSecret = !value.isEmpty && Self.secretTerms.contains { descriptor.contains($0) }
-        if type == "XCUIElementTypeNavigationBar", title.isEmpty, !label.isEmpty {
-            title = label
-        }
-        for piece in isSecret ? [label] : [label, value] where !piece.isEmpty && lines.last != piece {
-            lines.append(piece)
-        }
-    }
-
-    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
-        if skipDepth > 0 { skipDepth -= 1 }
-    }
-}
-#endif
