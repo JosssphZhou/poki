@@ -47,6 +47,12 @@ final class HistoryStore: @unchecked Sendable {
         file = folder.appendingPathComponent("history.sqlite")
     }
 
+    deinit {
+        // Enqueued work retains the store until it finishes. Do not sync onto the queue:
+        // the final reference may itself be released there.
+        if let db { sqlite3_close(db) }
+    }
+
     // MARK: Opening
 
     /// Opens the database when it is not open. Fails while the phone is locked, and is tried again
