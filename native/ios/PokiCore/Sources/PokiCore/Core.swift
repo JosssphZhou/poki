@@ -641,6 +641,18 @@ public final class PokiCore: @unchecked Sendable {
 
     /// Only the session that began the task ends it; nil ends any.
     func endTask(session: String?, switching: Bool = true, ifNoLocalWorkspace: Bool = false, localTask: String? = nil) async -> String? {
+        // Teardown must outlive cancellation of the chat that owned the workspace.
+        // Preserve the phone Stop token so cleanup cannot revive stopped automation.
+        let cancellation = PhoneOperationCancellation.automation
+        return await Task.detached { [self] in
+            await PhoneOperationCancellation.$automation.withValue(cancellation) {
+                await endTaskCleanup(session: session, switching: switching,
+                                     ifNoLocalWorkspace: ifNoLocalWorkspace, localTask: localTask)
+            }
+        }.value
+    }
+
+    private func endTaskCleanup(session: String?, switching: Bool, ifNoLocalWorkspace: Bool, localTask: String?) async -> String? {
         if let localTask { taskScreenshots.clear(task: localTask) }
         if session == nil, localTask == "owner-fast-voice", !switching {
             return nil
@@ -1197,6 +1209,7 @@ final class Gate: @unchecked Sendable {
     }
 
     func enter(waiting seconds: Double) async -> Bool {
+        guard !Task.isCancelled else { return false }
         if tryEnter() { return true }
         guard seconds > 0 else { return false }
         let waiter: Waiter = lock.withLock {
