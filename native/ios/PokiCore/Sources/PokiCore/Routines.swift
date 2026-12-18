@@ -782,7 +782,8 @@ public final class SkillStore: @unchecked Sendable {
     /// Renames a routine; an agent cannot rename a locked one, and the owner's rename locks it.
     @discardableResult
     public func rename(_ name: String, to new: String, by: String = SkillStore.owner) -> Bool {
-        withFile(true) { f in
+        guard !new.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return withFile(true) { f in
             guard let i = f.skills.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }),
                   !f.skills[i].isLocked || by == Self.owner,
                   // Not onto another routine's name, which would hide that one.
