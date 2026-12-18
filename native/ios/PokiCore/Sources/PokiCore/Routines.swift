@@ -878,6 +878,13 @@ public final class SkillStore: @unchecked Sendable {
             func routineIndex(_ name: String?) -> Int? { name.flatMap { n in f.skills.firstIndex { $0.name.caseInsensitiveCompare(n) == .orderedSame } } }
             if change.page != nil || change.pageBefore != nil {
                 guard Self.undoPage(change, in: &f) else { return false }
+                // The undo's protective lock is not a later content edit. Carry it into
+                // the preceding matching result so the owner can keep undoing history.
+                if change.by != Self.owner, let before = change.pageBefore {
+                    for older in changes.indices where older > c && changes[older].undone != true && changes[older].page == before {
+                        changes[older].page?.locked = true
+                    }
+                }
                 changes[c].undone = true
                 f.changes = changes
                 return true
