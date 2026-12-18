@@ -263,13 +263,13 @@ final class MemoryLibrary {
         if let store {
             if changed {
                 switch before.kind {
-                case .memory: store.editNote(id, text: clean, app: .some(app))
+                case .memory: store.editNote(id, text: clean, app: .some(app), locked: locked)
                 case .skill: store.rename(before.text, to: clean, by: RoutineStore.owner)
                 case .habit: break
                 }
             }
             // The store locked what it changed; the switch has the last word.
-            let lockedNow = changed ? true : before.locked
+            let lockedNow = changed ? (before.kind == .memory ? locked : true) : before.locked
             // A skill is found by its name, which the rename may just have changed.
             if lockedNow != locked { store.setLocked(before.kind == .skill ? (changed ? clean : before.text) : id, locked) }
             reload()

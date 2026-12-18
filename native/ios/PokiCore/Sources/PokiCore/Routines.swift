@@ -850,15 +850,15 @@ public final class SkillStore: @unchecked Sendable {
         }
     }
 
-    /// The owner's change to a note: its text and app. It locks, and no longer links to where it was
-    /// heard, since the words are now the owner's.
-    public func editNote(_ id: String, text: String, app: String?? = .none) {
+    /// The owner's change to a note: text, app and final lock state are saved together.
+    /// Locks by default; the editor may explicitly leave it unlocked. The source is cleared.
+    public func editNote(_ id: String, text: String, app: String?? = .none, locked: Bool = true) {
         withFile(true) { f in
             guard let i = f.notes.firstIndex(where: { $0.id == id }) else { return }
             let old = f.notes[i]
             f.notes[i].text = String(text.prefix(Self.maxNoteLength))
             if case .some(let app) = app { f.notes[i].app = app }
-            f.notes[i].locked = true
+            f.notes[i].locked = locked ? true : nil
             f.notes[i].heard = nil
             f.notes[i].edited = Date()
             Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.edited, id: Self.newID(), at: Date(), by: Self.owner, note: f.notes[i],
@@ -892,13 +892,13 @@ public final class SkillStore: @unchecked Sendable {
                 if let locks { routine.locked = locks }
                 f.skills.append(routine.migrated())
             case (MemoryChangeRecord.added, let note?, _):
-                guard let i = f.notes.firstIndex(where: { $0.id == note.id }) else { return false }
+                guard let i = f.notes.firstIndex(where: { $0.id == note.id }), f.notes[i] == note else { return false }
                 f.notes.remove(at: i)
             case (MemoryChangeRecord.added, nil, _):
                 guard let i = routineIndex(change.routineName) else { return false }
                 f.skills.remove(at: i)
             case (MemoryChangeRecord.edited, let note?, _):
-                guard let i = f.notes.firstIndex(where: { $0.id == note.id }) else { return false }
+                guard let i = f.notes.firstIndex(where: { $0.id == note.id }), f.notes[i] == note else { return false }
                 if var old = change.before {
                     if let locks { old.locked = locks }
                     f.notes[i] = old
