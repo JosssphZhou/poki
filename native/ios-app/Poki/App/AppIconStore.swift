@@ -130,6 +130,7 @@ final class AppIconStore {
         followDirectory()
         guard let key = Self.key(app), memory[key] == nil, !unknown.contains(key), let id = Self.bundleID(app),
               !fetching.contains(id), !DiskCache.missedRecently(id) else { return }
+        let lookupDirectory = directory
         fetching.insert(id)
         defer { fetching.remove(id) }
         switch await lookup(id) {
@@ -137,9 +138,11 @@ final class AppIconStore {
             DiskCache.write(image, id)
             followDirectory()
             guard Self.bundleID(app) == id else { return }
-            memory[key] = image
-            missingByLook.remove(key + "|light")
-            missingByLook.remove(key + "|dark")
+            if DynamicApps.version == lookupDirectory {
+                memory[key] = image
+                missingByLook.remove(key + "|light")
+                missingByLook.remove(key + "|dark")
+            }
             announce()
         case .absent:
             DiskCache.missed(id)
