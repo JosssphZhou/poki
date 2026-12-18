@@ -721,8 +721,16 @@ public final class SkillStore: @unchecked Sendable {
     public var notes: [MemoryNote] { withFile { $0.notes } }
     /// The latest changes, newest first.
     public var changes: [MemoryChangeRecord] { withFile { $0.changes ?? [] } }
+    private static func noteIndex(_ idOrText: String, in notes: [MemoryNote]) -> Int? {
+        notes.firstIndex { $0.id == idOrText }
+            ?? notes.firstIndex { $0.text.caseInsensitiveCompare(idOrText) == .orderedSame }
+    }
+
     public func note(_ idOrText: String) -> MemoryNote? {
-        withFile { f in f.notes.first { $0.id == idOrText || $0.text.caseInsensitiveCompare(idOrText) == .orderedSame } }
+        withFile { file in
+            let notes = file.notes
+            return Self.noteIndex(idOrText, in: notes).map { notes[$0] }
+        }
     }
     public var runLog: [SkillRunLog] { withFile { $0.runs } }
 
@@ -842,7 +850,7 @@ public final class SkillStore: @unchecked Sendable {
     @discardableResult
     public func forgetNote(_ idOrText: String, by: String = SkillStore.owner) -> Bool {
         withFile(true) { f in
-            guard let i = f.notes.firstIndex(where: { $0.id == idOrText || $0.text.caseInsensitiveCompare(idOrText) == .orderedSame }),
+            guard let i = Self.noteIndex(idOrText, in: f.notes),
                   !f.notes[i].isLocked || by == Self.owner else { return false }
             let old = f.notes.remove(at: i)
             Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.forgot, id: Self.newID(), at: Date(), by: by, note: old))
