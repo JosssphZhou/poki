@@ -485,8 +485,9 @@ struct SigningOptionsPage: View {
     private func save() {
         let url = address.trimmingCharacters(in: .whitespaces)
         guard !url.isEmpty, url != saved, url != sent else { return }
-        sent = url
-        Task { await signer.setAnisette(url) }
+        Task {
+            if await signer.setAnisette(url) { sent = url }
+        }
     }
 }
 
