@@ -112,7 +112,7 @@ final class HistoryStore: @unchecked Sendable {
         for (offset, value) in values.enumerated() {
             let index = Int32(offset + 1)
             switch value {
-            case .text(let text): sqlite3_bind_text(statement, index, text, -1, Self.transient)
+            case .text(let text): sqlite3_bind_text64(statement, index, text, UInt64(text.utf8.count), Self.transient, UInt8(SQLITE_UTF8))
             case .real(let number): sqlite3_bind_double(statement, index, number)
             case .integer(let number): sqlite3_bind_int64(statement, index, number)
             case .blob(let data):
@@ -137,7 +137,8 @@ final class HistoryStore: @unchecked Sendable {
     }
 
     private static func string(_ statement: OpaquePointer, _ column: Int32) -> String {
-        sqlite3_column_text(statement, column).map { String(cString: $0) } ?? ""
+        guard let bytes = sqlite3_column_text(statement, column) else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, column))), as: UTF8.self)
     }
 
     private static func entry(_ statement: OpaquePointer) -> HistoryEntry {
