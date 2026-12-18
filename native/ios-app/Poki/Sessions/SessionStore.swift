@@ -1100,12 +1100,53 @@ final class SessionStore {
 
     /// A session from a backup; the newer copy wins.
     func restore(_ data: Data) throws {
+        mergeRestoredSession(try Self.decodeBackupSession(data))
+    }
+
+    /// Only the owner's file-import path calls this. Decode the whole batch before
+    /// writing anything so an invalid record cannot leave a half-imported conversation list.
+    func restoreBackupSessions(_ extras: [String: JSON]) throws -> Bool {
+        guard let value = extras["sessions"] else { return false }
+        guard let records = value.array else { throw CocoaError(.fileReadCorruptFile) }
+        let incoming = try records.map { try Self.decodeBackupSession($0.data()) }
+        var importedIDs: Set<String> = []
+        for record in incoming {
+            // Keep live or strictly newer local conversations outside the import's
+            // persistence result. An equal snapshot may be a failed earlier import.
+            if let local = session(record.id), local.live || local.updated > record.updated { continue }
+            mergeRestoredSession(record)
+            importedIDs.insert(record.id)
+        }
+        // Respect the existing list retention limit; only check retained records.
+        let retainedIDs = importedIDs.filter { session($0) != nil }
+        for id in retainedIDs.sorted() { flush(sessionID: id) }
+        // A failed write remains retryable in memory, but must not be reported as
+        // a completed import. Do not flush or attribute unrelated local failures.
+        guard !retainedIDs.contains(where: { writeFailures.needsFlush($0) }) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return !incoming.isEmpty
+    }
+
+    private static func decodeBackupSession(_ data: Data) throws -> SavedSession {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        var session = try decoder.decode(SavedSession.self, from: data)
-        session.live = false
-        session.expirePendingQuestions()
-        if let mine = self.session(session.id), mine.updated >= session.updated { return }
+        let session = try decoder.decode(SavedSession.self, from: data)
+        // File names are derived from ids. Reject ambiguous or path-like imported ids.
+        guard !session.id.isEmpty, !session.id.contains("/"), !session.id.contains("\\"),
+              !session.id.contains("\0"), session.id != ".", session.id != ".." else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return session
+    }
+
+    private func mergeRestoredSession(_ incoming: SavedSession) {
+        var session = incoming
+        // A live local task must never be replaced by a backup, even if its date is newer.
+        if let mine = self.session(session.id), mine.live || mine.updated >= session.updated { return }
+        // The import has no running engine. Use the same interruption and expired-question
+        // handling as normal relaunch, retaining the existing action evidence.
+        session.markInterruptedTask()
         put(session)
     }
 

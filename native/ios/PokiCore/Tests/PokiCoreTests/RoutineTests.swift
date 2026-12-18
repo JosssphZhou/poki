@@ -305,6 +305,40 @@ final class RoutineTests: XCTestCase {
         XCTAssertTrue(b.brief(for: "anything").contains("Mom is the contact Mama"))
     }
 
+    func testOwnerExtrasFailureStopsMemoryMerge() throws {
+        let source = RoutineStore(url: nil)
+        _ = source.remember("Synthetic incoming note", by: "owner")
+        source.extrasProvider = { ["sessions": .array([.string("synthetic")])] }
+        let data = try source.exportData(includeExtras: true)
+        let target = RoutineStore(url: nil)
+        _ = target.remember("Synthetic existing note", by: "owner")
+        let prior = target.notes
+        let notifications = LockedBox(0)
+        target.onChange = { notifications.update { $0 += 1 } }
+        XCTAssertThrowsError(try target.importOwnerData(data) { _ in
+            throw CocoaError(.fileWriteUnknown)
+        })
+        XCTAssertEqual(target.notes, prior)
+        XCTAssertEqual(notifications.value, 0)
+        let summary = try target.importOwnerData(data) { extras in
+            XCTAssertEqual(extras["sessions"]?.array, [.string("synthetic")])
+            return true
+        }
+        XCTAssertTrue(summary.contains("saved sessions"))
+        XCTAssertEqual(Set(target.notes.map(\.text)), ["Synthetic incoming note", "Synthetic existing note"])
+        XCTAssertEqual(notifications.value, 1)
+    }
+
+    func testOwnerImportWithoutRestoredExtrasDoesNotClaimSessions() throws {
+        let source = RoutineStore(url: nil)
+        _ = source.remember("Synthetic note", by: "owner")
+        source.extrasProvider = { ["sessions": .array([])] }
+        let target = RoutineStore(url: nil)
+        let summary = try target.importOwnerData(source.exportData(includeExtras: true)) { _ in false }
+        XCTAssertFalse(summary.contains("saved sessions"))
+        XCTAssertEqual(target.notes.map(\.text), ["Synthetic note"])
+    }
+
     func testTheBackupCopyIsWrittenAndARestoredOneIsMergedIn() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("poki-routines-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
