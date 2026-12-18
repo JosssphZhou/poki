@@ -118,6 +118,9 @@ final class HistoryCapture: ObservableObject {
     @Published var enabled: Bool {
         didSet {
             guard oldValue != enabled else { return }
+            #if DEBUG && POKI_LEARNING_LAB
+            if !enabled { LocalHistory.shared.stop() }
+            #endif
             Self.queryLease.setEnabled(enabled)
             save(enabled, Self.enabledKey)
             // Turned on, the collector starts the run (it watches this switch).
@@ -393,6 +396,9 @@ final class HistoryCapture: ObservableObject {
     /// processes that are no app. A read is made on the front app's own main thread, and one
     /// thrown away here cost the owner as much as one that is kept.
     private func tellLists() {
+        #if DEBUG && POKI_LEARNING_LAB
+        LocalHistory.shared.validate()
+        #endif
         guard !loading else { return }
         var skip: [String] = [Bundle.main.bundleIdentifier ?? "nz.zheha.poki", "com.apple.springboard"]
         skip.append(contentsOf: Self.overlays)
@@ -894,7 +900,7 @@ final class HistoryCapture: ObservableObject {
     func keep(_ line: [String: Any]) -> Bool { keep(HistoryBridge.Read(line)) }
 
     @discardableResult
-    func keep(_ read: HistoryBridge.Read) -> Bool {
+    func keep(_ read: HistoryBridge.Read, localSample: Bool = false) -> Bool {
         let line = read.line
         guard read.ok else { return false }
         var app = line["app"] as? String ?? ""
@@ -918,7 +924,7 @@ final class HistoryCapture: ObservableObject {
         if HistoryAppNames.isProcess(app) { return false }
         guard keeps(app) else { return false }
         let now = Date()
-        HistoryStore.shared.add(at: now, app: app, title: read.title, text: text, tree: read.tree)
+        HistoryStore.shared.add(at: now, app: app, title: read.title, text: text, tree: read.tree, localSample: localSample)
         lastKept = now
         changes += 1
         return true
