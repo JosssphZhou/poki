@@ -1114,25 +1114,39 @@ public final class SkillStore: @unchecked Sendable {
             fit,
             within: Self.maxBriefLength / 2
         ) { "- \($0.briefLine)" }
-        // Room for the pages' headings and the index of the other pages.
+        // Measure the rendered pages, including headings and summaries, before accepting a note.
         let header = "Saved memory, one page per area (About You holds everywhere, an app's page holds in that app). Apply what is relevant:"
-        let (picked, includedNotes) = section(header, Array(eligible), within: max(0, room - 400)) { "- [\($0.id)] \($0.text)" }
-        var noteLines: [String] = []
-        if !picked.isEmpty {
-            noteLines.append(header)
-            let ids = Set(includedNotes.map(\.id))
+        func renderNotes(_ notes: [MemoryNote]) -> [String] {
+            guard !notes.isEmpty else { return [] }
+            var lines = [header]
+            let ids = Set(notes.map(\.id))
             for page in pages {
                 let shown = page.lines.filter { ids.contains($0.id) }
                 guard !shown.isEmpty else { continue }
-                noteLines.append("\(page.title)\(page.summary.map { " (\($0))" } ?? ""):")
-                noteLines += shown.map { "- [\($0.id)] \($0.text)" }
+                lines.append("\(page.title)\(page.summary.map { " (\($0))" } ?? ""):")
+                lines += shown.map { "- [\($0.id)] \($0.text)" }
             }
+            return lines
+        }
+        var includedNotes: [MemoryNote] = []
+        var noteLines: [String] = []
+        for note in eligible {
+            let candidate = renderNotes(includedNotes + [note])
+            guard candidate.joined(separator: "\n").count <= room else { continue }
+            includedNotes.append(note)
+            noteLines = candidate
         }
         let shownPages = Set(includedNotes.map { $0.app?.lowercased() ?? "" })
         let others = pages.filter { !shownPages.contains($0.app?.lowercased() ?? "") }.prefix(12)
-        if !others.isEmpty {
-            noteLines.append("Other memory pages (skills {action: \"page\", app} reads one): " + others.map { $0.title + ($0.summary.map { " (\($0))" } ?? "") }.joined(separator: "; "))
+        let indexHeader = "Other memory pages (skills {action: \"page\", app} reads one): "
+        var indexEntries: [String] = []
+        for page in others {
+            let entry = page.title + (page.summary.map { " (\($0))" } ?? "")
+            let candidate = indexHeader + (indexEntries + [entry]).joined(separator: "; ")
+            guard (noteLines + [candidate]).joined(separator: "\n").count <= room else { continue }
+            indexEntries.append(entry)
         }
+        if !indexEntries.isEmpty { noteLines.append(indexHeader + indexEntries.joined(separator: "; ")) }
         return TaskBrief(text: (noteLines + skillLines).joined(separator: "\n"), notes: includedNotes)
     }
 
