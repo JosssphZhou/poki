@@ -89,6 +89,18 @@ final class HistoryStoreTests: XCTestCase {
         }
     }
 
+    func testPruningOnlyObservingRecordsNotifiesChange() async {
+        store.note("fixture", at: Date().addingTimeInterval(-31 * 86_400))
+        let before = await store.summaryGeneration()
+        let changed = expectation(description: "record pruning notifies visible lists")
+        store.prune(days: 30, onChange: { changed.fulfill() })
+        let records = await store.records()
+        XCTAssertTrue(records.isEmpty)
+        let after = await store.summaryGeneration()
+        XCTAssertNotEqual(before, after)
+        await fulfillment(of: [changed], timeout: 1)
+    }
+
     func testEmptyStoreAndReadCount() async {
         let empty = await store.size()
         XCTAssertEqual(empty.entries, 0)

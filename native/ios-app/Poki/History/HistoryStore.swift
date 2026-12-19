@@ -196,8 +196,8 @@ final class HistoryStore: @unchecked Sendable {
             let now = Date().timeIntervalSince1970
             let cut = now - Double(days) * 86_400
             let end = now - Double(max(days, summaryDays)) * 86_400
-            self.run("DELETE FROM record WHERE at < ?", [.real(now - 30 * 86_400)])
             let before = sqlite3_total_changes64(db)
+            self.run("DELETE FROM record WHERE at < ?", [.real(now - 30 * 86_400)])
             defer {
                 if sqlite3_total_changes64(db) != before {
                     self.generation = UUID()
