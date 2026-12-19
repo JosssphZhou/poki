@@ -91,6 +91,100 @@ final class ComposerReturnTests: XCTestCase {
         settle { field.plainText.isEmpty }
     }
 
+    func testBindingUpdatePreservesSelectedTextAfterCapsule() throws {
+        let (field, draft) = try composer()
+        draft.text = "打开闲鱼看看订单"
+        settle { field.plainText == draft.text }
+        XCTAssertEqual(field.textStorage.length, 7)
+        field.selectedRange = NSRange(location: 3, length: 2)
+
+        draft.text = "先打开闲鱼看看订单"
+        settle { field.plainText == draft.text }
+        XCTAssertEqual(field.selectedRange, NSRange(location: 4, length: 2))
+        XCTAssertEqual(field.text(in: try XCTUnwrap(field.selectedTextRange)), "看看")
+
+        draft.text += "，再看消息"
+        settle { field.plainText == draft.text }
+        XCTAssertEqual(field.selectedRange, NSRange(location: 4, length: 2))
+        type("check ", into: field)
+        settle { draft.text == "先打开闲鱼check 订单，再看消息" }
+        XCTAssertEqual(field.selectedRange, NSRange(location: 10, length: 0))
+    }
+
+    func testMidDraftPinyinCommitKeepsTheCaretAcrossAViewUpdate() async throws {
+        let (field, draft) = try composer()
+        draft.text = "打开闲鱼看看订单"
+        settle { field.plainText == draft.text }
+        XCTAssertEqual(field.textStorage.length, 7)
+        field.selectedRange = NSRange(location: 3, length: 0)
+        field.setMarkedText("wode", selectedRange: NSRange(location: 4, length: 0))
+        field.delegate?.textViewDidChange?(field)
+        XCTAssertNotNil(field.markedTextRange)
+        XCTAssertEqual(field.plainText, "打开闲鱼wode看看订单")
+
+        draft.typeSize = .xLarge
+        NotificationCenter.default.post(name: AppIconStore.changed, object: AppIconStore.shared)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(field.markedTextRange)
+        XCTAssertEqual(field.plainText, "打开闲鱼wode看看订单")
+
+        field.insertText("我的")
+        field.delegate?.textViewDidChange?(field)
+        settle { draft.text == "打开闲鱼我的看看订单" }
+        XCTAssertNil(field.markedTextRange)
+        XCTAssertEqual(field.selectedRange, NSRange(location: 5, length: 0))
+        type("新", into: field)
+        settle { draft.text == "打开闲鱼我的新看看订单" }
+        XCTAssertEqual(field.selectedRange, NSRange(location: 6, length: 0))
+    }
+
+    func testViewUpdateDoesNotReplayTheBindingBeforeTheKeyboardReportsItsCommit() throws {
+        let (field, draft) = try composer()
+        draft.text = "打开闲鱼看看订单"
+        settle { field.plainText == draft.text }
+        field.selectedRange = NSRange(location: 3, length: 0)
+        field.setMarkedText("wode", selectedRange: NSRange(location: 4, length: 0))
+        field.delegate?.textViewDidChange?(field)
+        settle { draft.text == "打开闲鱼wode看看订单" }
+
+        let delegate = field.delegate
+        field.delegate = nil
+        field.insertText("我的")
+        XCTAssertNil(field.markedTextRange)
+        XCTAssertEqual(field.plainText, "打开闲鱼我的看看订单")
+        let initialSize = try XCTUnwrap(field.font).pointSize
+        draft.typeSize = .xLarge
+        settle { (field.font?.pointSize ?? 0) > initialSize }
+        field.delegate = delegate
+        field.delegate?.textViewDidChange?(field)
+        try captureCaret(in: field)
+
+        XCTAssertEqual(draft.text, "打开闲鱼我的看看订单")
+        XCTAssertEqual(field.selectedRange, NSRange(location: 5, length: 0))
+    }
+
+    func testDraftUpdateWaitsForMarkedTextWithoutLosingTheUpdate() async throws {
+        let (field, draft) = try composer()
+        draft.text = "打开闲鱼看看订单"
+        settle { field.plainText == draft.text }
+        field.selectedRange = NSRange(location: 3, length: 0)
+        field.setMarkedText("wode", selectedRange: NSRange(location: 4, length: 0))
+        field.delegate?.textViewDidChange?(field)
+        let selection = field.selectedRange
+        let restored = "打开闲鱼我的看看订单，再看消息"
+        draft.text = restored
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(field.markedTextRange)
+        XCTAssertEqual(field.plainText, "打开闲鱼wode看看订单")
+        XCTAssertEqual(field.selectedRange, selection)
+
+        field.setMarkedText("我的", selectedRange: NSRange(location: 2, length: 0))
+        field.unmarkText()
+        settle { field.plainText == restored }
+        XCTAssertEqual(draft.text, restored)
+        XCTAssertEqual(field.selectedRange, NSRange(location: 5, length: 0))
+    }
+
     func testPastingTextThatEndsInANewLineKeepsTheDraft() throws {
         let (field, draft) = try composer()
         let previous = UIPasteboard.general.items
@@ -143,8 +237,115 @@ final class ComposerReturnTests: XCTestCase {
         XCTAssertEqual(draft.sent, [])
     }
 
+    func testLaggedSwiftUIEchoDuringPinyinCompositionDoesNotOverwriteCommittedChinese() async throws {
+        let (field, draft) = try composer()
+        let coordinator = try XCTUnwrap(field.delegate as? CapsuleField.Coordinator)
+
+        field.setMarkedText("d", selectedRange: NSRange(location: 1, length: 0))
+        field.delegate?.textViewDidChange?(field)
+        field.setMarkedText("da", selectedRange: NSRange(location: 2, length: 0))
+        field.delegate?.textViewDidChange?(field)
+        field.setMarkedText("da\u{2006}k", selectedRange: NSRange(location: 4, length: 0))
+        field.delegate?.textViewDidChange?(field)
+
+        // Simulate SwiftUI delivering an asynchronous updateUIView one keystroke behind while composing.
+        coordinator.updateText("da", in: field)
+        XCTAssertNotNil(field.markedTextRange)
+
+        field.setMarkedText("da\u{2006}ka", selectedRange: NSRange(location: 5, length: 0))
+        field.delegate?.textViewDidChange?(field)
+        field.setMarkedText("da\u{2006}kai", selectedRange: NSRange(location: 6, length: 0))
+        field.delegate?.textViewDidChange?(field)
+
+        // User selects the Chinese candidate "打开".
+        field.insertText("打开")
+        field.delegate?.textViewDidChange?(field)
+        try await Task.sleep(for: .milliseconds(80))
+
+        XCTAssertNil(field.markedTextRange)
+        XCTAssertEqual(field.plainText, "打开", "Lagged Pinyin echo must never overwrite committed Chinese")
+        XCTAssertEqual(draft.text, "打开")
+
+        XCTAssertFalse(try pressReturn(field))
+        XCTAssertEqual(draft.sent, ["打开"])
+        settle { field.plainText.isEmpty }
+    }
+
+    func testLaggedEchoFollowedByKeyboardConfirmPreservesFullTextWithoutTruncating() async throws {
+        let (field, draft) = try composer()
+        let coordinator = try XCTUnwrap(field.delegate as? CapsuleField.Coordinator)
+
+        field.setMarkedText("d", selectedRange: NSRange(location: 1, length: 0))
+        field.delegate?.textViewDidChange?(field)
+        field.setMarkedText("da", selectedRange: NSRange(location: 2, length: 0))
+        field.delegate?.textViewDidChange?(field)
+        field.setMarkedText("da\u{2006}k", selectedRange: NSRange(location: 4, length: 0))
+        field.delegate?.textViewDidChange?(field)
+
+        // Lagged SwiftUI echo arrives mid-composition.
+        coordinator.updateText("da", in: field)
+
+        field.setMarkedText("da\u{2006}kai", selectedRange: NSRange(location: 6, length: 0))
+        field.delegate?.textViewDidChange?(field)
+
+        // Keyboard confirm/return during composition must not send or rewind to stale "da".
+        XCTAssertTrue(try pressReturn(field))
+        XCTAssertEqual(draft.sent, [])
+
+        field.unmarkText()
+        field.delegate?.textViewDidChange?(field)
+        try await Task.sleep(for: .milliseconds(80))
+
+        XCTAssertNil(field.markedTextRange)
+        XCTAssertEqual(field.plainText, "da\u{2006}kai")
+        XCTAssertEqual(draft.text, "da\u{2006}kai")
+    }
+
+    func testSendButtonDoesNotSendUncommittedMarkedPinyinFragment() async throws {
+        let (field, draft) = try composer()
+        let coordinator = try XCTUnwrap(field.delegate as? CapsuleField.Coordinator)
+
+        field.setMarkedText("da\u{2006}kai", selectedRange: NSRange(location: 6, length: 0))
+        field.delegate?.textViewDidChange?(field)
+        settle { draft.text == "da\u{2006}kai" }
+        XCTAssertNotNil(field.markedTextRange)
+
+        // Tapping the blue Send button (onSubmit -> ComposerInputView.submit()) while composing
+        // must not send the uncommitted Pinyin fragment or leave the field stuck.
+        coordinator.parent.onSubmit()
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(draft.sent, [])
+        XCTAssertEqual(field.plainText, "da\u{2006}kai")
+        XCTAssertNotNil(field.markedTextRange)
+
+        // Once the user picks Chinese "打开", tapping Send submits "打开" and clears the field cleanly.
+        field.insertText("打开")
+        field.delegate?.textViewDidChange?(field)
+        settle { draft.text == "打开" }
+        XCTAssertNil(field.markedTextRange)
+
+        coordinator.parent.onSubmit()
+        XCTAssertEqual(draft.sent, ["打开"])
+        settle { field.plainText.isEmpty && draft.text.isEmpty }
+    }
+
     private func pressReturn(_ field: CapsuleTextView) throws -> Bool {
         try XCTUnwrap(field.delegate?.textView?(field, shouldChangeTextIn: field.selectedRange, replacementText: "\n"))
+    }
+
+    private func captureCaret(in field: CapsuleTextView) throws {
+        let caret = field.caretRect(for: try XCTUnwrap(field.selectedTextRange).end)
+        let bounds = field.bounds
+        let image = UIGraphicsImageRenderer(size: bounds.size).image { context in
+            context.cgContext.translateBy(x: -bounds.minX, y: -bounds.minY)
+            field.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: caret.minX, y: caret.minY, width: 2, height: caret.height))
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "Composer after the commit"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     private func type(_ text: String, into field: CapsuleTextView) {
