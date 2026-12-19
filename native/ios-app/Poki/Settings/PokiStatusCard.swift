@@ -96,30 +96,12 @@ struct PokiMenu<Face: View>: View {
     @ViewBuilder var face: () -> Face
     /// Bumped when the chosen model changes (ModelKeys is not observable).
     @State private var modelVersion = 0
-    @State private var showsAutoUnlock = false
-    @State private var showsAutoUnlockPasscode = false
 
     var body: some View {
         menuTrigger
             .sensoryFeedback(.selection, trigger: model.approvalMode)
             .sensoryFeedback(.selection, trigger: modelVersion)
             .onReceive(NotificationCenter.default.publisher(for: ModelKeys.changed)) { _ in modelVersion += 1 }
-            .sheet(isPresented: $showsAutoUnlock) {
-                NavigationStack {
-                    Form {
-                        AutoUnlockSection(setting: model.autoUnlock, canEnable: model.supportsAutoUnlock,
-                                          showsPasscode: $showsAutoUnlockPasscode)
-                    }
-                    .navigationTitle("Automatic Unlock")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) { Button("Done") { showsAutoUnlock = false } }
-                    }
-                    .sheet(isPresented: $showsAutoUnlockPasscode) {
-                        AutoUnlockPasscodeForm(setting: model.autoUnlock)
-                    }
-                }
-            }
     }
 
     /// The menu opens: the bear answers the tap, and the hint that Poki has a menu is done.
@@ -217,16 +199,7 @@ struct PokiMenu<Face: View>: View {
             primaryItems.append(outfits)
         }
 
-        var topLevel: [UIMenuElement] = [UIMenu(title: "", options: .displayInline, children: primaryItems)]
-        if model.supportsAutoUnlock {
-            let autoUnlock = UIAction(
-                title: AppLocalization.text("Automatic Unlock"),
-                image: UIImage(systemName: "lock.open")
-            ) { _ in showsAutoUnlock = true }
-            autoUnlock.accessibilityIdentifier = "status.autoUnlock"
-            topLevel.append(autoUnlock)
-        }
-        return UIMenu(title: "", children: topLevel)
+        return UIMenu(title: "", children: [UIMenu(title: "", options: .displayInline, children: primaryItems)])
     }
 
     private func nativeModelGroup(_ title: String, provider: ModelProvider, choices: [ChatModelChoice], selectedID: String?) -> UIMenu {

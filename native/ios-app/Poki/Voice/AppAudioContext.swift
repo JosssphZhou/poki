@@ -84,9 +84,7 @@ enum AppAudioContext {
               recognizer.isAvailable else { return "" }
         #if os(iOS)
         if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
-            _ = await withCheckedContinuation { continuation in
-                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
-            }
+            _ = await OpeningSpeech.requestSpeechAuthorization()
         }
         #endif
         try Task.checkCancellation()

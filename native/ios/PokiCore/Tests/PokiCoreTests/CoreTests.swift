@@ -77,6 +77,22 @@ final class LoopbackWaitTests: XCTestCase {
 }
 
 final class AutomationAuthorizationTests: XCTestCase {
+    func testUnsentLaunchDuringStartupCanReadAgainWithoutOwnerHandoff() async {
+        let (core, wda, host) = makeCore {
+            $0.runnerWait = 0
+            $0.resolveInstalledApp = { $0 == "com.apple.shortcuts" ? $0 : nil }
+        }
+        host.state.value = .starting("Not started")
+        let launch = await core.callTool("do", arguments: #"{"actions":[{"launch":"com.apple.shortcuts"}]}"#)
+        XCTAssertFalse(launch.waitingForOwner, launch.text)
+        XCTAssertTrue(launch.runnerStarting, launch.text)
+        XCTAssertTrue(launch.text.contains("Nothing was sent"), launch.text)
+        host.state.value = .running
+        let read = await core.callTool("look", arguments: #"{"full":true}"#)
+        XCTAssertNotNil(read.numberedScreen, read.text)
+        XCTAssertTrue(wda.bodies("POST /wda/apps/activate").isEmpty)
+    }
+
     func testOriginalLookReadsTheScreenAfterTheOwnerAllowsAutomation() async {
         let (core, wda, host) = makeCore { $0.runnerWait = 0 }
         host.state.value = .awaitingAutomationAuthorization("the owner is entering the passcode")
@@ -243,6 +259,39 @@ final class AutomationAuthorizationTests: XCTestCase {
         XCTAssertNotNil(result.jpeg)
     }
 
+    func testFailedDoWithFreshNonPokiScreenKeepsAuthorizationAndReportsLogicalPoints() async {
+        let (core, wda, host) = makeCore()
+        host.state.value = .automationReady(revision: 1)
+        wda.source([("Button", "General"), ("Button", "Privacy")], app: "Settings")
+
+        let initial = await core.callTool("look", arguments: "{}", localTask: "voice-1")
+        XCTAssertFalse(initial.isError, initial.text)
+        XCTAssertTrue(initial.text.contains("screen: 390x844 pt"), initial.text)
+        XCTAssertTrue(initial.text.contains("never 0..1000 normalized"), initial.text)
+
+        let offScreen = await core.callTool("do", arguments: #"{"actions":[{"tap":[300,935]}]}"#, localTask: "voice-1")
+        XCTAssertTrue(offScreen.isError, offScreen.text)
+        XCTAssertTrue(offScreen.text.contains("not_hittable"), offScreen.text)
+        XCTAssertTrue(offScreen.text.contains("x 0..390, y 0..844"), offScreen.text)
+        XCTAssertTrue(offScreen.text.contains("never 0..1000 normalized"), offScreen.text)
+        XCTAssertTrue(offScreen.text.contains("{tap: n}"), offScreen.text)
+
+        // The error response included a fresh non-Poki screen read, so the next valid do must proceed immediately.
+        let retry = await core.callTool("do", arguments: #"{"actions":[{"tap":1}]}"#, localTask: "voice-1")
+        XCTAssertFalse(retry.isError, retry.text)
+        XCTAssertFalse(retry.text.contains("Call look"), retry.text)
+        XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, retry.text)
+
+        // When Poki is in front during a failed do, authorization evidence must still be cleared.
+        wda.set("GET /wda/activeAppInfo") { _ in (200, ["value": ["bundleId": "nz.zheha.poki", "name": "Poki"]]) }
+        wda.source([("Button", "Talk")], app: "Poki")
+        let pokiErr = await core.callTool("do", arguments: #"{"actions":[{"tap":[300,935]}]}"#, localTask: "voice-1")
+        XCTAssertTrue(pokiErr.isError, pokiErr.text)
+        let blocked = await core.callTool("do", arguments: #"{"actions":[{"tap":1}]}"#, localTask: "voice-1")
+        XCTAssertTrue(blocked.isError, blocked.text)
+        XCTAssertTrue(blocked.text.contains("Call look"), blocked.text)
+    }
+
 }
 
 final class ToolTests: XCTestCase {
@@ -384,12 +433,19 @@ final class ToolTests: XCTestCase {
         XCTAssertNotNil(result.jpeg, "the screen is still read after the failure")
     }
 
-    func testTypingClearsWithDeletesInOneRequest() async {
+    func testTypingClearsWithDeletesBeforeTypingText() async {
         let (core, wda, _) = makeCore()
-        wda.tree([Node("TextField", nil, [16, 100, 358, 44], value: "abc"), Node("Keyboard", nil, [0, 500, 390, 344])], app: "Notes")
+        let field = FaultTests.Field()
+        field.value.value = "abc"
+        field.install(wda)
         _ = await core.call("look", [:])
-        _ = await core.call("do", ["actions": [["type": "hi", "clear": true]]])
-        XCTAssertEqual(wda.bodies("POST /wda/keys").last, ["value": ["\u{8}", "\u{8}", "\u{8}", "h", "i"]])
+        let result = await core.call("do", ["actions": [["type": "hi", "clear": true]]])
+        XCTAssertFalse(result.isError, result.text)
+        XCTAssertEqual(field.value.value, "hi")
+        let calls = wda.bodies("POST /wda/keys")
+        XCTAssertEqual(calls.first, ["value": ["\u{8}", "\u{8}", "\u{8}"]])
+        XCTAssertEqual(calls.last, ["value": ["h", "i"]])
+        XCTAssertFalse(wda.sent.contains { $0.contains("/clear") }, "must not call blocking WDA element clear")
     }
 
     func testTheSecondCallIsBusyInsteadOfQueued() async {
@@ -1435,9 +1491,9 @@ final class ApprovalTests: XCTestCase {
             }
             wda.set("GET /wda/locked") { _ in (200, ["value": .bool(locked.value)]) }
             host.unlock.value = { time in
-                guard authorized.value, time >= 11 else { return false }
+                guard authorized.value, time >= 11 else { return .failed }
                 locked.value = false
-                return true
+                return .unlocked
             }
             wda.set("POST /wda/apps/activate") { [weak wda] body in
                 guard authorized.value, !locked.value, body?["bundleId"]?.string == "com.apple.mobiletimer" else {
@@ -1475,33 +1531,139 @@ final class ApprovalTests: XCTestCase {
         }
     }
 
-    func testUnconfirmedAutoUnlockReturnsTheCurrentScreenWithoutSendingTheAction() async {
+    func testOwnerLaunchUnlocksBeforeWaitingForAnInProcessSession() async {
+        let (core, wda, host) = makeCore { $0.runnerWait = 0 }
+        wda.reportsLockBeforeSession = true
+        let locked = LockedBox(true)
+        host.state.value = .starting("the iPhone is locked before the session is ready")
+        wda.set("GET /wda/locked") { _ in (200, ["value": .bool(locked.value)]) }
+        let state = host.state
+        host.unlock.value = { _ in
+            guard locked.value else { return .failed }
+            locked.value = false
+            state.value = .automationReady(revision: 1)
+            return .unlocked
+        }
+        wda.set("POST /wda/apps/activate") { [weak wda] body in
+            guard !locked.value, body?["bundleId"]?.string == "com.apple.mobiletimer" else {
+                return (500, ["value": ["error": "the app could not open"]])
+            }
+            wda?.set("GET /wda/activeAppInfo") { _ in
+                (200, ["value": ["bundleId": "com.apple.mobiletimer", "name": "Clock"]])
+            }
+            wda?.source([("Button", "Timer")], app: "Clock")
+            return (200, ["value": nil])
+        }
+
+        let external = await core.call("look", [:])
+        XCTAssertTrue(external.waitingForOwner, external.text)
+        XCTAssertTrue(locked.value, "An outside agent must not unlock the iPhone")
+
+        let result = await core.callTool("do", arguments: #"{"actions":[{"launch":{"bundle":"com.apple.mobiletimer"}}]}"#, localTask: "open-clock")
+
+        XCTAssertFalse(result.isError, result.text)
+        XCTAssertTrue(result.text.contains("Timer"), result.text)
+    }
+
+    func testStoppedUnlockCannotWakeAutomationWhenItReturnsLate() async {
+        let (core, wda, host) = makeCore { $0.runnerWait = 0 }
+        wda.reportsLockBeforeSession = true
+        host.state.value = .starting("standing by")
+        wda.set("GET /wda/locked") { _ in (200, ["value": true]) }
+        let pending = LockedBox<CheckedContinuation<AutoUnlockOutcome, Never>?>(nil)
+        let entered = expectation(description: "The task requested unlock")
+        host.waitForUnlock.value = {
+            await withCheckedContinuation {
+                pending.value = $0
+                entered.fulfill()
+            }
+        }
+        let automationRunning = LockedBox(false)
+        host.onRunnerState.value = { automationRunning.value = true }
+        let operation = PhoneOperationCancellation()
+        let task = Task {
+            await PhoneOperationCancellation.$current.withValue(operation) {
+                await core.callTool("do", arguments: #"{"actions":[{"launch":{"bundle":"com.apple.mobiletimer"}}]}"#, localTask: "stopped-task")
+            }
+        }
+        await fulfillment(of: [entered], timeout: 2)
+        operation.cancel()
+        pending.update { continuation in
+            continuation?.resume(returning: .unlocked)
+            continuation = nil
+        }
+        let result = await task.value
+        XCTAssertFalse(automationRunning.value, "A stopped task cannot start automation after unlocking returns")
+        XCTAssertTrue(result.text.contains("Task stopped"), result.text)
+        XCTAssertTrue(wda.bodies("POST /wda/apps/activate").isEmpty)
+    }
+
+    func testEarlyUnlockTimeoutEndsTheOperationWithoutRetryOrInput() async {
+        for tool in ["look", "do"] {
+            for stillLocked in [true, false] {
+                let (core, wda, host) = makeCore()
+                wda.reportsLockBeforeSession = true
+                host.state.value = .starting("waiting to open automation")
+                let locked = LockedBox(true)
+                let attempts = LockedBox(0)
+                let state = host.state
+                wda.set("GET /wda/locked") { _ in (200, ["value": .bool(locked.value)]) }
+                host.unlock.value = { _ in
+                    attempts.update { $0 += 1 }
+                    state.value = .running
+                    locked.value = stillLocked
+                    return .failed
+                }
+                let args = tool == "do" ? #"{"actions":[{"launch":{"bundle":"com.apple.mobiletimer"}}]}"# : "{}"
+                let result = await core.callTool(tool, arguments: args, localTask: "owner-task")
+
+                XCTAssertEqual(attempts.value, 1, "Unlock gets one attempt per operation")
+                XCTAssertTrue(result.isError, result.text)
+                XCTAssertTrue(result.manualUnlockRequired, result.text)
+                XCTAssertTrue(result.text.contains("unlock the iPhone manually"), result.text)
+                XCTAssertTrue(wda.bodies("POST /wda/apps/activate").isEmpty)
+                XCTAssertFalse(wda.sent.contains("GET /source"), "The failed operation must end before reading the screen")
+            }
+        }
+    }
+
+    func testUnconfirmedAutoUnlockOnAReadySessionAsksForManualUnlock() async {
         for tool in ["do", "look"] {
             for remainsLocked in [false, true] {
                 let (core, wda, host) = makeCore()
                 let attempted = LockedBox(false)
                 wda.set("GET /wda/locked") { _ in (200, ["value": .bool(!attempted.value || remainsLocked)]) }
-                let caption = remainsLocked ? "Lock screen after the attempt" : "Home screen after manual unlock"
-                let freshPicture = Data("new screenshot".utf8)
-                host.unlock.value = { [weak wda] _ in
+                host.unlock.value = { _ in
                     attempted.value = true
-                    wda?.source([("StaticText", caption)])
-                    wda?.set("GET /screenshot") { _ in (200, ["value": .string(freshPicture.base64EncodedString())]) }
-                    return false
+                    return .failed
                 }
 
                 let arguments = tool == "do" ? #"{"actions":[{"launch":{"bundle":"com.apple.mobiletimer"}}]}"# : "{}"
                 let result = await core.tool(tool, arguments: arguments)
 
-                XCTAssertTrue(result.text.contains(caption), result.text)
-                XCTAssertEqual(result.jpeg, Data("jpeg:\(freshPicture.count)".utf8))
-                XCTAssertEqual(result.waitingForOwner, remainsLocked, result.text)
-                XCTAssertEqual(result.text.contains("screen: locked"), remainsLocked, result.text)
-                if tool == "do" {
-                    XCTAssertTrue(result.isError, result.text)
-                    XCTAssertTrue(result.text.contains("Nothing was sent"), result.text)
-                    XCTAssertTrue(wda.bodies("POST /wda/apps/activate").isEmpty, result.text)
-                }
+                XCTAssertTrue(result.isError, result.text)
+                XCTAssertTrue(result.manualUnlockRequired, result.text)
+                XCTAssertTrue(result.text.contains("unlock the iPhone manually"), result.text)
+                XCTAssertNil(result.jpeg)
+                XCTAssertTrue(wda.bodies("POST /wda/apps/activate").isEmpty, result.text)
+            }
+        }
+    }
+
+    func testLockedLocalTaskWithoutAutoUnlockReportsLockedScreenInsteadOfPasscodeError() async {
+        for reportsBeforeSession in [false, true] {
+            for tool in ["look", "do"] {
+                let (core, wda, _) = makeCore()
+                wda.reportsLockBeforeSession = reportsBeforeSession
+                wda.set("GET /wda/locked") { _ in (200, ["value": true]) }
+                let args = tool == "do" ? #"{"actions":[{"launch":{"bundle":"com.apple.mobiletimer"}}]}"# : "{}"
+                let result = await core.callTool(tool, arguments: args, localTask: "owner-task")
+
+                XCTAssertTrue(result.waitingForOwner, "reportsBeforeSession=\(reportsBeforeSession) \(tool): \(result.text)")
+                XCTAssertFalse(result.manualUnlockRequired, "reportsBeforeSession=\(reportsBeforeSession) \(tool): \(result.text)")
+                XCTAssertTrue(result.text.contains("screen: locked"), "reportsBeforeSession=\(reportsBeforeSession) \(tool): \(result.text)")
+                XCTAssertFalse(result.text.contains("Automatic unlock could not be confirmed"), result.text)
+                XCTAssertTrue(wda.bodies("POST /wda/apps/activate").isEmpty)
             }
         }
     }
@@ -2258,6 +2420,61 @@ final class ReturnToOriginTests: XCTestCase {
         }
         wda.set("POST /wda/homescreen") { _ in box.value = "com.apple.springboard"; return (200, ["value": .null]) }
         return box
+    }
+
+    func testStoppedVoiceDoesNotReturnHomeOrActivateAnAppAtIdle() async {
+        for start in ["com.apple.springboard", "com.example.shop"] {
+            let (core, wda, _) = makeCore()
+            let front = phone(wda, front: start)
+            let began = now()
+            let answer = await core.tool("do", arguments: #"{"actions":[{"launch":"com.apple.weather"}]}"#)
+            XCTAssertFalse(answer.isError, answer.text)
+            XCTAssertEqual(front.value, "com.apple.weather")
+            let sent = wda.sent.count
+            core.discardVoiceOrigin(startedAt: began)
+            _ = await core.finishTask(ifNoLocalWorkspace: true)
+            XCTAssertEqual(front.value, "com.apple.weather")
+            XCTAssertFalse(wda.sent.dropFirst(sent).contains { $0 == "POST /wda/homescreen" || $0 == "POST /wda/apps/activate" })
+        }
+    }
+
+    func testVoiceStopDuringLaunchDoesNotEraseTheNextTurnsReturnTarget() async {
+        let (core, wda, _) = makeCore()
+        let front = phone(wda, front: "com.apple.springboard")
+        let began = now()
+        for path in ["POST /wda/apps/activate", "POST /wda/apps/launch"] {
+            wda.set(path) { [weak core] body in
+                let wasHome = front.value == "com.apple.springboard"
+                front.value = body?["bundleId"]?.string ?? front.value
+                if wasHome { core?.discardVoiceOrigin(startedAt: began) }
+                return (200, ["value": .null])
+            }
+        }
+        _ = await core.tool("do", arguments: #"{"actions":[{"launch":"com.apple.weather"}]}"#)
+        XCTAssertEqual(front.value, "com.apple.weather")
+        _ = await core.tool("do", arguments: #"{"actions":[{"launch":"com.example.shop"}]}"#)
+        XCTAssertEqual(front.value, "com.example.shop")
+        _ = await core.finishTask(ifNoLocalWorkspace: true)
+        XCTAssertEqual(front.value, "com.apple.weather", "Normal completion returns to the new turn's origin")
+        XCTAssertFalse(wda.sent.contains("POST /wda/homescreen"))
+    }
+
+    func testVoiceStopPreservesAnEarlierCompletedTurnAndAnUnrelatedTask() async {
+        for priorVoice in [true, false] {
+            let (core, wda, _) = makeCore()
+            let front = phone(wda, front: "com.example.shop")
+            let request = #"{"actions":[{"launch":"com.apple.weather"}]}"#
+            let began = now()
+            if priorVoice {
+                _ = await core.tool("do", arguments: request)
+            } else {
+                _ = await core.callTool("do", arguments: request, localTask: "chat")
+            }
+            XCTAssertEqual(front.value, "com.apple.weather")
+            core.discardVoiceOrigin(startedAt: priorVoice ? now() : began)
+            _ = await core.finishTask(ifNoLocalWorkspace: true)
+            XCTAssertEqual(front.value, "com.example.shop")
+        }
     }
 
     func testFinishGoesBackToTheAppTheTaskBeganIn() async {

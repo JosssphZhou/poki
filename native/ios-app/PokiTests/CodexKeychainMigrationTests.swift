@@ -1,5 +1,3 @@
-import CryptoKit
-import Darwin
 import Foundation
 import PiSwiftAI
 import Security
@@ -15,7 +13,7 @@ final class CodexKeychainMigrationTests: XCTestCase {
         var firstError: Error?
         for service in createdServices {
             do {
-                try deleteAllItems(in: service)
+                try TestKeychain.deleteAll(in: service)
             } catch {
                 if firstError == nil { firstError = error }
             }
@@ -39,7 +37,7 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
     func testPrepareStorageMigratesLegacyContainerCredentialAndRemovesOldKey() throws {
         let service = makeTestService()
-        defer { assertServiceCleanedUp(service) }
+        defer { TestKeychain.assertCleanedUp(service) }
         let root = try makeTempDirectory()
         let realTarget = root.appendingPathComponent("real-container", isDirectory: true)
         try FileManager.default.createDirectory(at: realTarget, withIntermediateDirectories: true)
@@ -51,11 +49,11 @@ final class CodexKeychainMigrationTests: XCTestCase {
         let oldHome = root.appendingPathComponent("old-container/CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: oldHome, withIntermediateDirectories: true)
 
-        let oldAccount = try expectedAccountKey(for: oldHome)
+        let oldAccount = try IsolatedTestStorage.codexAccountKey(for: oldHome)
         let secretAccess = "tok-migration-secret-\(UUID().uuidString)"
         let secretRefresh = "ref-migration-secret-\(UUID().uuidString)"
-        let secretID = try makeJWT(exp: 4_100_000_000, subject: "id-migration-secret")
-        let rawCredential = try makeCredentialData(
+        let secretID = try TestKeychain.makeJWT(exp: 4_100_000_000, subject: "id-migration-secret")
+        let rawCredential = try TestKeychain.makeCodexCredentialData(
             accessToken: secretAccess,
             refreshToken: secretRefresh,
             idToken: secretID,
@@ -63,13 +61,13 @@ final class CodexKeychainMigrationTests: XCTestCase {
         )
         let unrelatedData = Data("keep-me".utf8)
 
-        try addRawKeychainItem(
+        TestKeychain.addRaw(
             service: service,
             account: oldAccount,
             data: rawCredential,
             accessible: kSecAttrAccessibleWhenUnlocked
         )
-        try addRawKeychainItem(
+        TestKeychain.addRaw(
             service: service,
             account: "other|keep",
             data: unrelatedData,
@@ -81,7 +79,7 @@ final class CodexKeychainMigrationTests: XCTestCase {
         CodexAccount.prepareStorage(service: service, home: newHome)
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: newHome.path(percentEncoded: false)))
-        let newAccount = try expectedAccountKey(for: newHome)
+        let newAccount = try IsolatedTestStorage.codexAccountKey(for: newHome)
         XCTAssertNotEqual(oldAccount, newAccount)
 
         let migrated = try XCTUnwrap(Keychain.readWithAttributes(newAccount, service: service))
@@ -111,39 +109,39 @@ final class CodexKeychainMigrationTests: XCTestCase {
         // 1) last_refresh (fractional vs non-fractional ISO-8601) takes precedence over JWT exp,
         // and replaces a corrupt current-container item.
         let serviceA = makeTestService()
-        defer { assertServiceCleanedUp(serviceA) }
+        defer { TestKeychain.assertCleanedUp(serviceA) }
         let homeA = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: homeA, withIntermediateDirectories: true)
-        let currentA = try expectedAccountKey(for: homeA)
+        let currentA = try IsolatedTestStorage.codexAccountKey(for: homeA)
 
-        try addRawKeychainItem(
+        TestKeychain.addRaw(
             service: serviceA,
             account: currentA,
             data: Data("{corrupt-json".utf8),
             accessible: kSecAttrAccessibleWhenUnlocked
         )
 
-        let olderRefreshHigherExp = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_000_000_000, subject: "older-refresh"),
+        let olderRefreshHigherExp = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_000_000_000, subject: "older-refresh"),
             lastRefresh: "2026-11-20T10:00:00Z"
         )
-        let newerFractionalRefresh = try makeCredentialData(
-            accessToken: makeJWT(exp: 2_000_000_000, subject: "newer-fractional"),
+        let newerFractionalRefresh = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 2_000_000_000, subject: "newer-fractional"),
             lastRefresh: "2026-11-20T10:00:00.500Z"
         )
-        let nonChatGPT = try JSONSerialization.data(withJSONObject: [
+        let nonChatGPT = try TestJSON.encodeObject([
             "auth_mode": "api_key",
             "last_refresh": "2026-12-31T23:59:59Z",
             "tokens": [
-                "access_token": makeJWT(exp: 9_000_000_000, subject: "ignored"),
+                "access_token": TestKeychain.makeJWT(exp: 9_000_000_000, subject: "ignored"),
                 "refresh_token": "ref-ignored",
-                "id_token": makeJWT(exp: 9_000_000_000, subject: "id-ignored")
+                "id_token": TestKeychain.makeJWT(exp: 9_000_000_000, subject: "id-ignored")
             ]
         ])
 
-        try addRawKeychainItem(service: serviceA, account: "cli|1111111111111111", data: olderRefreshHigherExp, accessible: kSecAttrAccessibleWhenUnlocked)
-        try addRawKeychainItem(service: serviceA, account: "cli|2222222222222222", data: newerFractionalRefresh, accessible: kSecAttrAccessibleWhenUnlocked)
-        try addRawKeychainItem(service: serviceA, account: "cli|3333333333333333", data: nonChatGPT, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: serviceA, account: "cli|1111111111111111", data: olderRefreshHigherExp, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: serviceA, account: "cli|2222222222222222", data: newerFractionalRefresh, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: serviceA, account: "cli|3333333333333333", data: nonChatGPT, accessible: kSecAttrAccessibleWhenUnlocked)
 
         CodexAccount.prepareStorage(service: serviceA, home: homeA)
 
@@ -160,21 +158,21 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
         // 2) Equal last_refresh breaks ties by JWT exp.
         let serviceB = makeTestService()
-        defer { assertServiceCleanedUp(serviceB) }
+        defer { TestKeychain.assertCleanedUp(serviceB) }
         let homeB = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: homeB, withIntermediateDirectories: true)
-        let currentB = try expectedAccountKey(for: homeB)
+        let currentB = try IsolatedTestStorage.codexAccountKey(for: homeB)
 
-        let lowerExp = try makeCredentialData(
-            accessToken: makeJWT(exp: 3_800_000_000, subject: "lower-exp"),
+        let lowerExp = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 3_800_000_000, subject: "lower-exp"),
             lastRefresh: "2026-11-20T10:00:00Z"
         )
-        let higherExp = try makeCredentialData(
-            accessToken: makeJWT(exp: 3_900_000_000, subject: "higher-exp"),
+        let higherExp = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 3_900_000_000, subject: "higher-exp"),
             lastRefresh: "2026-11-20T10:00:00Z"
         )
-        try addRawKeychainItem(service: serviceB, account: "cli|aaaaaaaaaaaaaaaa", data: lowerExp, accessible: kSecAttrAccessibleWhenUnlocked)
-        try addRawKeychainItem(service: serviceB, account: "cli|bbbbbbbbbbbbbbbb", data: higherExp, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: serviceB, account: "cli|aaaaaaaaaaaaaaaa", data: lowerExp, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: serviceB, account: "cli|bbbbbbbbbbbbbbbb", data: higherExp, accessible: kSecAttrAccessibleWhenUnlocked)
 
         CodexAccount.prepareStorage(service: serviceB, home: homeB)
 
@@ -190,15 +188,15 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
     func testPrepareStorageBreaksTiesByRealKeychainModificationDate() throws {
         let service = makeTestService()
-        defer { assertServiceCleanedUp(service) }
+        defer { TestKeychain.assertCleanedUp(service) }
         let home = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let current = try expectedAccountKey(for: home)
+        let current = try IsolatedTestStorage.codexAccountKey(for: home)
 
-        let olderData = try makeCredentialData(accessToken: "opaque-older", lastRefresh: nil)
-        let newerData = try makeCredentialData(accessToken: "opaque-newer", lastRefresh: nil)
+        let olderData = try TestKeychain.makeCodexCredentialData(accessToken: "opaque-older", lastRefresh: nil)
+        let newerData = try TestKeychain.makeCodexCredentialData(accessToken: "opaque-newer", lastRefresh: nil)
 
-        try addRawKeychainItem(
+        TestKeychain.addRaw(
             service: service,
             account: "cli|cccccccccccccccc",
             data: olderData,
@@ -208,7 +206,7 @@ final class CodexKeychainMigrationTests: XCTestCase {
         let olderModified = try XCTUnwrap(olderItem.modified)
 
         // Advance past Keychain's modification timestamp resolution so the second real write has a strictly newer mdate.
-        try addRawKeychainItem(
+        TestKeychain.addRaw(
             service: service,
             account: "cli|dddddddddddddddd",
             data: newerData,
@@ -244,47 +242,47 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
     func testPrepareStorageRejectsIncompleteNewerRecordAndPreservesValidAndInvalidRecordsSafely() throws {
         let service = makeTestService()
-        defer { assertServiceCleanedUp(service) }
+        defer { TestKeychain.assertCleanedUp(service) }
         let home = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let current = try expectedAccountKey(for: home)
+        let current = try IsolatedTestStorage.codexAccountKey(for: home)
 
-        let validOlder = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_000_000_000, subject: "valid-older"),
+        let validOlder = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_000_000_000, subject: "valid-older"),
             refreshToken: "ref-valid-older",
             lastRefresh: "2026-11-20T08:00:00Z"
         )
-        let missingRefreshNewer = try JSONSerialization.data(withJSONObject: [
+        let missingRefreshNewer = try TestJSON.encodeObject([
             "auth_mode": "chatgpt",
             "last_refresh": "2026-11-22T12:00:00Z",
             "tokens": [
-                "access_token": makeJWT(exp: 4_500_000_000, subject: "no-refresh"),
-                "id_token": makeJWT(exp: 4_500_000_000, subject: "id-no-refresh")
+                "access_token": TestKeychain.makeJWT(exp: 4_500_000_000, subject: "no-refresh"),
+                "id_token": TestKeychain.makeJWT(exp: 4_500_000_000, subject: "id-no-refresh")
             ]
         ])
-        let invalidIDTokenNewer = try JSONSerialization.data(withJSONObject: [
+        let invalidIDTokenNewer = try TestJSON.encodeObject([
             "auth_mode": "chatgpt",
             "last_refresh": "2026-11-23T12:00:00Z",
             "tokens": [
-                "access_token": makeJWT(exp: 4_600_000_000, subject: "bad-id"),
+                "access_token": TestKeychain.makeJWT(exp: 4_600_000_000, subject: "bad-id"),
                 "refresh_token": "ref-bad-id",
                 "id_token": "not-a-three-part-jwt"
             ]
         ])
-        let nonObjectIDTokenPayload = try JSONSerialization.data(withJSONObject: [
+        let nonObjectIDTokenPayload = try TestJSON.encodeObject([
             "auth_mode": "chatgpt",
             "last_refresh": "2026-11-24T12:00:00Z",
             "tokens": [
-                "access_token": makeJWT(exp: 4_700_000_000, subject: "array-id"),
+                "access_token": TestKeychain.makeJWT(exp: 4_700_000_000, subject: "array-id"),
                 "refresh_token": "ref-array-id",
-                "id_token": "\(base64URL(Data("{}".utf8))).\(base64URL(Data("[1,2]".utf8))).sig"
+                "id_token": "\(Data("{}".utf8).base64URL).\(Data("[1,2]".utf8).base64URL).sig"
             ]
         ])
 
-        try addRawKeychainItem(service: service, account: "cli|1000000000000001", data: validOlder, accessible: kSecAttrAccessibleWhenUnlocked)
-        try addRawKeychainItem(service: service, account: "cli|1000000000000002", data: missingRefreshNewer, accessible: kSecAttrAccessibleWhenUnlocked)
-        try addRawKeychainItem(service: service, account: "cli|1000000000000003", data: invalidIDTokenNewer, accessible: kSecAttrAccessibleWhenUnlocked)
-        try addRawKeychainItem(service: service, account: "cli|1000000000000004", data: nonObjectIDTokenPayload, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: service, account: "cli|1000000000000001", data: validOlder, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: service, account: "cli|1000000000000002", data: missingRefreshNewer, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: service, account: "cli|1000000000000003", data: invalidIDTokenNewer, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: service, account: "cli|1000000000000004", data: nonObjectIDTokenPayload, accessible: kSecAttrAccessibleWhenUnlocked)
 
         CodexAccount.prepareStorage(service: service, home: home)
 
@@ -301,15 +299,15 @@ final class CodexKeychainMigrationTests: XCTestCase {
         // 1) Legacy entries with malformed last_refresh or invalid Rust IdClaims field types
         // must be rejected without deletion, while a valid older legacy record is recovered.
         let serviceA = makeTestService()
-        defer { assertServiceCleanedUp(serviceA) }
+        defer { TestKeychain.assertCleanedUp(serviceA) }
         let homeA = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: homeA, withIntermediateDirectories: true)
-        let currentA = try expectedAccountKey(for: homeA)
+        let currentA = try IsolatedTestStorage.codexAccountKey(for: homeA)
 
-        let validOlder = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_000_000_000, subject: "valid-older-m1"),
+        let validOlder = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_000_000_000, subject: "valid-older-m1"),
             refreshToken: "ref-valid-older-m1",
-            idToken: makeCustomJWT(payload: [
+            idToken: TestKeychain.makeJWT(payload: [
                 "sub": "user-valid",
                 "email": "valid@example.com",
                 "https://api.openai.com/profile": ["email": "profile@example.com"],
@@ -322,47 +320,47 @@ final class CodexKeychainMigrationTests: XCTestCase {
             ]),
             lastRefresh: "2026-11-20T08:00:00Z"
         )
-        let malformedLastRefresh = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_900_000_000, subject: "bad-date"),
+        let malformedLastRefresh = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_900_000_000, subject: "bad-date"),
             lastRefresh: "not-a-valid-rfc3339-date"
         )
-        let trailingGarbageLastRefresh = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_900_000_000, subject: "trailing-date"),
+        let trailingGarbageLastRefresh = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_900_000_000, subject: "trailing-date"),
             lastRefresh: "2026-11-24T10:00:00Z trailing"
         )
-        let badEmailClaim = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_900_000_000, subject: "bad-email"),
-            idToken: makeCustomJWT(payload: ["email": 123]),
+        let badEmailClaim = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_900_000_000, subject: "bad-email"),
+            idToken: TestKeychain.makeJWT(payload: ["email": 123]),
             lastRefresh: "2026-11-24T10:00:00Z"
         )
-        let badProfileClaim = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_900_000_000, subject: "bad-profile"),
-            idToken: makeCustomJWT(payload: ["https://api.openai.com/profile": ["email": 456]]),
+        let badProfileClaim = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_900_000_000, subject: "bad-profile"),
+            idToken: TestKeychain.makeJWT(payload: ["https://api.openai.com/profile": ["email": 456]]),
             lastRefresh: "2026-11-24T10:00:00Z"
         )
-        let nonObjectAuthClaim = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_900_000_000, subject: "bad-auth-obj"),
-            idToken: makeCustomJWT(payload: ["https://api.openai.com/auth": "not-an-object"]),
+        let nonObjectAuthClaim = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_900_000_000, subject: "bad-auth-obj"),
+            idToken: TestKeychain.makeJWT(payload: ["https://api.openai.com/auth": "not-an-object"]),
             lastRefresh: "2026-11-24T10:00:00Z"
         )
-        let badPlanTypeClaim = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_900_000_000, subject: "bad-plan-type"),
-            idToken: makeCustomJWT(payload: ["https://api.openai.com/auth": ["chatgpt_plan_type": 99]]),
+        let badPlanTypeClaim = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_900_000_000, subject: "bad-plan-type"),
+            idToken: TestKeychain.makeJWT(payload: ["https://api.openai.com/auth": ["chatgpt_plan_type": 99]]),
             lastRefresh: "2026-11-24T10:00:00Z"
         )
-        let badAccountIdClaim = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_900_000_000, subject: "bad-account-id"),
-            idToken: makeCustomJWT(payload: ["https://api.openai.com/auth": ["chatgpt_account_id": 42]]),
+        let badAccountIdClaim = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_900_000_000, subject: "bad-account-id"),
+            idToken: TestKeychain.makeJWT(payload: ["https://api.openai.com/auth": ["chatgpt_account_id": 42]]),
             lastRefresh: "2026-11-24T10:00:00Z"
         )
-        let badFedrampTypeClaim = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_900_000_000, subject: "bad-fedramp-type"),
-            idToken: makeCustomJWT(payload: ["https://api.openai.com/auth": ["chatgpt_account_is_fedramp": "yes"]]),
+        let badFedrampTypeClaim = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_900_000_000, subject: "bad-fedramp-type"),
+            idToken: TestKeychain.makeJWT(payload: ["https://api.openai.com/auth": ["chatgpt_account_is_fedramp": "yes"]]),
             lastRefresh: "2026-11-24T10:00:00Z"
         )
-        let nullFedrampClaim = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_900_000_000, subject: "null-fedramp"),
-            idToken: makeCustomJWT(payload: ["https://api.openai.com/auth": ["chatgpt_account_is_fedramp": NSNull()]]),
+        let nullFedrampClaim = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_900_000_000, subject: "null-fedramp"),
+            idToken: TestKeychain.makeJWT(payload: ["https://api.openai.com/auth": ["chatgpt_account_is_fedramp": NSNull()]]),
             lastRefresh: "2026-11-24T10:00:00Z"
         )
 
@@ -377,9 +375,9 @@ final class CodexKeychainMigrationTests: XCTestCase {
             ("cli|6000000000000009", badFedrampTypeClaim),
             ("cli|600000000000000a", nullFedrampClaim),
         ]
-        try addRawKeychainItem(service: serviceA, account: "cli|6000000000000001", data: validOlder, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: serviceA, account: "cli|6000000000000001", data: validOlder, accessible: kSecAttrAccessibleWhenUnlocked)
         for (account, data) in invalidLegacy {
-            try addRawKeychainItem(service: serviceA, account: account, data: data, accessible: kSecAttrAccessibleWhenUnlocked)
+            TestKeychain.addRaw(service: serviceA, account: account, data: data, accessible: kSecAttrAccessibleWhenUnlocked)
         }
 
         XCTAssertEqual(CodexAccount.prepareStorage(service: serviceA, home: homeA), .migrated)
@@ -401,13 +399,13 @@ final class CodexKeychainMigrationTests: XCTestCase {
             ("null chatgpt_account_is_fedramp", nullFedrampClaim),
         ] {
             let serviceB = makeTestService()
-            defer { assertServiceCleanedUp(serviceB) }
+            defer { TestKeychain.assertCleanedUp(serviceB) }
             let homeB = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
             try FileManager.default.createDirectory(at: homeB, withIntermediateDirectories: true)
-            let currentB = try expectedAccountKey(for: homeB)
+            let currentB = try IsolatedTestStorage.codexAccountKey(for: homeB)
 
-            try addRawKeychainItem(service: serviceB, account: currentB, data: badCurrent, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
-            try addRawKeychainItem(service: serviceB, account: "cli|7000000000000001", data: validOlder, accessible: kSecAttrAccessibleWhenUnlocked)
+            TestKeychain.addRaw(service: serviceB, account: currentB, data: badCurrent, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+            TestKeychain.addRaw(service: serviceB, account: "cli|7000000000000001", data: validOlder, accessible: kSecAttrAccessibleWhenUnlocked)
 
             XCTAssertEqual(
                 CodexAccount.prepareStorage(service: serviceB, home: homeB),
@@ -420,18 +418,18 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
         // 3) Explicit null last_refresh, fractional nanosecond RFC 3339, and unknown PlanType strings remain valid.
         let serviceC = makeTestService()
-        defer { assertServiceCleanedUp(serviceC) }
+        defer { TestKeychain.assertCleanedUp(serviceC) }
         let homeC = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: homeC, withIntermediateDirectories: true)
-        let currentC = try expectedAccountKey(for: homeC)
+        let currentC = try IsolatedTestStorage.codexAccountKey(for: homeC)
 
-        let nullLastRefreshData = try JSONSerialization.data(withJSONObject: [
+        let nullLastRefreshData = try TestJSON.encodeObject([
             "auth_mode": "chatgpt",
             "last_refresh": NSNull(),
             "tokens": [
-                "access_token": makeJWT(exp: 4_100_000_000, subject: "null-refresh"),
+                "access_token": TestKeychain.makeJWT(exp: 4_100_000_000, subject: "null-refresh"),
                 "refresh_token": "ref-null-refresh",
-                "id_token": makeCustomJWT(payload: [
+                "id_token": TestKeychain.makeJWT(payload: [
                     "https://api.openai.com/auth": [
                         "chatgpt_plan_type": "future_custom_plan",
                         "user_id": "legacy-user-id"
@@ -439,11 +437,11 @@ final class CodexKeychainMigrationTests: XCTestCase {
                 ])
             ]
         ])
-        try addRawKeychainItem(service: serviceC, account: currentC, data: nullLastRefreshData, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+        TestKeychain.addRaw(service: serviceC, account: currentC, data: nullLastRefreshData, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
         XCTAssertEqual(CodexAccount.prepareStorage(service: serviceC, home: homeC), .ready)
 
-        let nanoLastRefreshData = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_100_000_000, subject: "nano-refresh"),
+        let nanoLastRefreshData = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_100_000_000, subject: "nano-refresh"),
             lastRefresh: "2026-11-23T10:00:00.123456789Z"
         )
         try Keychain.write(nanoLastRefreshData, account: currentC, service: serviceC)
@@ -452,26 +450,26 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
     func testPrepareStorageScansLegacyWhenCurrentKeyIsIncomplete() throws {
         let service = makeTestService()
-        defer { assertServiceCleanedUp(service) }
+        defer { TestKeychain.assertCleanedUp(service) }
         let home = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let current = try expectedAccountKey(for: home)
+        let current = try IsolatedTestStorage.codexAccountKey(for: home)
 
-        let incompleteCurrent = try JSONSerialization.data(withJSONObject: [
+        let incompleteCurrent = try TestJSON.encodeObject([
             "auth_mode": "chatgpt",
             "last_refresh": "2026-11-23T12:00:00Z",
             "tokens": [
-                "access_token": makeJWT(exp: 4_500_000_000, subject: "incomplete-current")
+                "access_token": TestKeychain.makeJWT(exp: 4_500_000_000, subject: "incomplete-current")
             ]
         ])
-        let validLegacy = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_100_000_000, subject: "valid-legacy"),
+        let validLegacy = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_100_000_000, subject: "valid-legacy"),
             refreshToken: "ref-valid-legacy",
             lastRefresh: "2026-11-20T09:00:00Z"
         )
 
-        try addRawKeychainItem(service: service, account: current, data: incompleteCurrent, accessible: kSecAttrAccessibleWhenUnlocked)
-        try addRawKeychainItem(service: service, account: "cli|2000000000000001", data: validLegacy, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: service, account: current, data: incompleteCurrent, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: service, account: "cli|2000000000000001", data: validLegacy, accessible: kSecAttrAccessibleWhenUnlocked)
 
         CodexAccount.prepareStorage(service: service, home: home)
 
@@ -482,23 +480,23 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
     func testPrepareStoragePrefersUnexpiredCredentialOverNewerExpiredCredential() throws {
         let service = makeTestService()
-        defer { assertServiceCleanedUp(service) }
+        defer { TestKeychain.assertCleanedUp(service) }
         let home = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let current = try expectedAccountKey(for: home)
+        let current = try IsolatedTestStorage.codexAccountKey(for: home)
 
         let now = Int(Date().timeIntervalSince1970)
-        let validUnexpired = try makeCredentialData(
-            accessToken: makeJWT(exp: now + 3600, subject: "unexpired"),
+        let validUnexpired = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: now + 3600, subject: "unexpired"),
             lastRefresh: "2026-11-20T08:00:00Z"
         )
-        let expiredNewer = try makeCredentialData(
-            accessToken: makeJWT(exp: now - 300, subject: "expired-newer"),
+        let expiredNewer = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: now - 300, subject: "expired-newer"),
             lastRefresh: "2026-11-23T08:00:00Z"
         )
 
-        try addRawKeychainItem(service: service, account: "cli|3000000000000001", data: validUnexpired, accessible: kSecAttrAccessibleWhenUnlocked)
-        try addRawKeychainItem(service: service, account: "cli|3000000000000002", data: expiredNewer, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: service, account: "cli|3000000000000001", data: validUnexpired, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: service, account: "cli|3000000000000002", data: expiredNewer, accessible: kSecAttrAccessibleWhenUnlocked)
 
         CodexAccount.prepareStorage(service: service, home: home)
 
@@ -515,13 +513,13 @@ final class CodexKeychainMigrationTests: XCTestCase {
     func testEnsureAfterFirstUnlockAndPrepareStorageUpgradeWhenUnlockedItem() throws {
         // 1) ensureAfterFirstUnlock upgrades a freshly written WhenUnlocked item.
         let service1 = makeTestService()
-        defer { assertServiceCleanedUp(service1) }
+        defer { TestKeychain.assertCleanedUp(service1) }
         let home1 = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: home1, withIntermediateDirectories: true)
-        let account1 = try expectedAccountKey(for: home1)
-        let data1 = try makeCredentialData(accessToken: "tok-upgrade-ensure", lastRefresh: "2026-11-20T12:00:00Z")
+        let account1 = try IsolatedTestStorage.codexAccountKey(for: home1)
+        let data1 = try TestKeychain.makeCodexCredentialData(accessToken: "tok-upgrade-ensure", lastRefresh: "2026-11-20T12:00:00Z")
 
-        try addRawKeychainItem(service: service1, account: account1, data: data1, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: service1, account: account1, data: data1, accessible: kSecAttrAccessibleWhenUnlocked)
         let before1 = try XCTUnwrap(Keychain.readWithAttributes(account1, service: service1))
         XCTAssertEqual(before1.accessible, kSecAttrAccessibleWhenUnlocked as String)
 
@@ -533,13 +531,13 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
         // 2) prepareStorage also upgrades an existing valid current-container WhenUnlocked item in place.
         let service2 = makeTestService()
-        defer { assertServiceCleanedUp(service2) }
+        defer { TestKeychain.assertCleanedUp(service2) }
         let home2 = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: home2, withIntermediateDirectories: true)
-        let account2 = try expectedAccountKey(for: home2)
-        let data2 = try makeCredentialData(accessToken: "tok-upgrade-prepare", lastRefresh: "2026-11-20T12:05:00Z")
+        let account2 = try IsolatedTestStorage.codexAccountKey(for: home2)
+        let data2 = try TestKeychain.makeCodexCredentialData(accessToken: "tok-upgrade-prepare", lastRefresh: "2026-11-20T12:05:00Z")
 
-        try addRawKeychainItem(service: service2, account: account2, data: data2, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: service2, account: account2, data: data2, accessible: kSecAttrAccessibleWhenUnlocked)
         CodexAccount.prepareStorage(service: service2, home: home2)
 
         let after2 = try XCTUnwrap(Keychain.readWithAttributes(account2, service: service2))
@@ -549,20 +547,20 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
     func testClearStoredCredentialsRemovesCurrentAndLegacyItemsAndPreventsRevival() throws {
         let service = makeTestService()
-        defer { assertServiceCleanedUp(service) }
+        defer { TestKeychain.assertCleanedUp(service) }
         let home = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let currentAccount = try expectedAccountKey(for: home)
+        let currentAccount = try IsolatedTestStorage.codexAccountKey(for: home)
 
-        let currentData = try makeCredentialData(accessToken: "tok-current", lastRefresh: "2026-11-20T14:00:00Z")
-        let legacyData1 = try makeCredentialData(accessToken: "tok-legacy-1", lastRefresh: "2026-11-19T14:00:00Z")
-        let legacyData2 = try makeCredentialData(accessToken: "tok-legacy-2", lastRefresh: "2026-11-18T14:00:00Z")
+        let currentData = try TestKeychain.makeCodexCredentialData(accessToken: "tok-current", lastRefresh: "2026-11-20T14:00:00Z")
+        let legacyData1 = try TestKeychain.makeCodexCredentialData(accessToken: "tok-legacy-1", lastRefresh: "2026-11-19T14:00:00Z")
+        let legacyData2 = try TestKeychain.makeCodexCredentialData(accessToken: "tok-legacy-2", lastRefresh: "2026-11-18T14:00:00Z")
         let unrelatedData = Data("non-cli-entry".utf8)
 
-        try addRawKeychainItem(service: service, account: currentAccount, data: currentData, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
-        try addRawKeychainItem(service: service, account: "cli|deadbeef00000001", data: legacyData1, accessible: kSecAttrAccessibleWhenUnlocked)
-        try addRawKeychainItem(service: service, account: "cli|deadbeef00000002", data: legacyData2, accessible: kSecAttrAccessibleWhenUnlocked)
-        try addRawKeychainItem(service: service, account: "other|keep", data: unrelatedData, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+        TestKeychain.addRaw(service: service, account: currentAccount, data: currentData, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+        TestKeychain.addRaw(service: service, account: "cli|deadbeef00000001", data: legacyData1, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: service, account: "cli|deadbeef00000002", data: legacyData2, accessible: kSecAttrAccessibleWhenUnlocked)
+        TestKeychain.addRaw(service: service, account: "other|keep", data: unrelatedData, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
 
         try CodexAccount.clearStoredCredentials(service: service)
 
@@ -580,73 +578,50 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
     func testVoiceRequireAccountReloadsRuntimeCacheWhenStoredCredentialIsReady() async throws {
         let service = makeTestService()
-        defer { assertServiceCleanedUp(service) }
+        defer { TestKeychain.assertCleanedUp(service) }
         let home = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let account = try expectedAccountKey(for: home)
-        let validData = try makeCredentialData(
-            accessToken: makeJWT(exp: Int(Date().timeIntervalSince1970) + 3600, subject: "voice-reload"),
+        let account = try IsolatedTestStorage.codexAccountKey(for: home)
+        let validData = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: Int(Date().timeIntervalSince1970) + 3600, subject: "voice-reload"),
             lastRefresh: "2026-11-23T10:00:00Z"
         )
-        try addRawKeychainItem(
+        TestKeychain.addRaw(
             service: service,
             account: account,
             data: validData,
             accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         )
 
-        var emit: (@MainActor (String) -> Void)?
-        var sentMethods: [String] = []
         var reloaded = false
-        func push(_ payload: [String: Any]) {
-            guard let bytes = try? JSONSerialization.data(withJSONObject: payload) else { return }
-            let text = String(decoding: bytes, as: UTF8.self)
-            Task { @MainActor in emit?(text) }
+        let bridge = CodexVoiceBridgeStub()
+        let voice = bridge.makeVoice(codexService: service, home: home) { method, id, stub in
+            switch method {
+            case "account/read":
+                stub.push(["id": id, "result": reloaded ? ["account": ["type": "chatgpt"]] : [:]])
+            case "poki/account/reload":
+                reloaded = true
+                stub.push(["id": id, "result": [:]])
+            case "thread/start":
+                stub.push(["id": id, "result": ["thread": ["id": "reloaded-thread"]]])
+            default:
+                stub.push(["id": id, "result": [:]])
+            }
         }
-        let voice = CodexVoice(
-            startBridge: { _, next in
-                emit = next
-                return true
-            },
-            sendBridge: { text in
-                guard let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
-                      let method = object["method"] as? String,
-                      let id = object["id"] else { return false }
-                sentMethods.append(method)
-                switch method {
-                case "account/read":
-                    if reloaded {
-                        push(["id": id, "result": ["account": ["type": "chatgpt"]]])
-                    } else {
-                        push(["id": id, "result": [:]])
-                    }
-                case "poki/account/reload":
-                    reloaded = true
-                    push(["id": id, "result": [:]])
-                case "thread/start":
-                    push(["id": id, "result": ["thread": ["id": "reloaded-thread"]]])
-                default:
-                    push(["id": id, "result": [:]])
-                }
-                return true
-            },
-            codexService: service,
-            home: home
-        )
         defer { voice.stop() }
 
         try await voice.prepare(onEvent: { _, _ in }, onTool: { _, _ in ("", false, nil) })
         XCTAssertTrue(reloaded, "CodexVoice must reload the runtime account cache when Keychain has a valid credential")
-        XCTAssertTrue(sentMethods.contains("poki/account/reload"), "Expected poki/account/reload, got \(sentMethods)")
+        XCTAssertTrue(bridge.sentMethods.contains("poki/account/reload"), "Expected poki/account/reload, got \(bridge.sentMethods)")
     }
 
     func testKeychainUpdateAccessibilityPreservesValueData() throws {
         let service = makeTestService()
-        defer { assertServiceCleanedUp(service) }
+        defer { TestKeychain.assertCleanedUp(service) }
         let account = "cli|acc-upgrade-only"
-        let original = try makeCredentialData(accessToken: "tok-original-bytes", lastRefresh: "2026-11-23T09:00:00Z")
+        let original = try TestKeychain.makeCodexCredentialData(accessToken: "tok-original-bytes", lastRefresh: "2026-11-23T09:00:00Z")
 
-        try addRawKeychainItem(
+        TestKeychain.addRaw(
             service: service,
             account: account,
             data: original,
@@ -678,36 +653,17 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
     func testVoiceStartRuntimeBlocksOnLockedStorageAndRetriesAfterUnlock() async throws {
         var storageState: CodexAccount.StorageState = .locked
-        var startCount = 0
-        var emit: (@MainActor (String) -> Void)?
-        func push(_ payload: [String: Any]) {
-            guard let bytes = try? JSONSerialization.data(withJSONObject: payload) else { return }
-            let text = String(decoding: bytes, as: UTF8.self)
-            Task { @MainActor in emit?(text) }
+        let bridge = CodexVoiceBridgeStub()
+        let voice = bridge.makeVoice(prepareStorage: { storageState }) { method, id, stub in
+            switch method {
+            case "account/read":
+                stub.push(["id": id, "result": ["account": ["type": "chatgpt"]]])
+            case "thread/start":
+                stub.push(["id": id, "result": ["thread": ["id": "unlocked-thread"]]])
+            default:
+                stub.push(["id": id, "result": [:]])
+            }
         }
-
-        let voice = CodexVoice(
-            startBridge: { _, next in
-                startCount += 1
-                emit = next
-                return true
-            },
-            sendBridge: { text in
-                guard let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
-                      let method = object["method"] as? String,
-                      let id = object["id"] else { return false }
-                switch method {
-                case "account/read":
-                    push(["id": id, "result": ["account": ["type": "chatgpt"]]])
-                case "thread/start":
-                    push(["id": id, "result": ["thread": ["id": "unlocked-thread"]]])
-                default:
-                    push(["id": id, "result": [:]])
-                }
-                return true
-            },
-            prepareStorage: { storageState }
-        )
         defer { voice.stop() }
 
         do {
@@ -716,73 +672,36 @@ final class CodexKeychainMigrationTests: XCTestCase {
         } catch let error as CodexVoice.Failure {
             XCTAssertEqual(error, .unavailable)
         }
-        XCTAssertEqual(startCount, 0, "poki_codex_start must never be called while storage is .locked")
+        XCTAssertEqual(bridge.startCount, 0, "poki_codex_start must never be called while storage is .locked")
 
         storageState = .migrated
         try await voice.prepare(onEvent: { _, _ in }, onTool: { _, _ in ("", false, nil) })
-        XCTAssertEqual(startCount, 1, "Unlocking storage must allow a subsequent startup attempt")
+        XCTAssertEqual(bridge.startCount, 1, "Unlocking storage must allow a subsequent startup attempt")
     }
 
     func testVoiceReloadsAccountCacheWhenMigratedWhileAlreadyRunning() async throws {
         var storageState: CodexAccount.StorageState = .empty
-        var emit: (@MainActor (String) -> Void)?
-        var sentMethods: [String] = []
         var reloaded = false
-        func push(_ payload: [String: Any]) {
-            do {
-                let bytes = try JSONSerialization.data(withJSONObject: payload)
-                let text = String(decoding: bytes, as: UTF8.self)
-                Task { @MainActor in emit?(text) }
-            } catch {
-                XCTFail("Failed to encode mock RPC payload: \(error)")
+        let bridge = CodexVoiceBridgeStub()
+        let voice = bridge.makeVoice(prepareStorage: {
+            let current = storageState
+            if current == .migrated {
+                storageState = .ready
+            }
+            return current
+        }) { method, id, stub in
+            switch method {
+            case "account/read":
+                stub.push(["id": id, "result": reloaded ? ["account": ["type": "chatgpt"]] : [:]])
+            case "poki/account/reload":
+                reloaded = true
+                stub.push(["id": id, "result": [:]])
+            case "thread/start":
+                stub.push(["id": id, "result": ["thread": ["id": "migrated-while-running-thread"]]])
+            default:
+                stub.push(["id": id, "result": [:]])
             }
         }
-
-        let voice = CodexVoice(
-            startBridge: { _, next in
-                emit = next
-                return true
-            },
-            sendBridge: { text in
-                let object: [String: Any]
-                do {
-                    guard let decoded = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
-                        XCTFail("Expected JSON object in sendBridge payload")
-                        return false
-                    }
-                    object = decoded
-                } catch {
-                    XCTFail("Failed to decode sendBridge payload: \(error)")
-                    return false
-                }
-                guard let method = object["method"] as? String,
-                      let id = object["id"] else { return false }
-                sentMethods.append(method)
-                switch method {
-                case "account/read":
-                    if reloaded {
-                        push(["id": id, "result": ["account": ["type": "chatgpt"]]])
-                    } else {
-                        push(["id": id, "result": [:]])
-                    }
-                case "poki/account/reload":
-                    reloaded = true
-                    push(["id": id, "result": [:]])
-                case "thread/start":
-                    push(["id": id, "result": ["thread": ["id": "migrated-while-running-thread"]]])
-                default:
-                    push(["id": id, "result": [:]])
-                }
-                return true
-            },
-            prepareStorage: {
-                let current = storageState
-                if current == .migrated {
-                    storageState = .ready
-                }
-                return current
-            }
-        )
         defer { voice.stop() }
 
         // First call starts runtime while Keychain has no credentials yet.
@@ -798,23 +717,23 @@ final class CodexKeychainMigrationTests: XCTestCase {
         storageState = .migrated
         try await voice.prepare(onEvent: { _, _ in }, onTool: { _, _ in ("", false, nil) })
         XCTAssertTrue(reloaded)
-        let reloadIndex = try XCTUnwrap(sentMethods.firstIndex(of: "poki/account/reload"))
-        let lastReadIndex = try XCTUnwrap(sentMethods.lastIndex(of: "account/read"))
+        let reloadIndex = try XCTUnwrap(bridge.sentMethods.firstIndex(of: "poki/account/reload"))
+        let lastReadIndex = try XCTUnwrap(bridge.sentMethods.lastIndex(of: "account/read"))
         XCTAssertLessThan(reloadIndex, lastReadIndex)
     }
 
     func testSignOutGateSuppressesMigrationAndReadAccessToken() throws {
         let service = makeTestService()
-        defer { assertServiceCleanedUp(service) }
+        defer { TestKeychain.assertCleanedUp(service) }
         let home = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let current = try expectedAccountKey(for: home)
+        let current = try IsolatedTestStorage.codexAccountKey(for: home)
 
-        let legacyData = try makeCredentialData(
-            accessToken: makeJWT(exp: 4_100_000_000, subject: "gated-legacy"),
+        let legacyData = try TestKeychain.makeCodexCredentialData(
+            accessToken: TestKeychain.makeJWT(exp: 4_100_000_000, subject: "gated-legacy"),
             lastRefresh: "2026-11-23T08:00:00Z"
         )
-        try addRawKeychainItem(
+        TestKeychain.addRaw(
             service: service,
             account: "cli|4000000000000001",
             data: legacyData,
@@ -850,19 +769,19 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
     func testSignOutIncludingVoicePreservesCurrentKeyForRemoteRevokeGatesMigrationAndClearsAllCredentials() async throws {
         let codexService = makeTestService()
-        defer { assertServiceCleanedUp(codexService) }
+        defer { TestKeychain.assertCleanedUp(codexService) }
         let modelKeysService = makeTestModelKeysService()
-        defer { assertServiceCleanedUp(modelKeysService) }
+        defer { TestKeychain.assertCleanedUp(modelKeysService) }
         let home = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let current = try expectedAccountKey(for: home)
+        let current = try IsolatedTestStorage.codexAccountKey(for: home)
         let legacyAccount = "cli|5000000000000001"
         let concurrentLegacyAccount = "cli|5000000000000002"
 
-        let currentData = try makeCredentialData(accessToken: "tok-active-signout", lastRefresh: "2026-11-23T11:00:00Z")
-        let legacyData = try makeCredentialData(accessToken: "tok-legacy-signout", lastRefresh: "2026-11-20T11:00:00Z")
-        try addRawKeychainItem(service: codexService, account: current, data: currentData, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
-        try addRawKeychainItem(service: codexService, account: legacyAccount, data: legacyData, accessible: kSecAttrAccessibleWhenUnlocked)
+        let currentData = try TestKeychain.makeCodexCredentialData(accessToken: "tok-active-signout", lastRefresh: "2026-11-23T11:00:00Z")
+        let legacyData = try TestKeychain.makeCodexCredentialData(accessToken: "tok-legacy-signout", lastRefresh: "2026-11-20T11:00:00Z")
+        TestKeychain.addRaw(service: codexService, account: current, data: currentData, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+        TestKeychain.addRaw(service: codexService, account: legacyAccount, data: legacyData, accessible: kSecAttrAccessibleWhenUnlocked)
         try ChatGPTAccount.save(
             OAuthCredentials(
                 refresh: "legacy-oauth-refresh",
@@ -874,8 +793,6 @@ final class CodexKeychainMigrationTests: XCTestCase {
         )
         XCTAssertNotNil(try Keychain.read("model-key.chatgpt", service: modelKeysService))
 
-        var emit: (@MainActor (String) -> Void)?
-        var sentMethods: [String] = []
         var logoutObservedCurrentBeforeDelete: Data?
         var logoutObservedLegacyBeforeDelete: Data?
         var gatePrepareState: CodexAccount.StorageState?
@@ -883,68 +800,37 @@ final class CodexKeychainMigrationTests: XCTestCase {
         var currentAfterGatedProbe: Data?
         var legacyAfterGatedProbe: Data?
         var logoutHookError: Error?
-        func push(_ payload: [String: Any]) {
-            do {
-                let bytes = try JSONSerialization.data(withJSONObject: payload)
-                let text = String(decoding: bytes, as: UTF8.self)
-                Task { @MainActor in emit?(text) }
-            } catch {
-                XCTFail("Failed to encode mock RPC payload: \(error)")
+
+        let bridge = CodexVoiceBridgeStub()
+        let voice = bridge.makeVoice(codexService: codexService, home: home) { method, id, stub in
+            switch method {
+            case "account/read":
+                stub.push(["id": id, "result": ["account": ["type": "chatgpt"]]])
+            case "thread/start":
+                stub.push(["id": id, "result": ["thread": ["id": "signout-thread"]]])
+            case "account/logout":
+                do {
+                    logoutObservedCurrentBeforeDelete = try Keychain.read(current, service: codexService)
+                    logoutObservedLegacyBeforeDelete = try Keychain.read(legacyAccount, service: codexService)
+                    try Keychain.remove(current, service: codexService)
+                    TestKeychain.addRaw(
+                        service: codexService,
+                        account: concurrentLegacyAccount,
+                        data: legacyData,
+                        accessible: kSecAttrAccessibleWhenUnlocked
+                    )
+                    gatePrepareState = CodexAccount.prepareStorage(service: codexService, home: home)
+                    gateReadToken = CodexAccount.readAccessToken(service: codexService, home: home)
+                    currentAfterGatedProbe = try Keychain.read(current, service: codexService)
+                    legacyAfterGatedProbe = try Keychain.read(concurrentLegacyAccount, service: codexService)
+                } catch {
+                    logoutHookError = error
+                }
+                stub.push(["id": id, "result": [:]])
+            default:
+                stub.push(["id": id, "result": [:]])
             }
         }
-
-        let voice = CodexVoice(
-            startBridge: { _, next in
-                emit = next
-                return true
-            },
-            sendBridge: { text in
-                let object: [String: Any]
-                do {
-                    guard let decoded = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
-                        XCTFail("Expected JSON object in sendBridge payload")
-                        return false
-                    }
-                    object = decoded
-                } catch {
-                    XCTFail("Failed to decode sendBridge payload: \(error)")
-                    return false
-                }
-                guard let method = object["method"] as? String,
-                      let id = object["id"] else { return false }
-                sentMethods.append(method)
-                switch method {
-                case "account/read":
-                    push(["id": id, "result": ["account": ["type": "chatgpt"]]])
-                case "thread/start":
-                    push(["id": id, "result": ["thread": ["id": "signout-thread"]]])
-                case "account/logout":
-                    do {
-                        logoutObservedCurrentBeforeDelete = try Keychain.read(current, service: codexService)
-                        logoutObservedLegacyBeforeDelete = try Keychain.read(legacyAccount, service: codexService)
-                        try Keychain.remove(current, service: codexService)
-                        try self.addRawKeychainItem(
-                            service: codexService,
-                            account: concurrentLegacyAccount,
-                            data: legacyData,
-                            accessible: kSecAttrAccessibleWhenUnlocked
-                        )
-                        gatePrepareState = CodexAccount.prepareStorage(service: codexService, home: home)
-                        gateReadToken = CodexAccount.readAccessToken(service: codexService, home: home)
-                        currentAfterGatedProbe = try Keychain.read(current, service: codexService)
-                        legacyAfterGatedProbe = try Keychain.read(concurrentLegacyAccount, service: codexService)
-                    } catch {
-                        logoutHookError = error
-                    }
-                    push(["id": id, "result": [:]])
-                default:
-                    push(["id": id, "result": [:]])
-                }
-                return true
-            },
-            codexService: codexService,
-            home: home
-        )
         defer { voice.stop() }
 
         try await voice.prepare(onEvent: { _, _ in }, onTool: { _, _ in ("", false, nil) })
@@ -956,7 +842,7 @@ final class CodexKeychainMigrationTests: XCTestCase {
         )
 
         XCTAssertNil(logoutHookError, "Unexpected Keychain error inside account/logout hook: \(String(describing: logoutHookError))")
-        XCTAssertEqual(sentMethods, ["account/read", "thread/start", "thread/realtime/stop", "account/logout"])
+        XCTAssertEqual(bridge.sentMethods, ["account/read", "thread/start", "thread/realtime/stop", "account/logout"])
         XCTAssertEqual(
             logoutObservedCurrentBeforeDelete,
             currentData,
@@ -990,23 +876,23 @@ final class CodexKeychainMigrationTests: XCTestCase {
 
     func testSignOutFailureAfterCurrentKeyDeletionDoesNotReviveLegacyCredential() async throws {
         let codexService = makeTestService()
-        defer { assertServiceCleanedUp(codexService) }
+        defer { TestKeychain.assertCleanedUp(codexService) }
         let modelKeysService = makeTestModelKeysService()
-        defer { assertServiceCleanedUp(modelKeysService) }
+        defer { TestKeychain.assertCleanedUp(modelKeysService) }
         let home = try makeTempDirectory().appendingPathComponent("CodexVoice", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let current = try expectedAccountKey(for: home)
+        let current = try IsolatedTestStorage.codexAccountKey(for: home)
         let legacyAccount = "cli|6000000000000001"
 
-        let currentData = try makeCredentialData(accessToken: "tok-current-before-failed-logout", lastRefresh: "2026-11-23T12:00:00Z")
-        let legacyData = try makeCredentialData(accessToken: "tok-legacy-must-not-revive", lastRefresh: "2026-11-20T12:00:00Z")
-        try addRawKeychainItem(
+        let currentData = try TestKeychain.makeCodexCredentialData(accessToken: "tok-current-before-failed-logout", lastRefresh: "2026-11-23T12:00:00Z")
+        let legacyData = try TestKeychain.makeCodexCredentialData(accessToken: "tok-legacy-must-not-revive", lastRefresh: "2026-11-20T12:00:00Z")
+        TestKeychain.addRaw(
             service: codexService,
             account: current,
             data: currentData,
             accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         )
-        try addRawKeychainItem(
+        TestKeychain.addRaw(
             service: codexService,
             account: legacyAccount,
             data: legacyData,
@@ -1022,59 +908,27 @@ final class CodexKeychainMigrationTests: XCTestCase {
             service: modelKeysService
         )
 
-        var emit: (@MainActor (String) -> Void)?
         var logoutObservedCurrentBeforeDelete: Data?
         var logoutHookError: Error?
-        func push(_ payload: [String: Any]) {
-            do {
-                let bytes = try JSONSerialization.data(withJSONObject: payload)
-                let text = String(decoding: bytes, as: UTF8.self)
-                Task { @MainActor in emit?(text) }
-            } catch {
-                XCTFail("Failed to encode mock RPC payload: \(error)")
+        let bridge = CodexVoiceBridgeStub()
+        let voice = bridge.makeVoice(codexService: codexService, home: home) { method, id, stub in
+            switch method {
+            case "account/read":
+                stub.push(["id": id, "result": ["account": ["type": "chatgpt"]]])
+            case "thread/start":
+                stub.push(["id": id, "result": ["thread": ["id": "signout-fail-thread"]]])
+            case "account/logout":
+                do {
+                    logoutObservedCurrentBeforeDelete = try Keychain.read(current, service: codexService)
+                    try Keychain.remove(current, service: codexService)
+                } catch {
+                    logoutHookError = error
+                }
+                stub.push(["id": id, "error": ["code": -32000, "message": "logout rpc failed"]])
+            default:
+                stub.push(["id": id, "result": [:]])
             }
         }
-
-        let voice = CodexVoice(
-            startBridge: { _, next in
-                emit = next
-                return true
-            },
-            sendBridge: { text in
-                let object: [String: Any]
-                do {
-                    guard let decoded = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
-                        XCTFail("Expected JSON object in sendBridge payload")
-                        return false
-                    }
-                    object = decoded
-                } catch {
-                    XCTFail("Failed to decode sendBridge payload: \(error)")
-                    return false
-                }
-                guard let method = object["method"] as? String,
-                      let id = object["id"] else { return false }
-                switch method {
-                case "account/read":
-                    push(["id": id, "result": ["account": ["type": "chatgpt"]]])
-                case "thread/start":
-                    push(["id": id, "result": ["thread": ["id": "signout-fail-thread"]]])
-                case "account/logout":
-                    do {
-                        logoutObservedCurrentBeforeDelete = try Keychain.read(current, service: codexService)
-                        try Keychain.remove(current, service: codexService)
-                    } catch {
-                        logoutHookError = error
-                    }
-                    push(["id": id, "error": ["code": -32000, "message": "logout rpc failed"]])
-                default:
-                    push(["id": id, "result": [:]])
-                }
-                return true
-            },
-            codexService: codexService,
-            home: home
-        )
         defer { voice.stop() }
 
         try await voice.prepare(onEvent: { _, _ in }, onTool: { _, _ in ("", false, nil) })
@@ -1132,106 +986,11 @@ final class CodexKeychainMigrationTests: XCTestCase {
         return service
     }
 
-    private func assertServiceCleanedUp(_ service: String, file: StaticString = #filePath, line: UInt = #line) {
-        do {
-            try deleteAllItems(in: service)
-            let remaining = try Keychain.readAll(service: service)
-            XCTAssertTrue(remaining.isEmpty, "Expected Keychain service \(service) to be clean", file: file, line: line)
-        } catch {
-            XCTFail("Failed to clean up Keychain service \(service): \(error)", file: file, line: line)
-        }
-    }
-
     private func makeTempDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("codex-keychain-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         createdDirectories.append(dir)
         return dir
-    }
-
-    private func expectedAccountKey(for home: URL) throws -> String {
-        let resolved = try XCTUnwrap(realpath(home.path(percentEncoded: false), nil))
-        defer { free(resolved) }
-        let path = String(cString: resolved)
-        let hash = SHA256.hash(data: Data(path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-        return "cli|\(hash)"
-    }
-
-    private func makeCredentialData(
-        accessToken: String,
-        refreshToken: String = "ref-fixture",
-        idToken: String? = nil,
-        lastRefresh: String?
-    ) throws -> Data {
-        let resolvedIDToken = try idToken ?? makeJWT(exp: 4_100_000_000, subject: "id-fixture")
-        var json: [String: Any] = [
-            "auth_mode": "chatgpt",
-            "tokens": [
-                "access_token": accessToken,
-                "refresh_token": refreshToken,
-                "id_token": resolvedIDToken
-            ]
-        ]
-        if let lastRefresh {
-            json["last_refresh"] = lastRefresh
-        }
-        return try JSONSerialization.data(withJSONObject: json)
-    }
-
-    private func makeCustomJWT(payload: [String: Any]) throws -> String {
-        let header = Data(#"{"alg":"RS256","typ":"JWT"}"#.utf8)
-        let payloadData = try JSONSerialization.data(withJSONObject: payload)
-        return "\(base64URL(header)).\(base64URL(payloadData)).sig"
-    }
-
-    private func makeJWT(exp: Int, subject: String) throws -> String {
-        try makeCustomJWT(payload: [
-            "exp": exp,
-            "sub": subject,
-            "https://api.openai.com/auth": [
-                "chatgpt_account_id": "acct-fixture",
-                "chatgpt_user_id": "user-fixture"
-            ]
-        ])
-    }
-
-    private func base64URL(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-
-    private func addRawKeychainItem(
-        service: String,
-        account: String,
-        data: Data,
-        accessible: CFString
-    ) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: accessible
-        ]
-        let status = SecItemAdd(query as CFDictionary, nil)
-        XCTAssertEqual(status, errSecSuccess, "SecItemAdd failed with OSStatus \(status)")
-    }
-
-    private func deleteAllItems(in service: String) throws {
-        let items = try Keychain.readAll(service: service)
-        for item in items {
-            try Keychain.remove(item.account, service: service)
-        }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
     }
 }

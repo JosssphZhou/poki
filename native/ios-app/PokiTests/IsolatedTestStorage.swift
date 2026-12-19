@@ -66,8 +66,8 @@ final class IsolatedTestStorage {
     func reset() throws {
         defaults.removePersistentDomain(forName: suiteName)
         appGroupDefaults.removePersistentDomain(forName: appGroupSuiteName)
-        try Self.deleteAllKeychainItems(in: keychainService)
-        try Self.deleteAllKeychainItems(in: codexService)
+        try TestKeychain.deleteAll(in: keychainService)
+        try TestKeychain.deleteAll(in: codexService)
         for url in [pairingFileURL, storage.phonePairingFileURL] {
             if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
                 try FileManager.default.removeItem(at: url)
@@ -81,7 +81,7 @@ final class IsolatedTestStorage {
         appGroupDefaults.removePersistentDomain(forName: appGroupSuiteName)
         for service in [keychainService, codexService] {
             do {
-                try Self.deleteAllKeychainItems(in: service)
+                try TestKeychain.deleteAll(in: service)
             } catch {
                 if firstError == nil { firstError = error }
             }
@@ -120,7 +120,7 @@ final class IsolatedTestStorage {
                 "id_token": "e30.\(idPayload).fixture",
             ],
         ]
-        let data = try JSONSerialization.data(withJSONObject: payload)
+        let data = try TestJSON.encodeObject(payload)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: codexService,
@@ -151,21 +151,6 @@ final class IsolatedTestStorage {
             .map { String(format: "%02x", $0) }
             .joined()
         return "cli|\(digest)"
-    }
-
-    private static func deleteAllKeychainItems(in service: String) throws {
-        let items = try Keychain.readAll(service: service)
-        for item in items {
-            try Keychain.remove(item.account, service: service)
-        }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
     }
 }
 

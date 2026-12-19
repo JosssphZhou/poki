@@ -100,16 +100,25 @@ struct VoiceBridge: Equatable {
         return token
     }
 
-    func exchangeLiveOffer(_ sdp: String) async throws -> (sdp: String, templateVersion: String?) {
-        let url = base.appending(path: "session").appending(queryItems: [URLQueryItem(name: "language", value: AppLocalization.language)])
-        var request = URLRequest(url: url, timeoutInterval: 25)
+    private func postJSON(path: String, queryItems: [URLQueryItem] = [], body: Data,
+                          timeout: TimeInterval = 25, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse) {
+        let url = queryItems.isEmpty ? base.appending(path: path) : base.appending(path: path).appending(queryItems: queryItems)
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["sdp": sdp])
-        let (data, response) = try await URLSession.shared.data(for: request)
+        request.httpBody = body
+        let (data, response) = try await URLSession.shared.data(for: request, delegate: delegate)
         try Self.check(response, data)
-        let answer = try JSONDecoder().decode(SDPAnswer.self, from: data).sdp
-        return (answer, Self.templateVersion(from: response))
+        return (data, response)
+    }
+
+    func exchangeLiveOffer(_ sdp: String) async throws -> (sdp: String, templateVersion: String?) {
+        let (data, response) = try await postJSON(
+            path: "session",
+            queryItems: [URLQueryItem(name: "language", value: AppLocalization.language)],
+            body: try JSONEncoder().encode(["sdp": sdp])
+        )
+        return (try JSONDecoder().decode(SDPAnswer.self, from: data).sdp, Self.templateVersion(from: response))
     }
 
     private static func templateVersion(from response: URLResponse) -> String? {
@@ -125,12 +134,7 @@ struct VoiceBridge: Equatable {
     }
 
     private func describeLiveScreen(_ image: String) async throws -> String {
-        var request = URLRequest(url: base.appending(path: "screen"), timeoutInterval: 25)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["image": image])
-        let (data, response) = try await URLSession.shared.data(for: request, delegate: NoScreenRedirect())
-        try Self.check(response, data)
+        let (data, _) = try await postJSON(path: "screen", body: try JSONEncoder().encode(["image": image]), delegate: NoScreenRedirect())
         return try JSONDecoder().decode(ScreenDescription.self, from: data).text
     }
 
@@ -142,17 +146,12 @@ struct VoiceBridge: Equatable {
     /// `checked`: for tap_text, the app and element text the phone cleared; without it tap_text only answers "check".
     func run(callID: String, name: String, arguments: String, checked: [String: String]? = nil,
              targetCondition: [String: Any]? = nil, afterAction: Bool = false) async throws -> ToolResult {
-        var request = URLRequest(url: base.appending(path: "tool"), timeoutInterval: 75)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
         let args = (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) ?? [String: Any]()
         var body: [String: Any] = ["call_id": callID, "name": name, "arguments": args]
         if let checked { body["checked"] = checked }
         if let targetCondition { body["target_condition"] = targetCondition }
         if afterAction { body["after_action"] = true }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try Self.check(response, data)
+        let (data, _) = try await postJSON(path: "tool", body: try JSONSerialization.data(withJSONObject: body), timeout: 75)
         return try JSONDecoder().decode(ToolResult.self, from: data)
     }
 
@@ -167,12 +166,7 @@ struct VoiceBridge: Equatable {
     }
 
     func report(_ turn: [String: Any]) async throws {
-        var request = URLRequest(url: base.appending(path: "report"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: turn)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try Self.check(response, data)
+        _ = try await postJSON(path: "report", body: try JSONSerialization.data(withJSONObject: turn))
     }
     #endif
 
@@ -235,6 +229,8 @@ enum VoiceError: LocalizedError {
     /// failures it can name in Poki's language, anything else as iOS words it.
     static func reason(for error: Error) -> String {
         if let error = error as? VoiceError { return error.words }
+        if let error = error as? GeminiVoiceFailure { return error.localizedDescription }
+        if let error = error as? VoiceSocketFailure { return error.localizedDescription }
         switch (error as? URLError)?.code {
         case .timedOut?:
             return AppLocalization.text(LocalizedStringResource("The voice connection took too long. Check the network, then try again."))
@@ -242,7 +238,7 @@ enum VoiceError: LocalizedError {
              .internationalRoamingOff?, .dataNotAllowed?:
             return AppLocalization.text(LocalizedStringResource("Poki could not reach the voice service. Check the network, then try again."))
         default:
-            return error.localizedDescription
+            return VoiceDirect.scrubSecrets(error.localizedDescription)
         }
     }
 }
@@ -301,46 +297,18 @@ struct VoicePhoneResult: Sendable {
     var text: String
     var failed: Bool
     var screen: Data?
+    var stallScreen: String? = nil
     var waitingForOwner = false
+    var automationAuthorizationDeclined = false
+    var manualUnlockRequired = false
+    var readApp: String? = nil
     var actionGeneration: UInt64 = 0
     var actionFinishedAt: Date? = nil
+    var actionFinishedUptime: Double? = nil
     var evidenceSourceAt: Date? = nil
     var evidenceID: String? = nil
     var screenshotIsStale = false
-
-    init(text: String, failed: Bool, screen: Data?, waitingForOwner: Bool = false,
-         actionGeneration: UInt64 = 0, actionFinishedAt: Date? = nil,
-         evidenceSourceAt: Date? = nil, evidenceID: String? = nil, screenshotIsStale: Bool = false) {
-        self.text = text
-        self.failed = failed
-        self.screen = screen
-        self.waitingForOwner = waitingForOwner
-        self.actionGeneration = actionGeneration
-        self.actionFinishedAt = actionFinishedAt
-        self.evidenceSourceAt = evidenceSourceAt
-        self.evidenceID = evidenceID
-        self.screenshotIsStale = screenshotIsStale
-    }
-
-    init(_ answer: PhoneAnswer) {
-        self.text = answer.text
-        self.failed = answer.failed
-        self.screen = answer.screen
-        self.waitingForOwner = Self.detectWaitingForOwner(in: answer.text)
-        self.screenshotIsStale = Self.detectStaleScreenshot(in: answer.text)
-    }
-
-    init(_ result: ToolResult) {
-        self.text = result.text
-        self.failed = result.isError
-        self.screen = result.jpeg
-        self.waitingForOwner = result.waitingForOwner || Self.detectWaitingForOwner(in: result.text)
-        self.actionGeneration = result.actionGeneration
-        self.actionFinishedAt = result.actionFinishedAt
-        self.evidenceSourceAt = result.evidenceSourceAt
-        self.evidenceID = result.evidenceID
-        self.screenshotIsStale = result.screenshotIsStale || Self.detectStaleScreenshot(in: result.text)
-    }
+    var pictureQuality: Double? = nil
 
     static func detectStaleScreenshot(in text: String) -> Bool {
         text.contains("the screenshot is the one of the read before")
@@ -354,6 +322,47 @@ struct VoicePhoneResult: Sendable {
             || text.contains("Poki is waiting for automation to be ready")
             || text.contains("the user declined on the phone")
             || text.contains("the user did not allow it on the phone")
+    }
+}
+
+extension VoicePhoneResult {
+    init(_ answer: PhoneAnswer) {
+        self.init(
+            text: answer.text, failed: answer.failed, screen: answer.screen,
+            waitingForOwner: Self.detectWaitingForOwner(in: answer.text),
+            screenshotIsStale: Self.detectStaleScreenshot(in: answer.text)
+        )
+    }
+
+    init(_ result: ToolResult) {
+        self.init(
+            text: result.text, failed: result.isError, screen: result.jpeg,
+            waitingForOwner: result.waitingForOwner || result.manualUnlockRequired || Self.detectWaitingForOwner(in: result.text),
+            automationAuthorizationDeclined: result.automationAuthorizationDeclined,
+            manualUnlockRequired: result.manualUnlockRequired,
+            readApp: result.readApp,
+            actionGeneration: result.actionGeneration, actionFinishedAt: result.actionFinishedAt,
+            actionFinishedUptime: result.actionFinishedUptime,
+            evidenceSourceAt: result.evidenceSourceAt, evidenceID: result.evidenceID,
+            screenshotIsStale: result.screenshotIsStale || Self.detectStaleScreenshot(in: result.text),
+            pictureQuality: result.pictureQuality
+        )
+    }
+
+    init(fastVoice answer: PhoneAnswer) {
+        self.init(text: answer.text, failed: answer.failed, screen: answer.screen)
+    }
+
+    init(fastVoice result: ToolResult) {
+        self.init(
+            text: result.text, failed: result.isError, screen: result.jpeg,
+            waitingForOwner: result.waitingForOwner,
+            automationAuthorizationDeclined: result.automationAuthorizationDeclined,
+            manualUnlockRequired: result.manualUnlockRequired,
+            readApp: result.readApp,
+            actionFinishedAt: result.actionFinishedAt, actionFinishedUptime: result.actionFinishedUptime,
+            pictureQuality: result.pictureQuality
+        )
     }
 }
 
@@ -430,50 +439,21 @@ struct TurnClock {
         if let said { moments[.said] = said }
     }
 
-    var said: Date? {
-        get { moments[.said]?.date }
-        set { setDate(newValue, for: .said) }
-    }
-    var heard: Date? {
-        get { moments[.heard]?.date }
-        set { setDate(newValue, for: .heard) }
-    }
-    var call: Date? {
-        get { moments[.call]?.date }
-        set { setDate(newValue, for: .call) }
-    }
-    var firstEffectiveAction: Date? {
-        get { moments[.firstEffectiveAction]?.date }
-        set { setDate(newValue, for: .firstEffectiveAction) }
-    }
-    var toolDone: Date? {
-        get { moments[.toolDone]?.date }
-        set { setDate(newValue, for: .toolDone) }
-    }
-    var targetConfirmed: Date? {
-        get { moments[.targetConfirmed]?.date }
-        set { setDate(newValue, for: .targetConfirmed) }
-    }
-    var delivered: Date? {
-        get { moments[.delivered]?.date }
-        set { setDate(newValue, for: .delivered) }
-    }
-    var spoken: Date? {
-        get { moments[.spoken]?.date }
-        set { setDate(newValue, for: .spoken) }
-    }
+    var said: Date? { get { moments[.said]?.date } set { setDate(newValue, for: .said) } }
+    var heard: Date? { get { moments[.heard]?.date } set { setDate(newValue, for: .heard) } }
+    var call: Date? { get { moments[.call]?.date } set { setDate(newValue, for: .call) } }
+    var firstEffectiveAction: Date? { get { moments[.firstEffectiveAction]?.date } set { setDate(newValue, for: .firstEffectiveAction) } }
+    var toolDone: Date? { get { moments[.toolDone]?.date } set { setDate(newValue, for: .toolDone) } }
+    var targetConfirmed: Date? { get { moments[.targetConfirmed]?.date } set { setDate(newValue, for: .targetConfirmed) } }
+    var delivered: Date? { get { moments[.delivered]?.date } set { setDate(newValue, for: .delivered) } }
+    var spoken: Date? { get { moments[.spoken]?.date } set { setDate(newValue, for: .spoken) } }
 
     private mutating func setDate(_ date: Date?, for milestone: TurnMilestone) {
         moments[milestone] = date.map { TurnMoment(date: $0) }
     }
 
-    mutating func record(_ milestone: TurnMilestone, at moment: TurnMoment) {
-        moments[milestone] = moment
-    }
-
-    mutating func clear(_ milestone: TurnMilestone) {
-        moments.removeValue(forKey: milestone)
-    }
+    mutating func record(_ milestone: TurnMilestone, at moment: TurnMoment) { moments[milestone] = moment }
+    mutating func clear(_ milestone: TurnMilestone) { moments.removeValue(forKey: milestone) }
 
     mutating func recordActionHost(_ host: VoiceActionHost) {
         guard host != .none else { return }
@@ -564,6 +544,7 @@ final class VoiceModel {
     private(set) var lines: [VoiceLine] = [] { didSet { saveTranscript() } }
     /// The live conversation's row in the session list, and the lines that belong to it.
     private var transcript: (id: String, started: Date, from: Int)?
+    @ObservationIgnored private var transcriptSaveTask: Task<Void, Never>?
     private(set) var calls: [VoiceCall] = []
     /// The person spoke over Poki's answer, or stopped it: the talk's screens say so for `interruptedShows`.
     private(set) var interrupted = false
@@ -574,9 +555,45 @@ final class VoiceModel {
     var staged: TalkState?
     #endif
     /// Model audio off: for silent test runs. Speech is still transcribed into `lines`.
-    var muted = false { didSet { link?.setRemoteVolume(muted || quietMode || liveSpeechStopped || liveCloseTimeout != nil ? 0 : 1) } }
+    var muted = false { didSet { link?.setRemoteVolume(muted || quietMode || liveSpeechStopped || liveCloseTimeout != nil || standardAudioYielded ? 0 : 1) } }
+    enum FastVoiceStatus: Equatable, Sendable {
+        case listening
+        case working
+        case typing
+    }
+
     /// The last measured turn: from the end of speech to the first audio of the answer that carries a tool result.
     private(set) var lastTurnMS: Int?
+    /// Active status while Fast Voice is running; nil in standard Voice mode or when idle.
+    private(set) var fastVoiceStatus: FastVoiceStatus?
+    /// Measured milliseconds from transcription endpoint to first dispatched action in Fast Voice.
+    private(set) var lastEndpointToFirstActionMS: Int?
+    private var fastVoiceAudio: FastVoiceAudio?
+    private let fastVoiceRecovery = FastVoiceAudio.StartupRecovery()
+    private var fastVoiceTranscriber: FastVoiceTranscriber?
+    private var fastVoiceActions: FastVoiceActions?
+    private var fastVoiceCancellation: PhoneOperationCancellation?
+    private var fastVoiceTask: Task<Void, Never>?
+    /// Foreground-only one-line live transcript for Fast Voice; kept strictly in memory and cleared
+    /// between turns and on session end. Never published to Live Activities, Lock Screen, or logs.
+    private(set) var fastVoiceLiveCaption: String?
+    private var fastVoicePrewarmTask: Task<Void, Never>?
+    private var fastVoiceSession: Int?
+    private var fastVoiceTurn = 0
+    private var fastVoiceUsesMicrophone = false
+    @ObservationIgnored private var pendingFastInput: FastInputTiming?
+    private var fastVoiceExecutingTurn: Int?
+    private var fastVoiceConnectTask: Task<Void, Never>?
+    private var fastVoiceProviderName = "unknown"
+    private var fastVoiceConnectionState = "idle"
+    private(set) var fastVoiceCaptureFailure: String?
+    private var fastVoiceSessionStart: TimeInterval = 0
+    private var fastTranscriptionStart: TimeInterval = 0
+    var activeFastVoiceStart: TimeInterval? { fastVoiceSession == nil ? nil : fastVoiceSessionStart }
+    private var fastPartialLogged = false
+    @ObservationIgnored private var fastVoiceTurnPartials: [String] = []
+    @ObservationIgnored private var fastVoiceTurnPartialCount = 0
+    @ObservationIgnored private var fastVoiceFirstPartialMs: Int?
     /// Timestamps of the current turn, from the end of the person's speech.
     private(set) var clock = TurnClock()
     private var sessionEntryRoute: VoiceEntryRoute?
@@ -589,8 +606,20 @@ final class VoiceModel {
     private var startupTemplateVersion: String?
     var macForward = MacForwardRuntime()
     var macForwardStorage: PokiStorage { storage }
+    private enum ActiveOpeningCapture {
+        case webrtc(OpeningVoiceCapture)
+        case pcm16(SocketOpeningAudio)
+
+        var controller: any OpeningAudioController {
+            switch self {
+            case .webrtc(let capture): capture.audio
+            case .pcm16(let capture): capture
+            }
+        }
+    }
+
     private var connectionOpen = false
-    private var openingCapture: OpeningVoiceCapture?
+    private var openingCapture: ActiveOpeningCapture?
     private var openingSpeechAuthorized = false
     private var openingTiming: (started: Date, firstTimeAuth: Bool, authMS: Int, connectedMS: Int?, logged: Bool)?
     private var startedCallIDs: Set<String> = []
@@ -626,35 +655,45 @@ final class VoiceModel {
         if backgroundRecordingGrant?.grant.token == token {
             backgroundRecordingGrant = nil
         }
-        openingCapture?.audio.clearBackgroundRecordingGrant(token: token)
+        openingCapture?.controller.clearBackgroundRecordingGrant(token: token)
+        fastVoiceAudio?.clearBackgroundRecordingGrant(token: token)
     }
 
     func ownsSession(_ number: Int) -> Bool {
         session == number
     }
 
-    func recommendedLiveInputWaitTimeout(for grant: BackgroundRecordingGrant) -> Duration {
+    /// Decide before stopping capture clears the tap history and releases the session.
+    func claimRecoveryAfterActivityLoss(session number: Int) -> Bool {
+        guard fastVoiceSession == number, let audio = fastVoiceAudio,
+              !audio.hasObservedNonZeroInput else { return true }
+        // Before first activation there is nothing to retry. During an activation backoff
+        // the engine is also idle, but the single retry has already been claimed.
+        guard audio.isRunning else { return !fastVoiceRecovery.used }
+        return !audio.hasSustainedSilence && fastVoiceRecovery.claim()
+    }
+
+    private func recommendedLiveInputWaitTimeout(for grant: BackgroundRecordingGrant) -> Duration {
         let remaining = grant.deadline - monotonicUptime()
         let seconds = max(0.5, min(OpeningAudioRecoveryPolicy.defaultLiveInputWaitTimeoutSeconds, remaining + 1.0))
         return .seconds(seconds)
     }
 
-    func waitForOpeningLiveInput(
-        session number: Int,
-        timeout: Duration = OpeningVoiceAudio.defaultLiveInputWaitTimeout
-    ) async -> LiveInputWaitResult {
-        guard number == session else { return .stopped }
-        guard let audio = openingCapture?.audio else { return .skippedDisabled }
-        return await audio.waitForLiveInput(timeout: timeout)
-    }
-
     func ensureBackgroundAudioActive(session number: Int) -> Bool {
         guard number == session else { return false }
+        if fastVoiceSession == number {
+            return !fastVoiceUsesMicrophone || fastVoiceAudio?.isRunning == true
+        }
         guard let capture = openingCapture else { return true }
         if let link {
-            return link.ensureOpeningCaptureRunning(capture)
+            switch capture {
+            case .webrtc(let webrtc):
+                return link.ensureOpeningCaptureRunning(webrtc)
+            case .pcm16(let pcm16):
+                return link.ensureSocketOpeningCaptureRunning(pcm16)
+            }
         }
-        return capture.audio.ensureRunning()
+        return capture.controller.ensureRunning()
     }
     private var usesLive = false
     private var appAudio: AppAudioContext?
@@ -664,6 +703,56 @@ final class VoiceModel {
     private var codexHandoffTimeout: Task<Void, Never>?
     private var activeCodexTools = 0
     private var nextCodexCallNumber = 0
+    struct DelegationScreenContext: Equatable, Sendable {
+        let appHeader: String
+        let summary: String
+        let updatedAt: Date
+    }
+
+    struct DelegationProgressStatus: Equatable, Sendable {
+        let goal: String
+        var stepCount: Int
+        var failureCount: Int
+        var lastTool: String?
+        var foregroundApp: String?
+        var lastError: String?
+        let startedAt: Date
+        var updatedAt: Date
+
+        var summaryLine: String {
+            var parts: [String] = []
+            if let app = foregroundApp, !app.isEmpty {
+                parts.append("app=\(app)")
+            }
+            if let tool = lastTool, !tool.isEmpty {
+                parts.append("step \(stepCount) (\(tool))")
+            } else {
+                parts.append("step \(stepCount)")
+            }
+            if failureCount > 0 {
+                parts.append("retries/errors=\(failureCount)")
+            }
+            if let err = lastError, !err.isEmpty {
+                parts.append("last_issue=\(err)")
+            }
+            return parts.joined(separator: "; ")
+        }
+    }
+
+    private static let delegationProgressDelay: Duration = .seconds(3.5)
+    private static let delegationContextFreshnessSeconds: TimeInterval = 300
+
+    private var usesLocalDelegation = false
+    private var localDelegationAccount: VoiceAccount?
+    private var localDelegationBusy = false
+    private var activeLocalDelegationID: String?
+    private var activeLocalDelegationTask: Task<Void, Never>?
+    private var activeLocalDelegationCancellation: PhoneOperationCancellation?
+    private var nextLocalDelegationStepNumber = 0
+    private var lastDelegationScreen: DelegationScreenContext?
+    private(set) var lastDelegationStatus: DelegationProgressStatus?
+    private var delegationProgressTask: Task<Void, Never>?
+    private var lastSyncedProgressLine: String?
     private final class LiveCloseWaiters: @unchecked Sendable {
         private let lock = NSLock()
         private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -831,6 +920,14 @@ final class VoiceModel {
         case normal
         case nonOwner(VoiceInputSource)
         case noise
+
+        var refusal: String? {
+            switch self {
+            case .normal: nil
+            case .nonOwner(let source): source.refusal
+            case .noise: VoiceBehaviorNotes.noiseStep
+            }
+        }
     }
     private var liveCallerSpeech = LiveCallerSpeech()
     private var actionGate: VoiceActionGate = .active
@@ -878,8 +975,9 @@ final class VoiceModel {
     private var lastLines: [VoiceLine] = []
     private var inBackground = UIApplication.shared.applicationState == .background
 
-    /// How long a background conversation waits while completely idle before ending and releasing the microphone.
-    static let backgroundFollowUp: Duration = .seconds(60)
+    /// Background idle turns close immediately after completion; only a freshly background-started
+    /// session waiting for its opening utterance keeps a short capture window.
+    static let backgroundInitialUtteranceWindow: Duration = VoiceBackgroundIdlePolicy.initialUtteranceWindow
     /// How long an unconfirmed Codex `handoff_request` may hold the session busy before timing out
     /// back to idle when no backend turn starts (e.g. an empty handoff transcript).
     static let codexHandoffGrace: Duration = .seconds(10)
@@ -906,6 +1004,14 @@ final class VoiceModel {
     private var pendingObservationEvents: [String: (callID: String, itemID: String)] = [:]
     private var hadPriorSession = false
     private var hasUserTurnInSession = false
+    private var hasCompletedTurnInSession = false
+    private var startedInBackgroundForInitialUtterance = false
+    private var standardVoiceConnecting = false
+    private var standardAudioYielded = false
+    private var backendCompletionWindow: VoicePlaybackCompletionPolicy.BackendCompletionWindow?
+    private var realtimePlaybackFallback: Task<Void, Never>?
+    private let audioNotificationCenter: NotificationCenter
+    @ObservationIgnored private var audioSessionMonitor: VoiceAudioSessionMonitor?
     private let log = AppLog.shared
     /// Poki's approval for a tap (PokiCore's rules and approval card): text, app bundle id, app name.
     private let clearTap: @MainActor (String, String?, String?) async -> TapClearance
@@ -916,22 +1022,40 @@ final class VoiceModel {
     /// look, do and open_app, run by PokiCore on this phone (the relay's tools): name, JSON arguments.
     private let phoneTool: @MainActor (String, String, PhoneOperationCancellation?) async -> PhoneAnswer
     private let phoneToolResult: (@MainActor (String, String, PhoneOperationCancellation?) async -> VoicePhoneResult)?
+    /// Trusted local-only phone tool path exclusively for user-initiated Fast Voice.
+    private let fastVoicePhoneToolResult: (@MainActor (String, String, PhoneOperationCancellation?) async -> VoicePhoneResult)?
 
     /// true while a conversation with the microphone is on: Poki's silent keep-alive audio steps aside
     /// (its .playback session cannot record), and the voice-chat session keeps Poki running instead.
     private let holdMicrophone: @MainActor (Bool) -> Void
     private let readyCue: @MainActor () -> Void
 
-    /// Opens the connection for one session: events, then why it closed.
-    private let connection: @MainActor (@escaping @MainActor ([String: Any]) -> Void, @escaping @MainActor (String) -> Void) -> VoiceConnection
+    /// Optional custom connection factory (for tests); nil uses the active account's transport.
+    private let customConnection: (@MainActor (@escaping @MainActor ([String: Any]) -> Void, @escaping @MainActor (String) -> Void) -> VoiceConnection)?
     private var connectionAttempt: Int?
     private let time: VoiceClock
     @ObservationIgnored private var lifecycleObservers: [NSObjectProtocol] = []
     private let openingSpeech: OpeningSpeech
     private let recentAppAudio: @MainActor () async -> AppAudioContext?
     private let codex: any SubscriptionVoice
+    private let localExecutor: any VoiceTaskExecuting
     private let hasSubscriptionBridge: Bool
     private let storage: PokiStorage
+    private let fastVoiceAudioFactory: (@MainActor () -> FastVoiceAudio)?
+    private let fastVoiceTranscriptionRegistry: FastVoiceTranscriptionRegistry?
+    private let fastVoiceTranscriberFactory: (@MainActor (
+        _ apiKey: String?,
+        _ onPartial: @escaping @MainActor (String) -> Void,
+        _ onFinal: @escaping @MainActor (String) -> Void,
+        _ onError: @escaping @MainActor (Error) -> Void
+    ) -> FastVoiceTranscriber)?
+    private let fastVoiceActionsFactory: (@MainActor (
+        _ storage: PokiStorage,
+        _ tool: @escaping FastVoiceActions.ToolRunner,
+        _ openLink: @escaping FastVoiceActions.OpenLinkHandler
+    ) -> FastVoiceActions)?
+    /// Optional hook wired by AppModel to warm up or reuse the automation service immediately on mic open.
+    var onFastVoicePrepare: (@MainActor () -> Void)?
     private(set) var goalTracker = VoiceGoalTracker()
     private var deferredTranscriptResponse = false
     private var activeCodexPartialItemID: String?
@@ -951,38 +1075,70 @@ final class VoiceModel {
     init(clearTap: @escaping @MainActor (String, String?, String?) async -> TapClearance,
          phoneTool: @escaping @MainActor (String, String, PhoneOperationCancellation?) async -> PhoneAnswer,
          phoneToolResult: (@MainActor (String, String, PhoneOperationCancellation?) async -> VoicePhoneResult)? = nil,
+         fastVoicePhoneToolResult: (@MainActor (String, String, PhoneOperationCancellation?) async -> VoicePhoneResult)? = nil,
          holdMicrophone: @escaping @MainActor (Bool) -> Void = { _ in },
          readyCue: @escaping @MainActor () -> Void = { VoiceReadyCue.play() },
-         connection: @escaping @MainActor (@escaping @MainActor ([String: Any]) -> Void, @escaping @MainActor (String) -> Void) -> VoiceConnection = { VoiceLink(onEvent: $0, onClosed: $1) },
+         connection: (@MainActor (@escaping @MainActor ([String: Any]) -> Void, @escaping @MainActor (String) -> Void) -> VoiceConnection)? = nil,
          time: VoiceClock = VoiceClock(),
          monotonicUptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          openingSpeech: OpeningSpeech = .system,
          recentAppAudio: @escaping @MainActor () async -> AppAudioContext? = { await AppAudioContext.recent() },
          codex: (any SubscriptionVoice)? = nil,
-         storage: PokiStorage) {
+         localExecutor: (any VoiceTaskExecuting)? = nil,
+         storage: PokiStorage,
+         audioNotificationCenter: NotificationCenter = .default,
+         fastVoiceAudioFactory: (@MainActor () -> FastVoiceAudio)? = nil,
+         fastVoiceTranscriptionRegistry: FastVoiceTranscriptionRegistry? = nil,
+         fastVoiceTranscriberFactory: (@MainActor (
+             _ apiKey: String?,
+             _ onPartial: @escaping @MainActor (String) -> Void,
+             _ onFinal: @escaping @MainActor (String) -> Void,
+             _ onError: @escaping @MainActor (Error) -> Void
+         ) -> FastVoiceTranscriber)? = nil,
+         fastVoiceActionsFactory: (@MainActor (
+             _ storage: PokiStorage,
+             _ tool: @escaping FastVoiceActions.ToolRunner,
+             _ openLink: @escaping FastVoiceActions.OpenLinkHandler
+         ) -> FastVoiceActions)? = nil,
+         onFastVoicePrepare: (@MainActor () -> Void)? = nil) {
         self.storage = storage
+        self.audioNotificationCenter = audioNotificationCenter
+        self.fastVoiceAudioFactory = fastVoiceAudioFactory
+        self.fastVoiceTranscriptionRegistry = fastVoiceTranscriptionRegistry
+        self.fastVoiceTranscriberFactory = fastVoiceTranscriberFactory
+        self.fastVoiceActionsFactory = fastVoiceActionsFactory
+        self.onFastVoicePrepare = onFastVoicePrepare
         self.bridge = VoiceBridge.saved(in: storage)
         self.clearTap = clearTap
         self.phoneTool = phoneTool
         self.phoneToolResult = phoneToolResult
+        self.fastVoicePhoneToolResult = fastVoicePhoneToolResult
         self.holdMicrophone = holdMicrophone
         self.readyCue = readyCue
-        self.connection = connection
+        self.customConnection = connection
         self.time = time
         self.monotonicUptime = monotonicUptime
         self.openingSpeech = openingSpeech
         self.recentAppAudio = recentAppAudio
         self.hasSubscriptionBridge = codex != nil
         self.codex = codex ?? UnavailableSubscriptionVoice()
-        // Poki in the background goes on with the talk (the owner, 2026-11-13): you speak to it from the
-        // app you went to, and the Live Activity says what it is doing and carries End. In the foreground
-        // silence stays open until the owner ends it; in the background it ends after `backgroundFollowUp`
-        // of complete idle, and the wait for a server that says nothing is shorter there.
+        self.localExecutor = localExecutor ?? VoiceLocalExecutor()
+        // In the foreground silence stays open until the owner ends it. In the background, active
+        // tasks and initial background capture keep running, while completed turns or idle sessions
+        // release the microphone and audio session immediately.
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.inBackground = true
+                if self.dictation != nil, self.phase == .listening {
+                    self.log.add("voice", "dictation idle in background: conversation ended")
+                    self.stop()
+                    return
+                }
                 guard self.isOn else { return }
+                if !self.ready && !self.hasUserTurnInSession && !self.hasCompletedTurnInSession {
+                    self.startedInBackgroundForInitialUtterance = true
+                }
                 if self.idle {
                     self.endIfDone()
                     return
@@ -1000,30 +1156,164 @@ final class VoiceModel {
                 self.keepOpen()
             }
         })
+        audioSessionMonitor = VoiceAudioSessionMonitor(
+            source: "voice",
+            notificationCenter: audioNotificationCenter,
+            isActive: { [weak self] in
+                guard let self else { return false }
+                return self.hasActiveStandardVoiceAudio
+            },
+            onExternalAudio: { [weak self] event in
+                self?.handleExternalAudio(event)
+            }
+        )
     }
     isolated deinit {
+        audioSessionMonitor?.stop()
         for observer in lifecycleObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    /// True only while standard voice (link, dictation, opening capture, live close, or standard
+    /// voice connect) currently holds or is acquiring audio. Already-released mic states and
+    /// non-standard voice execution states return false so external audio never interrupts them.
+    private var hasActiveStandardVoiceAudio: Bool {
+        if liveCloseTimeout != nil || openingCapture != nil || openingDictation != nil {
+            return true
+        }
+        if dictation != nil {
+            return holdingMicrophone || phase == .hearing || phase == .speaking
+        }
+        if standardAudioYielded {
+            return false
+        }
+        return link != nil || standardVoiceConnecting
+    }
+
+    private var hasRunningVoiceTask: Bool {
+        localDelegationBusy
+            || activeLocalDelegationTask != nil
+            || calls.contains { $0.session == session && $0.state == .running }
+            || codexBackendBusy
+            || activeCodexTools > 0
+    }
+
+    private func handleExternalAudio(_ event: VoiceAudioSessionMonitor.ExternalAudioEvent) {
+        guard hasActiveStandardVoiceAudio else { return }
+        if hasRunningVoiceTask {
+            yieldAudioForExternalMedia(event)
+            return
+        }
+        switch event {
+        case .interruptionBegan:
+            log.add("voice", "ending voice session on audio interruption to release microphone and audio session")
+            stop(immediately: true)
+        case .secondaryAudioSilencedBegan:
+            log.add("voice", "ending voice session because external media audio began")
+            stop(immediately: true)
+        }
+    }
+
+    private func yieldAudioForExternalMedia(_ event: VoiceAudioSessionMonitor.ExternalAudioEvent) {
+        let reason: String
+        switch event {
+        case .interruptionBegan: reason = "audio interruption"
+        case .secondaryAudioSilencedBegan: reason = "external media audio"
+        }
+        yieldStandardAudio(reason: reason)
+    }
+
+    private func yieldStandardAudio(reason: String) {
+        guard !standardAudioYielded else { return }
+        log.add("voice", "yielding microphone and audio session on \(reason) while preserving running task")
+        standardAudioYielded = true
+        quietMode = true
+        liveSpeechStopped = true
+        if backgroundRecordingGrant?.session == session {
+            backgroundRecordingGrant = nil
+        }
+        keepOpen()
+        stallWatch?.cancel()
+        stallWatch = nil
+        livePlayback?.cancel()
+        livePlayback = nil
+        realtimePlaybackFallback?.cancel()
+        realtimePlaybackFallback = nil
+        backendCompletionWindow = nil
+        link?.setRemoteVolume(0)
+        link?.releaseAudioCapture()
+        releaseOpeningCapture(session: session)
+        holdingMicrophone = false
+        if phase == .speaking || phase == .listening || phase == .hearing {
+            phase = .thinking
+        }
     }
 
     private var holdingMicrophone = false {
         didSet { if holdingMicrophone != oldValue { holdMicrophone(holdingMicrophone) } }
     }
 
+    /// Standard Voice opening capture and continuous Fast Voice both hold the microphone while active.
+    var needsRecordingActivity: Bool { isConnecting || holdingMicrophone }
+
     /// On from the tap: while the key is exchanged and the connection opens (a second or two, longer
     /// while AirPods switch to their microphone) the button and the bar already show it, and a second
     /// tap ends it instead of starting another one.
-    var isOn: Bool { liveCloseTimeout == nil && (link != nil || dictation != nil || openingDictation != nil || isConnecting) }
+    var isOn: Bool { liveCloseTimeout == nil && (link != nil || dictation != nil || openingDictation != nil || fastVoiceStatus != nil || fastVoiceTask != nil || isConnecting) }
+    var isFastVoiceActive: Bool { fastVoiceStatus != nil || fastVoiceTask != nil || fastVoiceSession != nil }
     private var isConnecting: Bool { if case .connecting = phase { return true }; return false }
 
-    /// Voice can start: the OpenAI key on this iPhone (Realtime, no bridge), the Mac's voice bridge, or
-    /// dictation into the chat with whichever model Poki uses.
-    var canTalk: Bool { usesChatGPTSubscription || VoiceDirect.apiKey(in: storage) != nil || bridge != nil || VoiceDirect.canDictate(in: storage) }
+    var fastVoiceEnabled: Bool { FastVoiceSettings.isEnabled(in: storage) }
 
-    /// A live (Realtime) conversation can start: the OpenAI key on this iPhone or the voice bridge.
-    /// Without one, voice is dictation into the message field, turn by turn.
-    var canTalkLive: Bool { usesChatGPTSubscription || VoiceDirect.apiKey(in: storage) != nil || bridge != nil || rehearsing }
+    func selectMode(fast: Bool) {
+        guard fastVoiceEnabled != fast else { return }
+        if isOn {
+            // A finalized turn owns the action until it finishes, even after recording stops.
+            if fastVoiceSession == session, fastVoiceExecutingTurn != nil {
+                retireFastVoiceTranscriber()
+                fastVoiceAudio?.stop()
+                fastVoiceAudio = nil
+                holdingMicrophone = false
+            } else if fastVoiceSession == nil, hasRunningVoiceTask {
+                yieldStandardAudio(reason: "voice mode change")
+            } else {
+                stop(ifOwningSession: session)
+            }
+        }
+        FastVoiceSettings.setEnabled(fast, in: storage)
+    }
 
-    var usesChatGPTSubscription: Bool { hasSubscriptionBridge && ModelKeys.selectedProvider(in: storage) == .chatgpt && ChatGPTAccount.isSignedIn(storage: storage) }
+    /// Voice can start: Fast Voice requires a usable on-device chat/vision model key (never the Mac
+    /// voice bridge alone); standard Voice uses OpenAI/Gemini/ChatGPT, the Mac voice bridge, or dictation.
+    var canTalk: Bool {
+        if fastVoiceEnabled {
+            return ModelKeys.hasUsableKey(in: storage)
+        }
+        return usesChatGPTSubscription || VoiceDirect.apiKey(in: storage) != nil || bridge != nil || VoiceDirect.canDictate(in: storage)
+    }
+
+    /// A live conversation can start: Fast Voice requires a usable chat/vision model key; standard Voice
+    /// uses OpenAI/Gemini, ChatGPT voice, or the Mac voice bridge.
+    var canTalkLive: Bool {
+        if fastVoiceEnabled {
+            return ModelKeys.hasUsableKey(in: storage) || rehearsing
+        }
+        return usesChatGPTSubscription || VoiceDirect.apiKey(in: storage) != nil || bridge != nil || rehearsing
+    }
+
+    var usesChatGPTSubscription: Bool {
+        guard hasSubscriptionBridge, ChatGPTAccount.isSignedIn(storage: storage) else { return false }
+        switch VoiceDirect.routePreference(in: storage) {
+        case .chatgpt:
+            return true
+        case .direct:
+            if VoiceDirect.apiKey(in: storage) != nil { return false }
+            return ModelKeys.selectedProvider(in: storage) == .chatgpt
+        case .off:
+            return false
+        case .automatic:
+            return ModelKeys.selectedProvider(in: storage) == .chatgpt
+        }
+    }
 
     /// Talk with Poki was asked for with no live voice (no OpenAI key, no voice bridge), from the message
     /// field's button, Poki's profile or `poki://voice`: the message field says what is missing, with
@@ -1044,13 +1334,19 @@ final class VoiceModel {
         #if DEBUG && targetEnvironment(simulator)
         if let staged { return staged }
         #endif
+        if let fastVoiceStatus {
+            switch fastVoiceStatus {
+            case .listening: return .listening
+            case .working, .typing: return .acting
+            }
+        }
         switch phase {
         case .off: return nil
         case .lost(let why): return .failed(why)
         case .connecting: return isCapturingOpening ? .listening : .connecting
         case .listening: return interrupted ? .interrupted : .listening
         case .hearing: return interrupted ? .interrupted : .hearing
-        case .thinking: return (calls.contains { $0.state == .running } || activeCodexTools > 0) ? .acting : .thinking
+        case .thinking: return (calls.contains { $0.state == .running } || activeCodexTools > 0 || localDelegationBusy) ? .acting : .thinking
         case .speaking: return .speaking
         }
     }
@@ -1076,7 +1372,14 @@ final class VoiceModel {
 
     /// How voice runs now, for the settings screen.
     var route: String {
-        if case .custom = VoiceDirect.account(in: storage) { return AppLocalization.text(LocalizedStringResource("\(VoiceDirect.settingsAccount(in: storage).name(in: storage)), straight from this iPhone")) }
+        switch VoiceDirect.account(in: storage) {
+        case .custom:
+            return AppLocalization.text(LocalizedStringResource("\(VoiceDirect.settingsAccount(in: storage).name(in: storage)), straight from this iPhone"))
+        case .gemini where VoiceDirect.apiKey(for: .gemini, storage: storage) != nil:
+            return AppLocalization.text(LocalizedStringResource("Your Gemini key, straight from this iPhone"))
+        default:
+            break
+        }
         if VoiceDirect.apiKey(in: storage) != nil { return AppLocalization.text(LocalizedStringResource("Your OpenAI key, straight from this iPhone")) }
         if let bridge { return AppLocalization.text(LocalizedStringResource("Voice bridge at \(bridge.display)")) }
         if VoiceDirect.canDictate(in: storage) { return AppLocalization.text(LocalizedStringResource("Dictation to \(ModelKeys.selectedModelName(in: storage)); Poki reads the answer aloud")) }
@@ -1095,7 +1398,7 @@ final class VoiceModel {
     /// Takes the Mac voice bridge's address off this iPhone. A talk that runs through it ends first: its
     /// next step would go to the bridge.
     func removeBridge() {
-        if isLive || isConnecting, VoiceDirect.apiKey(in: storage) == nil { stop() }
+        if (isLive || isConnecting) && sessionEntryRoute == .voiceBridge { stop() }
         bridge = nil
         VoiceBridge.setSaved(nil, in: storage)
     }
@@ -1122,12 +1425,28 @@ final class VoiceModel {
     }
     #endif
 
-    /// The app's connection: OpenAI's Realtime API, or TalkRehearsal when a simulator build asked for it.
+    /// The app's default WebRTC connection: OpenAI's Realtime API, or TalkRehearsal when a simulator build asked for it.
     static let connection: @MainActor (@escaping @MainActor ([String: Any]) -> Void, @escaping @MainActor (String) -> Void) -> VoiceConnection = { onEvent, onClosed in
         #if DEBUG && targetEnvironment(simulator)
         if MacForwardSimulatorSession.isActive { return MacForwardSimulatorSession.makeConnection(onEvent: onEvent, onClosed: onClosed) }
         if TalkRehearsal.asked { return TalkRehearsal(onEvent: onEvent, onClosed: onClosed) }
         #endif
+        return VoiceLink(onEvent: onEvent, onClosed: onClosed)
+    }
+
+    static func makeDefaultConnection(
+        account: VoiceAccount?,
+        storage: PokiStorage,
+        onEvent: @escaping @MainActor ([String: Any]) -> Void,
+        onClosed: @escaping @MainActor (String) -> Void
+    ) -> VoiceConnection {
+        #if DEBUG && targetEnvironment(simulator)
+        if MacForwardSimulatorSession.isActive { return MacForwardSimulatorSession.makeConnection(onEvent: onEvent, onClosed: onClosed) }
+        if TalkRehearsal.asked { return TalkRehearsal(onEvent: onEvent, onClosed: onClosed) }
+        #endif
+        if account == .gemini {
+            return VoiceDirect.makeConnection(for: .gemini, storage: storage, onEvent: onEvent, onClosed: onClosed)
+        }
         return VoiceLink(onEvent: onEvent, onClosed: onClosed)
     }
 
@@ -1154,6 +1473,9 @@ final class VoiceModel {
     @discardableResult
     func start(microphone: Bool = true, captureOpening: Bool = false,
                backgroundRecordingGrant grant: BackgroundRecordingGrant? = nil,
+               canStartBackgroundCapture: (@MainActor () -> Bool)? = nil,
+               foregroundRecovery: (@MainActor () -> Bool)? = nil,
+               onBackgroundCaptureFailure: (@MainActor () -> Void)? = nil,
                presentSpeechPermission: SpeechPermissionPresenter = { request in await request() },
                onSessionClaimed: (@MainActor (Int) -> Bool)? = nil) async -> Int? {
         guard !Task.isCancelled else { return nil }
@@ -1170,30 +1492,57 @@ final class VoiceModel {
         if let onSessionClaimed, !onSessionClaimed(nextSession) {
             return nil
         }
+        if foregroundRecovery == nil {
+            PokiEntry.shared.cancelTalkRecovery()
+            fastVoiceRecovery.beginRequest()
+        }
         phase = .connecting
+        fastVoiceCaptureFailure = nil
         needsChatGPTSignIn = false
+        standardAudioYielded = false
+        hasCompletedTurnInSession = false
+        startedInBackgroundForInitialUtterance = inBackground
+        backendCompletionWindow = nil
+        realtimePlaybackFallback?.cancel()
+        realtimePlaybackFallback = nil
+        sessionEntryRoute = nil
+        sessionVoiceHost = nil
         session = nextSession
         let number = session
         if let grant {
             backgroundRecordingGrant = (grant, number)
         }
         openingSpeechAuthorized = false
-        func cancelClaimedSessionIfNeeded() -> Bool {
-            guard Task.isCancelled else { return false }
-            if number == session {
-                if let grant, backgroundRecordingGrant?.grant.token == grant.token {
-                    backgroundRecordingGrant = nil
-                }
-                if liveCloseTimeout == nil {
-                    stop(ifOwningSession: number)
-                }
+        func isStillActive() -> Bool {
+            guard number == session else { return false }
+            guard Task.isCancelled else { return true }
+            if let grant, backgroundRecordingGrant?.grant.token == grant.token {
+                backgroundRecordingGrant = nil
             }
-            return true
+            if liveCloseTimeout == nil {
+                stop(ifOwningSession: number)
+            }
+            return false
         }
         let context = microphone ? await recentAppAudio() : nil
-        guard number == session else { return nil }
-        if cancelClaimedSessionIfNeeded() { return nil }
+        guard isStillActive() else { return nil }
+        if let foregroundRecovery, !foregroundRecovery() {
+            log.add("voice", "Poki Voice: foreground retry no longer eligible")
+            stop(ifOwningSession: number)
+            return nil
+        }
         appAudio = context
+        if fastVoiceEnabled, appAudio == nil, !rehearsing {
+            return await startFastVoice(
+                session: number,
+                microphone: microphone,
+                backgroundRecordingGrant: grant,
+                canStartBackgroundCapture: canStartBackgroundCapture,
+                onBackgroundCaptureFailure: onBackgroundCaptureFailure
+            )
+        }
+        standardVoiceConnecting = true
+        defer { if number == session { standardVoiceConnecting = false } }
         let account = VoiceDirect.account(in: storage)
         let key = VoiceDirect.apiKey(for: account, storage: storage)
         let wantsSubscription = usesChatGPTSubscription && microphone && !rehearsing
@@ -1208,7 +1557,8 @@ final class VoiceModel {
             hasAppAudio: appAudio != nil,
             chatProvider: ModelKeys.selectedProvider(in: storage),
             chatGPTSignedIn: ChatGPTAccount.isSignedIn(storage: storage),
-            rehearsing: rehearsing
+            rehearsing: rehearsing,
+            prefersDirectVoice: VoiceDirect.prefersDirectOverChatGPT(in: storage)
         )
         sessionEntryRoute = entryRoute
         sessionVoiceHost = entryRoute?.voiceHost
@@ -1216,9 +1566,8 @@ final class VoiceModel {
         callActions.removeAll()
         if !subscription, key == nil, bridge == nil, !rehearsing {
             if VoiceDirect.canDictate(in: storage), microphone, appAudio == nil {
-                await startDictation(session: number)
-                guard number == session else { return nil }
-                if cancelClaimedSessionIfNeeded() { return nil }
+                await startDictation(session: number, canStartBackgroundCapture: canStartBackgroundCapture)
+                guard isStillActive() else { return nil }
             } else {
                 appAudio = nil
                 setLost(wantsSubscription ? VoiceError.appAudioNeedsKeyOrBridge.words : VoiceError.noBridge.words, session: number)
@@ -1233,152 +1582,16 @@ final class VoiceModel {
                 try await codex.prepare(onEvent: { [weak self] method, params in
                     self?.handleCodex(method, params: params, session: number)
                 }, onTool: { [weak self] name, arguments in
-                    guard let self, number == session, VoiceDirect.localTools.contains(name) else {
-                        return ("This voice session has ended or cannot run that tool.", true, nil)
-                    }
-                    guard appAudio == nil else {
-                        log.add("voice", "tool refused during media questions")
-                        return (Self.mediaToolRefusal, true, nil)
-                    }
-                    if codexTurnCancelled {
-                        return (Self.stoppedStep, true, nil)
-                    }
-                    switch codexTurnDisposition {
-                    case .normal: break
-                    case .nonOwner(let source):
-                        return (source.refusal, true, nil)
-                    case .noise:
-                        return (VoiceBehaviorNotes.noiseStep, true, nil)
-                    }
-                    if actionGate == .paused {
-                        trace("phone tool blocked while actions are paused: \(name)")
-                        return (VoiceBehaviorNotes.pausedStep, true, nil)
-                    }
-                    nextCodexCallNumber += 1
-                    let callID = "codex-\(number)-\(nextCodexCallNumber)"
-                    let startMoment = time.moment()
-                    var codexCall = VoiceCall(id: callID, name: name, arguments: arguments, session: number)
-                    let actionIndex = recordActionStart(call: codexCall, actionHost: .phoneLocal, at: startMoment)
-                    let turnForCall = clock.turn
-                    let hadPriorEffective = clock.firstEffectiveAction != nil
-                    let targetForCall = clock.target
-                    guard Self.phoneTools.contains(name) else {
-                        if goalTracker.activeGoal?.stopped == true {
-                            return ("Blocked: goal was stopped by the user. Do not continue.", true, nil)
-                        }
-                        let answer = Self.localTool(name)
-                        let endMoment = time.moment()
-                        let obs = VoiceTurnTiming.observationSource(
-                            name: name, actionHost: .phoneLocal, state: .done,
-                            output: answer, hasScreen: false, usedLiveVision: false
-                        )
-                        let confirmed = VoiceTurnTiming.isTargetIndependentlyConfirmed(
-                            name: name, actionHost: .phoneLocal, state: .done, output: answer,
-                            observationSource: obs, target: targetForCall,
-                            effective: false, hasPriorEffectiveAction: hadPriorEffective
-                        )
-                        let timing = VoiceCallTiming(
-                            actionIndex: actionIndex, actionHost: .phoneLocal, observationSource: obs,
-                            dispatchMoment: startMoment, endMoment: endMoment,
-                            hostDurationMS: VoiceTurnTiming.elapsedMS(from: startMoment, to: endMoment),
-                            bridgeMS: nil, roundtripMS: nil, effective: false, confirmed: confirmed
-                        )
-                        recordActionEnd(call: codexCall, state: .done, timing: timing)
-                        recordResultDelivered(call: codexCall, at: endMoment)
-                        return (answer, false, nil)
-                    }
-                    let binding = goalTracker.resolveBinding(
-                        delegationID: nil,
-                        responseID: nil,
-                        speechItemID: activeCodexPartialItemID,
-                        defaultSource: defaultUtteranceSource
-                    )
-                    codexCall.speechItem = activeCodexPartialItemID
-                    codexCall.goalID = binding.goalID
-                    codexCall.goalRevision = binding.revision
-                    codexCall.utteranceSource = binding.source
-                    let proposal = VoiceToolProposal(
-                        call: codexCall,
-                        goalID: binding.goalID,
-                        goalRevision: binding.revision,
-                        source: binding.source,
-                        awaitingUtteranceTranscript: binding.awaitingTranscript
-                    )
-                    switch goalTracker.admit(proposal, session: number) {
-                    case .allow:
-                        break
-                    case .deny(let reason, let code, let goalID, let revision):
-                        log.add("voice", "goal gate denied codex \(name) (\(callID), goal \(goalID?.rawValue ?? "none") r\(revision ?? 0)): \(code.rawValue)")
-                        return (reason, true, nil)
-                    }
-                    openingCapture?.audio.markPhoneActionStarted(session: number)
-                    let operation = PhoneOperationCancellation()
-                    livePhoneOperations[callID] = operation
-                    activeCodexTools += 1
-                    lastActivity = time.now()
-                    keepOpen()
-                    if phase != .speaking && phase != .hearing { phase = .thinking }
-                    defer {
-                        livePhoneOperations.removeValue(forKey: callID)
-                        if number == session {
-                            activeCodexTools = max(0, activeCodexTools - 1)
-                            lastActivity = time.now()
-                            if phase == .thinking, !answerDue { phase = .listening }
-                            endIfDone()
-                        }
-                    }
-                    var result = await runPhoneToolResult(name, arguments: arguments, cancellation: operation)
-                    if result.screenshotIsStale || Self.isStaleFromTimestamps(result) {
-                        result.screen = nil
-                        result.evidenceID = nil
-                        for _ in 0..<Self.maxStaleReobservations where number == session {
-                            let fresh = await runPhoneToolResult("look", arguments: "{}", cancellation: operation)
-                            if !fresh.failed, !fresh.screenshotIsStale, !Self.isStaleFromTimestamps(fresh, against: result.actionFinishedAt),
-                               let screen = fresh.screen, !screen.isEmpty {
-                                result.screen = screen
-                                result.screenshotIsStale = false
-                                break
-                            }
-                        }
-                        if result.screen == nil {
-                            result.text += Self.screenFailureNote("Screenshot unavailable", reason: "stale pre-action screenshot rejected")
-                        }
-                    }
-                    if number == session {
-                        let endMoment = time.moment()
-                        let sameTurn = clock.turn == turnForCall
-                        let resolvedTarget = sameTurn ? (clock.target ?? targetForCall) : targetForCall
-                        let resolvedHadPriorEffective = sameTurn ? (hadPriorEffective || clock.firstEffectiveAction != nil) : hadPriorEffective
-                        let state: VoiceCall.State = result.failed ? .failed : .done
-                        _ = goalTracker.recordStepFinished(callID: callID, state: state, output: result.text)
-                        let obs = VoiceTurnTiming.observationSource(
-                            name: name, actionHost: .phoneLocal, state: state,
-                            output: result.text, hasScreen: result.screen != nil, usedLiveVision: false
-                        )
-                        let effective = VoiceTurnTiming.didTakeEffect(
-                            name: name, arguments: arguments, actionHost: .phoneLocal,
-                            state: state, output: result.text
-                        )
-                        let confirmed = VoiceTurnTiming.isTargetIndependentlyConfirmed(
-                            name: name, actionHost: .phoneLocal, state: state, output: result.text,
-                            observationSource: obs, target: resolvedTarget,
-                            effective: effective, hasPriorEffectiveAction: resolvedHadPriorEffective
-                        )
-                        let timing = VoiceCallTiming(
-                            actionIndex: actionIndex, actionHost: .phoneLocal, observationSource: obs,
-                            dispatchMoment: startMoment, endMoment: endMoment,
-                            hostDurationMS: VoiceTurnTiming.elapsedMS(from: startMoment, to: endMoment),
-                            bridgeMS: nil, roundtripMS: nil, effective: effective, confirmed: confirmed
-                        )
-                        recordActionEnd(call: codexCall, state: state, timing: timing)
-                        recordResultDelivered(call: codexCall, at: endMoment)
-                    }
-                    return (result.text, result.failed, result.screen)
+                    guard let self else { return ("This voice session has ended or cannot run that tool.", true, nil) }
+                    return await self.runCodexTool(name: name, arguments: arguments, session: number)
                 })
                 return VoiceBridge.Token(value: nil, model: CodexVoice.model, local_tools: [], live: true)
             }
             if let key, let account {
                 let model = ModelCatalog.voiceModelID(for: account, storage: storage)
+                if account == .gemini {
+                    return VoiceBridge.Token(value: key, model: model, local_tools: VoiceDirect.localTools + macSnapshot.registeredToolNames, live: false)
+                }
                 if microphone, account == .openai, model.hasPrefix("gpt-live-") {
                     return VoiceBridge.Token(value: nil, model: model, local_tools: VoiceDirect.localTools + macSnapshot.registeredToolNames, live: true)
                 }
@@ -1391,6 +1604,7 @@ final class VoiceModel {
             if rehearsing { return .rehearsal }
             if subscription { return .codexLive }
             if let account, key != nil {
+                if account == .gemini { return .geminiLive }
                 let live = token?.live ?? (microphone && account == .openai && ModelCatalog.voiceModelID(for: account, storage: storage).hasPrefix("gpt-live-"))
                 return live ? .liveDirect : .realtimeDirect
             }
@@ -1398,7 +1612,7 @@ final class VoiceModel {
         }
         func resolveStartupTemplateVersion(for mode: VoiceStartupMode, token: VoiceBridge.Token?) -> String {
             switch mode {
-            case .realtimeDirect, .liveDirect, .codexLive, .rehearsal, .dictation:
+            case .realtimeDirect, .liveDirect, .geminiLive, .codexLive, .rehearsal, .dictation:
                 return VoiceBehaviorSpec.version
             case .realtimeBridge, .liveBridge:
                 return token?.templateVersion ?? "unknown"
@@ -1409,13 +1623,25 @@ final class VoiceModel {
         startupTemplateVersion = resolveStartupTemplateVersion(for: initialMode, token: nil)
         func makeLink(attempt: Int, direct: Bool) -> VoiceConnection {
             connectionAttempt = attempt
-            let link = connection({ [weak self] event in
+            let onEvent: @MainActor ([String: Any]) -> Void = { [weak self] event in
                 guard !subscription, let self, self.session == number, self.connectionAttempt == attempt else { return }
                 self.handle(event, session: number)
-            }, { [weak self] reason in
+            }
+            let onClosed: @MainActor (String) -> Void = { [weak self] reason in
                 guard let self, self.session == number, self.connectionAttempt == attempt else { return }
                 self.closed(reason, session: number)
-            })
+            }
+            let link: VoiceConnection
+            if let customConnection {
+                link = customConnection(onEvent, onClosed)
+            } else {
+                link = Self.makeDefaultConnection(
+                    account: (!subscription && key != nil) ? account : nil,
+                    storage: storage,
+                    onEvent: onEvent,
+                    onClosed: onClosed
+                )
+            }
             self.link = link
             trace("connection opening, excludes VPN interfaces: \(direct)")
             if microphone {
@@ -1428,6 +1654,8 @@ final class VoiceModel {
             usesLive = token.live == true
             localTools = Set(token.local_tools)
             let mode = resolveStartupMode(for: token)
+            usesLocalDelegation = mode == .geminiLive
+            localDelegationAccount = mode == .geminiLive ? account : nil
             let templateVersion = resolveStartupTemplateVersion(for: mode, token: token)
             startupMode = mode
             startupTemplateVersion = templateVersion
@@ -1453,37 +1681,80 @@ final class VoiceModel {
                 }
             } else {
                 guard let secret = token.value else { throw VoiceError.noBridge }
+                if let socketLink = link as? VoiceSocketLink,
+                   let gemini = socketLink.adapter as? GeminiVoiceAdapter {
+                    gemini.configure(
+                        model: token.model,
+                        voice: VoiceCatalog.voice(for: .gemini, in: storage),
+                        instructions: VoiceDirect.geminiInstructions(macTools: macSnapshot),
+                        tools: VoiceDirect.geminiTools(macTools: macSnapshot)
+                    )
+                }
                 try await link.connect(secret: secret, base: token.base.flatMap { URL(string: $0) }, microphone: microphone, direct: direct)
             }
         }
         do {
+            if let canStartBackgroundCapture, !canStartBackgroundCapture() {
+                stop(ifOwningSession: number)
+                return nil
+            }
             let openingLink = captureOpening && microphone ? makeLink(attempt: 1, direct: false) : nil
             if let openingLink {
                 let captureStarted = time.now()
                 holdingMicrophone = true
-                openingCapture = try openingLink.startOpeningCapture(session: number)
-                if let grant, backgroundRecordingGrant?.grant.token == grant.token {
-                    openingCapture?.audio.setBackgroundRecordingGrant(grant)
+                do {
+                    if let webrtcCapture = try openingLink.startOpeningCapture(session: number) {
+                        openingCapture = .webrtc(webrtcCapture)
+                    } else if let socketCapture = try openingLink.startSocketOpeningCapture(session: number) {
+                        openingCapture = .pcm16(socketCapture)
+                    }
+                } catch {
+                    guard grant != nil, let onBackgroundCaptureFailure,
+                          !Task.isCancelled, !(error is CancellationError) else { throw error }
+                    log.add("voice", "Poki Voice: background capture could not start")
+                    onBackgroundCaptureFailure()
+                    stop(ifOwningSession: number)
+                    return nil
                 }
-                if openingCapture != nil {
+                if let grant, backgroundRecordingGrant?.grant.token == grant.token {
+                    openingCapture?.controller.setBackgroundRecordingGrant(grant)
+                }
+                if let capture = openingCapture {
+                    if foregroundRecovery != nil { log.add("voice", "Poki Voice: foreground capture started") }
                     let firstTimeAuth = openingSpeech.authorizationStatus() == .notDetermined
                     let authStart = time.now()
                     let authorized = await openingSpeech.authorize(present: presentSpeechPermission)
-                    guard number == session else { return nil }
-                    if cancelClaimedSessionIfNeeded() { return nil }
+                    guard isStillActive() else { return nil }
                     let authMS = max(0, Int(time.now().timeIntervalSince(authStart) * 1000))
                     openingTiming = (captureStarted, firstTimeAuth, authMS, nil, false)
                     openingSpeechAuthorized = authorized
+
+                    // Both capture paths already buffer input. A silent shortcut must be able to
+                    // switch to the foreground without waiting for discovery, a token or a call.
+                    if grant != nil || foregroundRecovery != nil {
+                        let timeout = grant.map { recommendedLiveInputWaitTimeout(for: $0) }
+                            ?? OpeningVoiceAudio.defaultLiveInputWaitTimeout
+                        let input = await capture.controller.waitForLiveInput(timeout: timeout)
+                        guard isStillActive(), isOn else { return nil }
+                        let source = grant == nil ? "foreground retry" : "background"
+                        log.add("voice", "Poki Voice: \(source) input \(input)")
+                        switch input {
+                        case .live, .skippedDisabled:
+                            break
+                        case .timedOut, .skippedMuted, .stopped, .cancelled:
+                            if input == .timedOut { onBackgroundCaptureFailure?() }
+                            stop(ifOwningSession: number)
+                            return nil
+                        }
+                    }
                 }
             }
             // Reuse the Mac tool list if the initial connection needs a retry.
             let macSnapshot = await macForward.discoverSession(storage: storage)
-            guard number == session else { return nil }
-            if cancelClaimedSessionIfNeeded() { return nil }
+            guard isStillActive() else { return nil }
             var token = try await configuration(macSnapshot: macSnapshot)
             // Ended (End, or the button again) while the key was exchanged.
-            guard number == session else { return nil }
-            if cancelClaimedSessionIfNeeded() { return nil }
+            guard isStillActive() else { return nil }
             recordEntrySelected(route: entryRoute, token: token, directAccount: (!subscription && key != nil) ? account : nil, subscription: subscription)
             transcript = ("voice-\(UUID().uuidString.prefix(8).lowercased())", Date(), lines.count)
             if microphone { holdingMicrophone = true }
@@ -1497,21 +1768,25 @@ final class VoiceModel {
             } catch VoiceError.noPath {
                 // No path opened: once more, off VPN interfaces (Poki's loopback, a proxy
                 // app) and with a fresh key, before telling the owner.
-                guard number == session else { return nil }
-                if cancelClaimedSessionIfNeeded() { return nil }
+                guard isStillActive() else { return nil }
                 closeConnection("network path failed; retrying without VPN interfaces")
                 ready = false
                 phase = .connecting
                 if subscription { codex.stop() }
                 token = try await configuration(macSnapshot: macSnapshot)
-                guard number == session else { return nil }
-                if cancelClaimedSessionIfNeeded() { return nil }
+                guard isStillActive() else { return nil }
                 let second = makeLink(attempt: 2, direct: true)
-                second.useOpeningCapture(openingCapture)
+                switch openingCapture {
+                case .webrtc(let capture):
+                    second.useOpeningCapture(capture)
+                case .pcm16(let capture):
+                    second.useSocketOpeningCapture(capture)
+                case nil:
+                    second.useOpeningCapture(nil)
+                }
                 try await connect(second, token, macSnapshot: macSnapshot, direct: true)
             }
-            guard number == session, liveCloseTimeout == nil, let link else { return nil }
-            if cancelClaimedSessionIfNeeded() { return nil }
+            guard liveCloseTimeout == nil, let link, isStillActive() else { return nil }
             connectionOpen = true
             if var timing = openingTiming {
                 timing.connectedMS = max(0, Int(time.now().timeIntervalSince(timing.started) * 1000))
@@ -1557,7 +1832,7 @@ final class VoiceModel {
             startupTemplateVersion = nil
             log.add("voice", "could not connect: \(errorCode)")
             if startOpeningDictation() {
-                // Return control to Shortcuts so the owner can run Poki Anytime again.
+                // Return control to Shortcuts so the owner can run Poki Voice again.
                 if !waitsForOpeningDictation { await openingDictation?.value }
                 return number
             }
@@ -1568,6 +1843,8 @@ final class VoiceModel {
                 endSession()
             } else {
                 closeConnection("could not connect")
+                sessionEntryRoute = nil
+                sessionVoiceHost = nil
                 holdingMicrophone = false
             }
             setLost(captureOpening ? Self.openingAudioUnsent : VoiceError.reason(for: error), session: number)
@@ -1594,7 +1871,7 @@ final class VoiceModel {
 
     private func sendOpeningAudioIfReady() -> Bool {
         guard ready, connectionOpen, let capture = openingCapture else { return true }
-        if capture.audio.allowSending(session: session) {
+        if capture.controller.allowSending(session: session) {
             if var timing = openingTiming, !timing.logged {
                 timing.logged = true
                 openingTiming = timing
@@ -1620,7 +1897,7 @@ final class VoiceModel {
         let number = session
         guard appAudio == nil,
               let capture = openingCapture,
-              let outcome = capture.audio.prepareForOwnerDictation(session: number) else { return false }
+              let outcome = capture.controller.prepareForOwnerDictation(session: number) else { return false }
         let plan: OpeningVoiceAudio.RecoveryPlan
         switch outcome {
         case .confirmed:
@@ -1667,20 +1944,7 @@ final class VoiceModel {
         }
         phase = .listening
         waitsForOpeningDictation = true
-        let fallbackRoute = VoiceEntryRoute.dictationRoute(
-            chatProvider: ModelKeys.selectedProvider(in: storage),
-            chatGPTSignedIn: ChatGPTAccount.isSignedIn(storage: storage)
-        )
-        sessionEntryRoute = fallbackRoute
-        sessionVoiceHost = fallbackRoute.voiceHost
-        emitTiming("entry_selected", at: time.moment(), turn: 0, fields: [
-            ("entry_route", fallbackRoute.rawValue),
-            ("voice_host", fallbackRoute.voiceHost.rawValue),
-            ("default_action_host", VoiceActionHost.phoneLocal.rawValue),
-            ("transport", (fallbackRoute == .chatgptResponses ? VoiceSessionTransport.responses : .dictation).rawValue),
-            ("provider", ModelKeys.selectedProvider(in: storage).rawValue),
-            ("fallback", "opening_dictation"),
-        ])
+        recordDictationEntrySelected(fallback: "opening_dictation")
         openingDictation = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -1689,7 +1953,7 @@ final class VoiceModel {
                     waitsForOpeningDictation = false
                 }
             }
-            let deadline = Task { [time, weak audio = capture.audio] in
+            let deadline = Task { [time, weak audio = capture.controller] in
                 await time.sleep(.seconds(45))
                 guard !Task.isCancelled else { return }
                 audio?.finishForDictation(session: number, discard: true)
@@ -1730,11 +1994,11 @@ final class VoiceModel {
         return true
     }
 
-    /// Poki Anytime runs again after the owner finishes speaking. The separate End control
+    /// Poki Voice runs again after the owner finishes speaking. The separate End control
     /// continues to cancel the recording without submitting a task.
     func finishOpeningDictation() -> Bool {
         guard waitsForOpeningDictation,
-              openingCapture?.audio.finishForDictation(session: session) == true else { return false }
+              openingCapture?.controller.finishForDictation(session: session) == true else { return false }
         waitsForOpeningDictation = false
         return true
     }
@@ -1743,7 +2007,7 @@ final class VoiceModel {
     private func releaseOpeningCapture(session number: Int, forDictation: Bool = false) -> AVAudioPCMBuffer? {
         guard number == session, let capture = openingCapture else { return nil }
         openingCapture = nil
-        let audio = capture.audio.stopCapture(session: number, forDictation: forDictation)
+        let audio = capture.controller.stopCapture(session: number, forDictation: forDictation)
         holdingMicrophone = false
         return audio
     }
@@ -1764,6 +2028,19 @@ final class VoiceModel {
     }
 
     private func saveTranscript() {
+        guard transcript != nil else { return }
+        guard transcriptSaveTask == nil else { return }
+        transcriptSaveTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(450)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.saveTranscriptNow()
+        }
+    }
+
+    private func saveTranscriptNow() {
+        transcriptSaveTask?.cancel()
+        transcriptSaveTask = nil
         guard let transcript, lines.count >= transcript.from else { return }
         SessionStore.shared.save(voice: transcript.id, started: transcript.started, lines: Array(lines[transcript.from...]), live: link != nil)
     }
@@ -1775,7 +2052,7 @@ final class VoiceModel {
 
     private func endTranscript() {
         guard let ended = transcript else { return }
-        saveTranscript()
+        saveTranscriptNow()
         transcript = nil
         let said = lines.count >= ended.from ? Array(lines[ended.from...]) : []
         guard let onConversationEnded, !said.isEmpty else { return }
@@ -1793,8 +2070,16 @@ final class VoiceModel {
 
     /// Ends the conversation. Calls already running keep running; the next session hears how they ended.
     func stop() {
-        guard liveCloseTimeout == nil else { return }
-        releaseOpeningCapture(session: session)
+        stop(immediately: false)
+    }
+
+    func stop(immediately: Bool) {
+        if liveCloseTimeout != nil {
+            if immediately {
+                finishLiveClose("immediate audio release")
+            }
+            return
+        }
         if let dictation {
             dictation.cancel()
             self.dictation = nil
@@ -1804,8 +2089,20 @@ final class VoiceModel {
             keepOpen()
             stallWatch?.cancel()
             livePlayback?.cancel()
+            realtimePlaybackFallback?.cancel()
+            realtimePlaybackFallback = nil
             link.setRemoteVolume(0)
+            // Release local microphone tracks, VPIO, and the audio session immediately instead of
+            // holding them active across the 3-second server close acknowledgment window.
+            link.releaseAudioCapture()
+            releaseOpeningCapture(session: session)
+            holdingMicrophone = false
             phase = .off
+            if immediately {
+                _ = link.send(["type": "session.close"])
+                finishLiveClose("immediate audio release")
+                return
+            }
             liveCloseTimeout = Task { [weak self, time] in
                 await time.sleep(.seconds(3))
                 guard !Task.isCancelled else { return }
@@ -1844,17 +2141,22 @@ final class VoiceModel {
         if backgroundRecordingGrant?.session == session {
             backgroundRecordingGrant = nil
         }
-        releaseOpeningCapture(session: session)
+        standardVoiceConnecting = false
+        standardAudioYielded = false
         openingDictation?.cancel()
         openingDictation = nil
         waitsForOpeningDictation = false
         startedCallIDs.removeAll()
         abortedOpeningCallIDs.removeAll()
+        // Tear down WebRTC/socket links first so no peer audio device remains attached when opening
+        // capture releases the final RTCAudioSession activation with notifyOthersOnDeactivation.
         endVoiceConnection()
+        releaseOpeningCapture(session: session)
         holdingMicrophone = false
     }
 
     private func endVoiceConnection() {
+        stopFastVoice()
         if usesCodexLive {
             codex.stop()
             usesCodexLive = false
@@ -1862,10 +2164,18 @@ final class VoiceModel {
         codexBackendBusy = false
         clearCodexHandoff()
         activeCodexTools = 0
+        cancelLocalDelegation(resetSession: true)
+        lastDelegationScreen = nil
+        lastDelegationStatus = nil
+        usesLocalDelegation = false
+        localDelegationAccount = nil
         keepOpen()
         openingTiming = nil
         livePlayback?.cancel()
         livePlayback = nil
+        realtimePlaybackFallback?.cancel()
+        realtimePlaybackFallback = nil
+        backendCompletionWindow = nil
         loggedLiveInputDuringPlayback = false
         liveCaptions.removeAll()
         liveSpeechStopped = false
@@ -1906,11 +2216,15 @@ final class VoiceModel {
         closeConnection("session ended")
         if ready || !calls.isEmpty { hadPriorSession = true }
         hasUserTurnInSession = false
+        hasCompletedTurnInSession = false
+        startedInBackgroundForInitialUtterance = false
         cancelAllObservationRetries()
         pendingObservationEvents.removeAll()
         latestShownObservation = nil
         startupMode = nil
         startupTemplateVersion = nil
+        sessionEntryRoute = nil
+        sessionVoiceHost = nil
         usesLive = false
         appAudio = nil
         screenItem = nil
@@ -1934,7 +2248,7 @@ final class VoiceModel {
     /// Poki is still on the person's request: it thinks, runs a step, owes an answer or is saying it,
     /// or the person is still speaking. The Live Activity finishes a talk's run of steps when this turns
     /// false, not by a guess at a pause (ESP-954).
-    var midTurn: Bool { isOn && (answerDue || phase == .thinking) }
+    var midTurn: Bool { isOn && (answerDue || phase == .thinking || fastVoiceStatus == .working || fastVoiceStatus == .typing) }
 
     /// A confirmed Codex backend turn or local phone tool is running.
     private var codexBusy: Bool { codexBackendBusy || activeCodexTools > 0 }
@@ -1946,7 +2260,7 @@ final class VoiceModel {
         awaitingAnswer || deferredTranscriptResponse || liveAwaitingPlayback || !liveResultReceipts.isEmpty || !observationRetries.isEmpty
             || !pendingObservationEvents.isEmpty
             || activeResponse != nil || wantsResponse || pendingRealtimeTurns > 0
-            || phase == .hearing || phase == .speaking || calls.contains { $0.state == .running } || codexWorkPending
+            || phase == .hearing || phase == .speaking || calls.contains { $0.state == .running } || codexWorkPending || localDelegationBusy
     }
 
     /// The server owes something: the end of the person's speech, an answer, the end of the audio. A step
@@ -1955,7 +2269,7 @@ final class VoiceModel {
     private var waitingOnServer: Bool {
         !ready || (awaitingAnswer || deferredTranscriptResponse || liveAwaitingPlayback || !liveResultReceipts.isEmpty || activeResponse != nil || wantsResponse
             || !pendingObservationEvents.isEmpty || pendingRealtimeTurns > 0 || phase == .hearing || phase == .speaking)
-            && !calls.contains { $0.state == .running } && !codexBusy
+            && !calls.contains { $0.state == .running } && !codexBusy && !localDelegationBusy
     }
 
     /// Ends the conversation when the server owes something and has said nothing for `stall` (30 s in the
@@ -1990,19 +2304,41 @@ final class VoiceModel {
     /// The answer has played and nothing it asked for is still running or still to be said.
     private var idle: Bool { link != nil && ready && !answerDue }
 
-    /// In the background, once completely idle, the conversation waits `backgroundFollowUp` for the person
-    /// to go on; if nobody speaks it ends and lets go of the microphone. In the foreground, silence stays open.
+    /// In the background, completed turns and idle sessions release the microphone and audio session
+    /// immediately. Freshly background-started sessions waiting for an opening utterance keep a short
+    /// initial listen window. In the foreground, silence stays open.
     private func endIfDone() {
-        guard inBackground, idle, endWindow == nil else { return }
-        let number = session
-        let openingDelay = openingCapture?.audio.bufferedDuration ?? .zero
-        endWindow = Task { [weak self, time] in
-            await time.sleep(Self.backgroundFollowUp + openingDelay)
-            guard let self, !Task.isCancelled, number == session else { return }
-            endWindow = nil
-            guard inBackground, idle else { return }
-            log.add("voice", "nobody spoke for \(Self.backgroundFollowUp) in the background while idle: conversation ended")
+        if standardAudioYielded {
+            guard !hasRunningVoiceTask else { return }
+            log.add("voice", "running task completed after yielding audio: ending conversation")
+            stop(immediately: true)
+            return
+        }
+        guard endWindow == nil else { return }
+        let openingDelay = openingCapture?.controller.bufferedDuration ?? .zero
+        switch VoiceBackgroundIdlePolicy.evaluate(
+            inBackground: inBackground,
+            isIdle: idle,
+            hasCompletedTurn: hasCompletedTurnInSession,
+            hasUserTurn: hasUserTurnInSession,
+            startedInBackgroundForInitialUtterance: startedInBackgroundForInitialUtterance,
+            openingBufferedDuration: openingDelay
+        ) {
+        case .keepOpen:
+            return
+        case .closeImmediately(let reason):
+            log.add("voice", "\(reason): ending conversation and releasing microphone immediately")
             stop()
+        case .closeAfter(let delay, let reason):
+            let number = session
+            endWindow = Task { [weak self, time] in
+                await time.sleep(delay)
+                guard let self, !Task.isCancelled, number == session else { return }
+                endWindow = nil
+                guard inBackground, idle else { return }
+                log.add("voice", "\(reason) after \(delay): conversation ended")
+                stop()
+            }
         }
     }
 
@@ -2016,26 +2352,88 @@ final class VoiceModel {
             var quiet = 0
             var audible = false
             var suppressedWhileHearing = 0
+            var nonFreshSince: Date?
             while !Task.isCancelled {
-                let playing = await link.hasRemoteSpeech()
+                let sample = await link.remoteSpeechSample()
                 guard let self, number == session, !Task.isCancelled else { return }
+                let playing: Bool
+                let freshMedia: Bool
+                let isStale: Bool
+                switch sample {
+                case .quiet:
+                    playing = false
+                    freshMedia = false
+                    isStale = false
+                case .active(let fresh):
+                    playing = true
+                    freshMedia = fresh
+                    isStale = false
+                case .stale:
+                    playing = false
+                    freshMedia = false
+                    isStale = true
+                }
+                let spokenAt = time.moment()
+                if playing && !freshMedia {
+                    if nonFreshSince == nil { nonFreshSince = spokenAt.date }
+                } else {
+                    nonFreshSince = nil
+                }
+
+                if let window = backendCompletionWindow,
+                   phase == .speaking || audible || (window.hasSpeech && awaitingAnswer),
+                   let forcedReason = VoicePlaybackCompletionPolicy.forcedStopReason(
+                       window: window,
+                       now: spokenAt.date,
+                       inBackground: inBackground,
+                       freshMedia: freshMedia,
+                       nonFreshSince: nonFreshSince
+                   ) {
+                    trace("reply playback forced stop (\(forcedReason))")
+                    backendCompletionWindow = nil
+                    audible = false
+                    quiet = 0
+                    suppressedWhileHearing = 0
+                    nonFreshSince = nil
+                    awaitingAnswer = false
+                    liveAwaitingPlayback = false
+                    hasCompletedTurnInSession = true
+                    let working = activeResponse != nil || calls.contains { $0.state == .running } || codexWorkPending || localDelegationBusy
+                    if phase == .speaking || phase == .thinking {
+                        phase = working ? .thinking : .listening
+                    }
+                    endIfDone()
+                    guard number == session, isOn else { return }
+                    await time.sleep(.milliseconds(160))
+                    continue
+                }
+
                 let suppressHearingDrain = usesCodexLive && phase == .hearing && audible && suppressedWhileHearing < 3
                 if ready && playing && !liveSpeechStopped && !quietMode && !suppressHearingDrain {
-                    if !audible {
+                    let startingNewPlayback = !audible
+                    if startingNewPlayback {
                         loggedLiveInputDuringPlayback = false
                         trace("reply playback started (remote audio level)")
-                        openingCapture?.audio.markRemoteReplied(session: number)
+                        openingCapture?.controller.markRemoteReplied(session: number)
                         audible = true
+                        if backendCompletionWindow != nil {
+                            backendCompletionWindow?.sawFreshStartSinceCompletion = true
+                        }
                     }
                     quiet = 0
                     suppressedWhileHearing = 0
-                    keepOpen()
-                    let spokenAt = time.moment()
-                    lastActivity = spokenAt.date
+                    if freshMedia || startingNewPlayback {
+                        keepOpen()
+                        lastActivity = spokenAt.date
+                    }
                     phase = .speaking
                     if usesCodexLive, awaitingAnswer {
-                        awaitingAnswer = false
-                        recordSpokenAnswer(at: spokenAt)
+                        let isStuckPreBackendLevel = backendCompletionWindow?.wasAudibleAtCompletion == true
+                            && backendCompletionWindow?.sawQuietSinceCompletion == false
+                        if !isStuckPreBackendLevel {
+                            awaitingAnswer = false
+                            recordSpokenAnswer(at: spokenAt)
+                        }
                     }
                     if liveAwaitingPlayback, !awaitingAnswer, activeResponse == nil {
                         liveAwaitingPlayback = false
@@ -2047,34 +2445,80 @@ final class VoiceModel {
                         suppressedWhileHearing += 1
                     } else {
                         quiet += 1
-                        if quiet >= 3 {
-                            trace("reply playback went quiet (remote audio level)")
+                        if isStale || quiet >= 3 {
+                            trace(isStale ? "reply playback stopped (stale remote audio level)" : "reply playback went quiet (remote audio level)")
                             audible = false
                             quiet = 0
                             suppressedWhileHearing = 0
+                            backendCompletionWindow?.sawQuietSinceCompletion = true
                         }
                     }
                 } else if phase == .speaking || audible {
                     quiet += 1
-                    if quiet >= 3 {
+                    if isStale || quiet >= 3 {
                         if audible {
-                            trace("reply playback went quiet (remote audio level)")
+                            trace(isStale ? "reply playback stopped (stale remote audio level)" : "reply playback went quiet (remote audio level)")
                             audible = false
                         }
                         quiet = 0
                         suppressedWhileHearing = 0
+                        backendCompletionWindow?.sawQuietSinceCompletion = true
+                        let stillAwaitingFreshBackendSpeech = backendCompletionWindow?.hasSpeech == true
+                            && backendCompletionWindow?.wasAudibleAtCompletion == true
+                            && backendCompletionWindow?.sawFreshStartSinceCompletion == false
+                            && awaitingAnswer
+                        if !stillAwaitingFreshBackendSpeech {
+                            backendCompletionWindow = nil
+                            hasCompletedTurnInSession = true
+                        }
                         if phase == .speaking {
                             let working = awaitingAnswer || liveAwaitingPlayback || activeResponse != nil
                                 || calls.contains { $0.state == .running } || codexWorkPending
                             phase = working ? .thinking : .listening
                             endIfDone()
+                            guard number == session, isOn else { return }
                         }
                     }
                 } else {
                     quiet = 0
                     suppressedWhileHearing = 0
+                    if backendCompletionWindow != nil {
+                        backendCompletionWindow?.sawQuietSinceCompletion = true
+                    }
                 }
                 await time.sleep(.milliseconds(160))
+            }
+        }
+    }
+
+    private func scheduleRealtimePlaybackFallback(session number: Int) {
+        realtimePlaybackFallback?.cancel()
+        realtimePlaybackFallback = Task { [weak self, time] in
+            guard let self else { return }
+            let startedAt = time.now()
+            let firstWait = inBackground
+                ? VoicePlaybackCompletionPolicy.realtimeMissingStopBackgroundCap
+                : VoicePlaybackCompletionPolicy.realtimeMissingStopForegroundCap
+            await time.sleep(.seconds(firstWait))
+            while !Task.isCancelled {
+                guard number == session, isOn, phase == .speaking, activeResponse == nil else { return }
+                guard !calls.contains(where: { $0.state == .running }), !localDelegationBusy else { return }
+                let sample = await link?.remoteSpeechSample() ?? .quiet
+                guard !Task.isCancelled, number == session, isOn, phase == .speaking, activeResponse == nil else { return }
+                guard !calls.contains(where: { $0.state == .running }), !localDelegationBusy else { return }
+                let hardCap = inBackground
+                    ? VoicePlaybackCompletionPolicy.realtimeFreshSpeechHardCapBackground
+                    : VoicePlaybackCompletionPolicy.realtimeFreshSpeechHardCapForeground
+                if case .active(let fresh) = sample, fresh, time.now().timeIntervalSince(startedAt) < hardCap {
+                    await time.sleep(.seconds(VoicePlaybackCompletionPolicy.realtimeFreshSpeechPollInterval))
+                    continue
+                }
+                realtimePlaybackFallback = nil
+                trace("reply playback forced stop (missing output_audio_buffer.stopped after response.done)")
+                hasCompletedTurnInSession = true
+                phase = .listening
+                endIfDone()
+                return
             }
         }
     }
@@ -2236,23 +2680,11 @@ final class VoiceModel {
                         let call = VoiceCall(id: callID, name: record.name, arguments: record.arguments, session: session)
                         let actionIndex = recordActionStart(call: call, actionHost: .phoneLocal, at: recordStart)
                         let state: VoiceCall.State = record.ok ? .done : .failed
-                        let obs = VoiceTurnTiming.observationSource(
-                            name: record.name, actionHost: .phoneLocal, state: state,
-                            output: record.answer, hasScreen: false, usedLiveVision: false
-                        )
-                        let effective = VoiceTurnTiming.didTakeEffect(
-                            name: record.name, arguments: record.arguments, actionHost: .phoneLocal,
-                            state: state, output: record.answer
-                        )
-                        let confirmed = VoiceTurnTiming.isTargetIndependentlyConfirmed(
-                            name: record.name, actionHost: .phoneLocal, state: state, output: record.answer,
-                            observationSource: obs, target: clock.target,
-                            effective: effective, hasPriorEffectiveAction: clock.firstEffectiveAction != nil
-                        )
-                        let timing = VoiceCallTiming(
-                            actionIndex: actionIndex, actionHost: .phoneLocal, observationSource: obs,
+                        let timing = makeCallTiming(
+                            call: call, actionIndex: actionIndex, actionHost: .phoneLocal, state: state,
+                            output: record.answer, hasScreen: false, usedLiveVision: false,
                             dispatchMoment: recordStart, endMoment: recordEnd, hostDurationMS: durationMS,
-                            bridgeMS: nil, roundtripMS: nil, effective: effective, confirmed: confirmed
+                            target: clock.target, hasPriorEffective: clock.firstEffectiveAction != nil
                         )
                         recordActionEnd(call: call, state: state, timing: timing)
                         cursor = recordEnd
@@ -2266,6 +2698,7 @@ final class VoiceModel {
             lines.append(VoiceLine(role: .poki, text: reply))
             if quietMode || muted {
                 phase = .listening
+                if inBackground { stop() }
             } else {
                 phase = .speaking
                 recordSpokenAnswer(at: time.moment())
@@ -2274,14 +2707,18 @@ final class VoiceModel {
         }
     }
 
-    private func startDictation(session number: Int) async {
+    private func startDictation(session number: Int, canStartBackgroundCapture: (@MainActor () -> Bool)?) async {
         let allowed = await Dictation.allowed()
         guard number == session, !Task.isCancelled else { return }
         guard allowed else {
             setLost(AppLocalization.text(LocalizedStringResource("Poki needs the microphone and speech recognition: allow them in Settings › Poki.")), session: number)
             return
         }
-        let dictation = Dictation()
+        if let canStartBackgroundCapture, !canStartBackgroundCapture() {
+            stop(ifOwningSession: number)
+            return
+        }
+        let dictation = Dictation(notificationCenter: audioNotificationCenter)
         activateDictation(dictation, session: number, listen: dictation.listen)
     }
 
@@ -2291,21 +2728,9 @@ final class VoiceModel {
         do {
             try listen()
             phase = .hearing
-            let route = VoiceEntryRoute.dictationRoute(
-                chatProvider: ModelKeys.selectedProvider(in: storage),
-                chatGPTSignedIn: ChatGPTAccount.isSignedIn(storage: storage)
-            )
-            sessionEntryRoute = route
-            sessionVoiceHost = route.voiceHost
             sessionTurn = 0
             callActions.removeAll()
-            emitTiming("entry_selected", at: time.moment(), turn: 0, fields: [
-                ("entry_route", route.rawValue),
-                ("voice_host", route.voiceHost.rawValue),
-                ("default_action_host", VoiceActionHost.phoneLocal.rawValue),
-                ("transport", (route == .chatgptResponses ? VoiceSessionTransport.responses : .dictation).rawValue),
-                ("provider", ModelKeys.selectedProvider(in: storage).rawValue),
-            ])
+            recordDictationEntrySelected()
             log.add("voice", VoiceBehaviorSpec.startupLogLine(templateVersion: VoiceBehaviorSpec.version, mode: .dictation, commitState: .confirmed))
             log.add("voice", "dictation to the chat (no Realtime key or bridge)")
         } catch {
@@ -2327,6 +2752,11 @@ final class VoiceModel {
         dictation.onSpoken = { [weak self, weak dictation] in
             guard let self, let dictation, self.dictation === dictation, self.phase == .speaking else { return }
             self.phase = .listening
+            if self.inBackground { self.stop() }
+        }
+        dictation.onAudioInterrupted = { [weak self, weak dictation] in
+            guard let self, let dictation, self.dictation === dictation else { return }
+            self.stop(immediately: true)
         }
     }
 
@@ -2348,26 +2778,46 @@ final class VoiceModel {
 
     private static let stoppedNote = "The user pressed Stop talking. Drop the reply you were giving; do not continue or repeat it. When a running step finishes, report only its result, in one sentence."
 
+    private func recordDictationEntrySelected(fallback: String? = nil) {
+        let route = VoiceEntryRoute.dictationRoute(
+            chatProvider: ModelKeys.selectedProvider(in: storage),
+            chatGPTSignedIn: ChatGPTAccount.isSignedIn(storage: storage)
+        )
+        sessionEntryRoute = route
+        sessionVoiceHost = route.voiceHost
+        var fields: [(String, String)] = [
+            ("entry_route", route.rawValue),
+            ("voice_host", route.voiceHost.rawValue),
+            ("default_action_host", VoiceActionHost.phoneLocal.rawValue),
+            ("transport", (route == .chatgptResponses ? VoiceSessionTransport.responses : .dictation).rawValue),
+            ("provider", ModelKeys.selectedProvider(in: storage).rawValue),
+        ]
+        if let fallback { fields.append(("fallback", fallback)) }
+        emitTiming("entry_selected", at: time.moment(), turn: 0, fields: fields)
+    }
+
     private func stopLivePlayback(on link: VoiceConnection, note message: String, forceNote: Bool = false) {
         let alreadyStopped = liveSpeechStopped
-        if phase == .speaking { markInterrupted() }
         liveSpeechStopped = true
-        liveAwaitingPlayback = false
         for index in calls.indices where !calls[index].delivered { calls[index].silentResult = true }
-        link.setRemoteVolume(0)
-        phase = (calls.contains { $0.state == .running } || codexWorkPending) ? .thinking : .listening
-        if (!alreadyStopped || forceNote), ready, !usesCodexLive { link.send(note(message)) }
-        endIfDone()
+        silenceLivePlayback(on: link, note: (!alreadyStopped || forceNote) ? message : nil)
     }
 
     private func quietLiveSpeech(on link: VoiceConnection) {
         let alreadyQuiet = quietMode
         quietMode = true
+        silenceLivePlayback(on: link, note: alreadyQuiet ? nil : VoiceBehaviorNotes.quietLive)
+    }
+
+    private func silenceLivePlayback(on link: VoiceConnection, note message: String?) {
         if phase == .speaking { markInterrupted() }
         liveAwaitingPlayback = false
+        backendCompletionWindow = nil
         link.setRemoteVolume(0)
-        phase = (calls.contains { $0.state == .running } || codexWorkPending) ? .thinking : .listening
-        if !alreadyQuiet, ready, !usesCodexLive { link.send(note(VoiceBehaviorNotes.quietLive)) }
+        let working = calls.contains { $0.state == .running } || codexWorkPending
+        phase = working ? .thinking : .listening
+        if !working { hasCompletedTurnInSession = true }
+        if let message, ready, !usesCodexLive { link.send(note(message)) }
         endIfDone()
     }
 
@@ -2390,7 +2840,7 @@ final class VoiceModel {
     }
     #endif
 
-    private func closed(_ reason: String, session number: Int, confirmed: Bool = false, lostMessage: String? = nil, note: String? = nil) {
+    private func closed(_ reason: String, session number: Int, confirmed: Bool = false, allowOpeningDictation: Bool = true, lostMessage: String? = nil, note: String? = nil) {
         guard number == session, link != nil else { return }
         if liveCloseTimeout != nil {
             finishLiveClose(reason, confirmed: confirmed)
@@ -2401,14 +2851,14 @@ final class VoiceModel {
             startupMode = nil
             startupTemplateVersion = nil
         }
-        if !confirmed, startOpeningDictation() { return }
+        if !confirmed, allowOpeningDictation, startOpeningDictation() { return }
         if usesLive && ready { logLiveClose(reason, confirmed: confirmed) }
         endSession()
         session += 1
         setLost(lostMessage ?? TalkState.connectionLost, session: number)
         lines.append(VoiceLine(role: .note, text: note ?? AppLocalization.text(LocalizedStringResource("Connection lost. Nothing is sent again. Talk again to hear how running steps ended."))))
         endTranscript()
-        log.add("voice", "connection lost: \(reason)")
+        log.add("voice", "connection lost: \(VoiceDirect.scrubSecrets(reason))")
     }
 
     // MARK: Events
@@ -2429,10 +2879,26 @@ final class VoiceModel {
             codexHandoffTimeout = nil
             guard codexHandoffPending else { return }
             codexHandoffPending = false
+            hasCompletedTurnInSession = true
             log.add("voice", "Codex realtime handoff started no backend turn within \(Self.codexHandoffGrace): returning to idle")
             if phase == .thinking, !answerDue { phase = .listening }
             endIfDone()
         }
+    }
+
+    private func failCodexBackend(params: CodexVoice.JSON, session number: Int) {
+        codexBackendBusy = false
+        awaitingAnswer = false
+        let failure = CodexVoice.failure(in: params, fallback: .backendFailed)
+        let reason = failure.localizedDescription
+        if failure == .signIn { needsChatGPTSignIn = true }
+        closed("the ChatGPT voice backend failed", session: number, confirmed: true, lostMessage: reason, note: reason)
+    }
+
+    private func markCodexThinking(refreshActivity: Bool = true) {
+        if refreshActivity { lastActivity = time.now() }
+        keepOpen()
+        if phase != .speaking && phase != .hearing { phase = .thinking }
     }
 
     private func handleCodex(_ method: String, params: CodexVoice.JSON, session number: Int) {
@@ -2447,16 +2913,16 @@ final class VoiceModel {
             }
         case "thread/realtime/itemAdded":
             guard (params["item"] as? CodexVoice.JSON)?["type"] as? String == "handoff_request" else { return }
-            lastActivity = time.now()
-            keepOpen()
+            hasUserTurnInSession = true
+            backendCompletionWindow = nil
             beginCodexHandoff(session: number)
-            if phase != .speaking && phase != .hearing { phase = .thinking }
+            markCodexThinking()
         case "poki/backend/turnStarted":
             clearCodexHandoff()
+            hasUserTurnInSession = true
+            backendCompletionWindow = nil
             codexBackendBusy = true
-            lastActivity = time.now()
-            keepOpen()
-            if phase != .speaking && phase != .hearing { phase = .thinking }
+            markCodexThinking()
         case "poki/backend/turnCompleted":
             clearCodexHandoff()
             codexBackendBusy = false
@@ -2464,21 +2930,32 @@ final class VoiceModel {
             codexTurnCancelled = false
             lastActivity = time.now()
             if params["status"] as? String == "failed" {
-                awaitingAnswer = false
-                let failure = CodexVoice.failure(in: params, fallback: .backendFailed)
-                let reason = failure.localizedDescription
-                if failure == .signIn { needsChatGPTSignIn = true }
-                closed("the ChatGPT voice backend failed", session: number, confirmed: true, lostMessage: reason, note: reason)
+                failCodexBackend(params: params, session: number)
                 return
             }
             if params["hasSpeech"] as? Bool == true, !quietMode, !liveSpeechStopped {
                 awaitingAnswer = true
-                keepOpen()
-                if phase != .speaking && phase != .hearing { phase = .thinking }
+                backendCompletionWindow = VoicePlaybackCompletionPolicy.BackendCompletionWindow(
+                    completedAt: time.now(),
+                    hasSpeech: true,
+                    wasAudibleAtCompletion: phase == .speaking
+                )
+                markCodexThinking(refreshActivity: false)
                 watchForStall(session: number)
                 return
             }
             awaitingAnswer = false
+            hasCompletedTurnInSession = true
+            if phase == .speaking {
+                backendCompletionWindow = VoicePlaybackCompletionPolicy.BackendCompletionWindow(
+                    completedAt: time.now(),
+                    hasSpeech: false,
+                    wasAudibleAtCompletion: true
+                )
+                watchForStall(session: number)
+                return
+            }
+            backendCompletionWindow = nil
             if phase == .thinking, !answerDue { phase = .listening }
             endIfDone()
         case "poki/backend/error":
@@ -2486,15 +2963,9 @@ final class VoiceModel {
             lastActivity = time.now()
             if params["willRetry"] as? Bool == true {
                 codexBackendBusy = true
-                keepOpen()
-                if phase != .speaking && phase != .hearing { phase = .thinking }
+                markCodexThinking(refreshActivity: false)
             } else {
-                codexBackendBusy = false
-                awaitingAnswer = false
-                let failure = CodexVoice.failure(in: params, fallback: .backendFailed)
-                let reason = failure.localizedDescription
-                if failure == .signIn { needsChatGPTSignIn = true }
-                closed("the ChatGPT voice backend failed", session: number, confirmed: true, lostMessage: reason, note: reason)
+                failCodexBackend(params: params, session: number)
             }
         case "thread/realtime/transcript/delta":
             guard params["role"] as? String == "user" else { return }
@@ -2528,22 +2999,30 @@ final class VoiceModel {
                 activeCodexPartialItemID = nil
                 let phaseAfterHearing: VoicePhase = codexWorkPending || awaitingAnswer ? .thinking : .listening
                 if text.isEmpty {
-                    if appAudio == nil, let finishedItemID {
-                        goalTracker.clearPartialUtterance(itemID: finishedItemID)
-                    }
-                    if phase == .hearing {
-                        phase = phaseAfterHearing
-                        endIfDone()
-                    }
+                    if appAudio == nil, let finishedItemID { goalTracker.clearPartialUtterance(itemID: finishedItemID) }
+                    if phase == .hearing { phase = phaseAfterHearing; endIfDone() }
                     return
                 }
                 let source = VoiceBehaviorClassifier.source(from: params, transcript: text)
                 let intent = VoiceBehaviorClassifier.classify(text: text, source: source)
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let finishedItemID { goalTracker.clearPartialUtterance(itemID: finishedItemID) }
+                if intent != .noise, intent != .command, !trimmed.isEmpty {
+                    lines.append(VoiceLine(role: .you, text: trimmed))
+                }
+                func finishControlTurn(expectSpeech: Bool) {
+                    if expectSpeech {
+                        awaitingAnswer = true
+                        phase = .thinking
+                        watchForStall(session: number)
+                    } else {
+                        awaitingAnswer = false
+                        phase = codexWorkPending ? .thinking : .listening
+                        endIfDone()
+                    }
+                }
                 switch intent {
                 case .nonOwner(let nonOwner):
-                    if !trimmed.isEmpty { lines.append(VoiceLine(role: .you, text: trimmed)) }
                     if !codexBusy { codexTurnDisposition = .nonOwner(nonOwner) }
                     if phase == .hearing { phase = phaseAfterHearing }
                     endIfDone()
@@ -2553,51 +3032,30 @@ final class VoiceModel {
                     if phase == .hearing { phase = phaseAfterHearing }
                     endIfDone()
                 case .backchannel:
-                    recordCodexUtterance(text, itemID: finishedItemID)
-                    if !trimmed.isEmpty { lines.append(VoiceLine(role: .you, text: trimmed)) }
+                    recordCompleteUtterance(text, itemID: finishedItemID, delegationID: nil, source: defaultUtteranceSource, on: nil)
                     if phase == .hearing { phase = phaseAfterHearing }
                     endIfDone()
                 case .quietOnly:
-                    if !trimmed.isEmpty { lines.append(VoiceLine(role: .you, text: trimmed)) }
                     trace("speech quieted by voice command; actions continue")
                     awaitingAnswer = false
                     quietLiveSpeech(on: link)
                 case .pauseActions:
-                    if !trimmed.isEmpty { lines.append(VoiceLine(role: .you, text: trimmed)) }
                     pausePhoneActions(on: link)
-                    if !quietMode && !liveSpeechStopped {
-                        resumeLiveAudio(link)
-                        awaitingAnswer = true
-                        phase = .thinking
-                        watchForStall(session: number)
-                    } else {
-                        awaitingAnswer = false
-                        phase = codexWorkPending ? .thinking : .listening
-                        endIfDone()
-                    }
+                    let expectSpeech = !quietMode && !liveSpeechStopped
+                    if expectSpeech { resumeLiveAudio(link) }
+                    finishControlTurn(expectSpeech: expectSpeech)
                 case .resumeActions:
-                    if !trimmed.isEmpty { lines.append(VoiceLine(role: .you, text: trimmed)) }
                     codexTurnDisposition = .normal
                     codexTurnCancelled = false
                     resumePhoneActions(on: link)
-                    if !quietMode {
-                        awaitingAnswer = true
-                        phase = .thinking
-                        watchForStall(session: number)
-                    } else {
-                        awaitingAnswer = false
-                        phase = codexWorkPending ? .thinking : .listening
-                        endIfDone()
-                    }
+                    finishControlTurn(expectSpeech: !quietMode)
                 case .progressQuery:
-                    if !trimmed.isEmpty { lines.append(VoiceLine(role: .you, text: trimmed)) }
                     handleProgressQuery(on: link)
-                    awaitingAnswer = true
-                    phase = .thinking
-                    watchForStall(session: number)
+                    finishControlTurn(expectSpeech: true)
                 case .cancelTask:
-                    recordCodexUtterance(text, itemID: finishedItemID)
-                    if !trimmed.isEmpty { lines.append(VoiceLine(role: .you, text: trimmed)) }
+                    hasUserTurnInSession = true
+                    backendCompletionWindow = nil
+                    recordCompleteUtterance(text, itemID: finishedItemID, delegationID: nil, source: defaultUtteranceSource, on: nil)
                     quietMode = false
                     actionGate = .active
                     codexTurnDisposition = .normal
@@ -2606,20 +3064,26 @@ final class VoiceModel {
                     awaitingAnswer = false
                     stopLivePlayback(on: link, note: "The user stopped the reply and cancelled the phone task. Drop the reply and stay silent until a new request.", forceNote: true)
                 case .command:
+                    hasUserTurnInSession = true
+                    backendCompletionWindow = nil
                     codexTurnDisposition = .normal
                     codexTurnCancelled = false
                     if phase == .speaking { markInterrupted() }
                     beginTurn(at: moment)
                     recordHeard(at: moment, transcript: text)
-                    recordCodexUtterance(text, itemID: finishedItemID)
+                    recordCompleteUtterance(text, itemID: finishedItemID, delegationID: nil, source: defaultUtteranceSource, on: nil)
                     restoreAudio(on: link)
                     lines.append(VoiceLine(role: .you, text: text))
-                    awaitingAnswer = true
-                    phase = .thinking
-                    watchForStall(session: number)
+                    finishControlTurn(expectSpeech: true)
                 }
             } else if role == "assistant", !text.isEmpty {
-                openingCapture?.audio.markRemoteReplied(session: number)
+                openingCapture?.controller.markRemoteReplied(session: number)
+                if backendCompletionWindow != nil {
+                    if backendCompletionWindow?.transcriptReceivedAt == nil {
+                        backendCompletionWindow?.transcriptReceivedAt = time.now()
+                    }
+                    backendCompletionWindow?.transcriptChars += text.count
+                }
                 lines.append(VoiceLine(role: .poki, text: text))
                 if clock.delivered != nil { clock.reply += text }
             }
@@ -2642,6 +3106,10 @@ final class VoiceModel {
         guard liveCloseTimeout == nil else { return }
         lastActivity = time.now()
         switch type {
+        case "session.lost":
+            let reason = event["reason"] as? String ?? "the voice session ended"
+            let message = (event["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            closed(reason, session: number, confirmed: false, allowOpeningDictation: message == nil, lostMessage: message, note: message)
         case "session.created", "session.started":
             if type == "session.created", !usesLive {
                 let audio = (event["session"] as? [String: Any])?["audio"] as? [String: Any]
@@ -2678,7 +3146,7 @@ final class VoiceModel {
             keepOpen()
             if role == .you {
                 if let end, end > 0 {
-                    openingCapture?.audio.confirmRemoteAudio(session: number, endMilliseconds: end)
+                    openingCapture?.controller.confirmRemoteAudio(session: number, endMilliseconds: end)
                 }
                 if phase == .speaking, !loggedLiveInputDuringPlayback {
                     loggedLiveInputDuringPlayback = true
@@ -2719,23 +3187,26 @@ final class VoiceModel {
                 }
             } else {
                 appendLiveCaption(text, role: .poki, start: start ?? 0, end: end ?? 0)
-                openingCapture?.audio.markRemoteReplied(session: number)
+                openingCapture?.controller.markRemoteReplied(session: number)
                 if clock.delivered != nil { clock.reply += text }
             }
             endIfDone()
         case "session.delegation.created":
             if let offset = event["offset_ms"] as? Int, offset > 0 {
-                openingCapture?.audio.confirmRemoteAudio(session: number, endMilliseconds: offset)
+                openingCapture?.controller.confirmRemoteAudio(session: number, endMilliseconds: offset)
             }
             if let old = activeLivePartialItemID {
                 goalTracker.clearPartialUtterance(itemID: old)
                 activeLivePartialItemID = nil
             }
             if let id = (event["delegation"] as? [String: Any])?["id"] as? String, liveDelegations[id] == nil {
+                func ignoreDelegation(_ state: LiveDelegationState, _ reason: String) {
+                    liveDelegations[id] = state
+                    log.add("voice", "delegation \(id) ignored (\(reason))")
+                }
                 if liveCallerSpeech.alreadyHandled {
                     liveCallerSpeech.clearPendingSpeech()
-                    liveDelegations[id] = .duplicate
-                    log.add("voice", "delegation \(id) ignored (duplicate)")
+                    ignoreDelegation(.duplicate, "duplicate")
                     return
                 }
                 let hadTranscript = liveCallerSpeech.pending != nil
@@ -2747,8 +3218,7 @@ final class VoiceModel {
                 let fallback = liveCallerSpeech.pendingTextReceipt
                 liveCallerSpeech.markHandled()
                 if !source.isInstructional {
-                    liveDelegations[id] = .nonOwner(source)
-                    log.add("voice", "delegation \(id) ignored (non-owner: \(source.rawValue))")
+                    ignoreDelegation(.nonOwner(source), "non-owner: \(source.rawValue)")
                     return
                 }
                 if VoiceTaskRelationClassifier.isSpokenAffirmation(rawText) {
@@ -2759,24 +3229,19 @@ final class VoiceModel {
                 if hadTranscript {
                     switch VoiceBehaviorClassifier.classify(text: rawText, source: source) {
                     case .nonOwner(let nonOwner):
-                        liveDelegations[id] = .nonOwner(nonOwner)
-                        log.add("voice", "delegation \(id) ignored (non-owner: \(nonOwner.rawValue))")
+                        ignoreDelegation(.nonOwner(nonOwner), "non-owner: \(nonOwner.rawValue)")
                         return
                     case .noise:
-                        liveDelegations[id] = .noise
-                        log.add("voice", "delegation \(id) ignored (noise)")
+                        ignoreDelegation(.noise, "noise")
                         return
                     case .backchannel:
-                        liveDelegations[id] = .acknowledgment
-                        log.add("voice", "delegation \(id) ignored (acknowledgment)")
+                        ignoreDelegation(.acknowledgment, "acknowledgment")
                         return
                     case .quietOnly, .pauseActions, .progressQuery:
-                        liveDelegations[id] = .controlOnly
-                        log.add("voice", "delegation \(id) ignored (control)")
+                        ignoreDelegation(.controlOnly, "control")
                         return
                     case .cancelTask:
-                        liveDelegations[id] = .cancelled
-                        log.add("voice", "delegation \(id) ignored (cancelled)")
+                        ignoreDelegation(.cancelled, "cancelled")
                         return
                     case .resumeActions:
                         actionGate = .active
@@ -2789,13 +3254,9 @@ final class VoiceModel {
                 let request = parts.filter { !VoiceBehaviorClassifier.backchannels.contains($0) }
                 let newRequest = !request.isEmpty && !VoiceBehaviorClassifier.isCancelPhrase(request)
                 if liveHasCancellation && !newRequest {
-                    liveDelegations[id] = .cancelled
-                    log.add("voice", "delegation \(id) ignored (cancelled)")
-                } else if let audio {
-                    liveDelegations[id] = .awaitingFirstTool(audio: audio, fallback: fallback)
-                    log.add("voice", "delegation \(id) created")
+                    ignoreDelegation(.cancelled, "cancelled")
                 } else {
-                    liveDelegations[id] = .active
+                    liveDelegations[id] = audio.map { .awaitingFirstTool(audio: $0, fallback: fallback) } ?? .active
                     log.add("voice", "delegation \(id) created")
                 }
                 recordCompleteUtterance(rawText, itemID: itemID, delegationID: id, source: goalSource, on: link)
@@ -2847,7 +3308,9 @@ final class VoiceModel {
                 return
             }
             let startedSource = VoiceBehaviorClassifier.source(from: event)
-            realtimeTurnDisposition = startedSource.isInstructional ? .normal : .nonOwner(startedSource)
+            if !localDelegationBusy {
+                realtimeTurnDisposition = startedSource.isInstructional ? .normal : .nonOwner(startedSource)
+            }
             blockedRealtimeResponseID = nil
             cancelNextRealtimeResponse = false
             realtimeResponseIsToolContinuation = false
@@ -2857,7 +3320,7 @@ final class VoiceModel {
         case "input_audio_buffer.speech_stopped":
             trace("model speech stopped")
             if let end = event["audio_end_ms"] as? Int, end > 0 {
-                openingCapture?.audio.confirmRemoteAudio(session: number, endMilliseconds: end)
+                openingCapture?.controller.confirmRemoteAudio(session: number, endMilliseconds: end)
             }
             guard !usesLive else { return }
             if !hasUserTurnInSession { beginUserTurn() }
@@ -2866,7 +3329,7 @@ final class VoiceModel {
             beginTurn(at: time.moment())
         case "input_audio_buffer.committed":
             if let end = event["audio_end_ms"] as? Int, end > 0 {
-                openingCapture?.audio.confirmRemoteAudio(session: number, endMilliseconds: end)
+                openingCapture?.controller.confirmRemoteAudio(session: number, endMilliseconds: end)
             }
             if usesLive {
                 liveCallerSpeech.recordInput(id: (event["item_id"] as? String) ?? (event["event_id"] as? String))
@@ -2911,7 +3374,7 @@ final class VoiceModel {
                 let existingSource: VoiceInputSource = if case .nonOwner(let prior) = realtimeTurnDisposition { prior } else { .owner }
                 let detectedSource = VoiceBehaviorClassifier.source(from: event, transcript: text)
                 let effectiveSource = detectedSource.isInstructional ? existingSource : detectedSource
-                if !effectiveSource.isInstructional { realtimeTurnDisposition = .nonOwner(effectiveSource) }
+                if !effectiveSource.isInstructional, !localDelegationBusy { realtimeTurnDisposition = .nonOwner(effectiveSource) }
                 let intent = VoiceBehaviorClassifier.classify(text: text, source: effectiveSource)
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty, intent != .noise { lines.append(VoiceLine(role: .you, text: trimmed)) }
@@ -2957,6 +3420,8 @@ final class VoiceModel {
                 goalTracker.bindResponse(id, itemID: nil)
             }
             activeResponse = id
+            realtimePlaybackFallback?.cancel()
+            realtimePlaybackFallback = nil
             keepOpen()
             awaitingAnswer = false
             requestedAnswer = nil
@@ -2986,23 +3451,42 @@ final class VoiceModel {
             }
             if phase == .thinking, !answerDue { phase = .listening }
             flush()
+            if !usesLive, activeResponse == nil, phase == .speaking,
+               !calls.contains(where: { $0.state == .running }), !localDelegationBusy {
+                scheduleRealtimePlaybackFallback(session: number)
+            }
+            if !answerDue, (hasUserTurnInSession || !calls.isEmpty || response?["status"] as? String == "cancelled") {
+                hasCompletedTurnInSession = true
+            }
             endIfDone()
         case "response.output_audio_transcript.done":
             if let text = event["transcript"] as? String, !text.isEmpty {
-                openingCapture?.audio.markRemoteReplied(session: number)
+                openingCapture?.controller.markRemoteReplied(session: number)
                 lines.append(VoiceLine(role: .poki, text: text))
                 if clock.delivered != nil { clock.reply += text }
             }
         case "output_audio_buffer.started":
             guard (!usesLive || !liveSpeechStopped) && !quietMode else { return }
+            realtimePlaybackFallback?.cancel()
+            realtimePlaybackFallback = nil
             trace("reply playback started (model event)")
-            openingCapture?.audio.markRemoteReplied(session: number)
+            openingCapture?.controller.markRemoteReplied(session: number)
             phase = .speaking
             recordSpokenAnswer(at: time.moment())
+            if !usesLive, activeResponse == nil,
+               !calls.contains(where: { $0.state == .running }), !localDelegationBusy {
+                scheduleRealtimePlaybackFallback(session: number)
+            }
         case "output_audio_buffer.stopped", "output_audio_buffer.cleared":
+            realtimePlaybackFallback?.cancel()
+            realtimePlaybackFallback = nil
             trace(type == "output_audio_buffer.cleared" ? "model cleared reply playback" : "reply playback stopped (model event)")
             // Cleared because the person started speaking over the answer: they are still being heard.
-            if phase != .hearing { phase = calls.contains { $0.state == .running } ? .thinking : .listening }
+            if phase != .hearing {
+                let busy = calls.contains { $0.state == .running } || localDelegationBusy || (usesLocalDelegation && awaitingAnswer)
+                phase = busy ? .thinking : .listening
+                if !busy { hasCompletedTurnInSession = true }
+            }
             endIfDone()
         case "response.output_item.done":
             guard let item = event["item"] as? [String: Any], item["type"] as? String == "function_call",
@@ -3026,7 +3510,7 @@ final class VoiceModel {
                 awaitingUtteranceTranscript: binding.awaitingTranscript)
         case "error":
             let message = ((event["error"] as? [String: Any])?["message"] as? String) ?? "unknown error"
-            log.add("voice", "realtime error: \(message)")
+            log.add("voice", "realtime error: \(VoiceDirect.scrubSecrets(message))")
             // An error can be all the server sends after the person spoke, or the answer to Poki's own
             // response.create; no answer is coming then. An error about something else, while Poki's
             // request for an answer is out, leaves that answer expected.
@@ -3049,8 +3533,10 @@ final class VoiceModel {
                 awaitingAnswer = false
                 requestedAnswer = nil
                 liveAwaitingPlayback = false
+                hasCompletedTurnInSession = true
             } else if requestedAnswer == nil, !usesLive || about == nil {
                 awaitingAnswer = false
+                hasCompletedTurnInSession = true
             }
             if manualRealtimeTurns, pendingRealtimeTurns > 0 { flush() }
             endIfDone()
@@ -3076,7 +3562,9 @@ final class VoiceModel {
             : (Self.phoneTools.isDisjoint(with: Set(token.local_tools)) ? .macTools : .phoneLocal)
         let transport: VoiceSessionTransport = rehearsing
             ? .rehearsal
-            : (subscription ? .codexLive : (token.live == true ? .live : .realtime))
+            : (subscription
+                ? .codexLive
+                : (directAccount == .gemini ? .geminiLive : (token.live == true ? .live : .realtime)))
         var fields: [(String, String)] = [
             ("entry_route", route?.rawValue ?? "none"),
             ("voice_host", (route?.voiceHost ?? .phoneDirect).rawValue),
@@ -3088,6 +3576,7 @@ final class VoiceModel {
             let kind: String
             switch directAccount {
             case .openai: kind = "openai"
+            case .gemini: kind = "gemini"
             case .custom: kind = "custom"
             }
             fields.append(("account", kind))
@@ -3121,6 +3610,64 @@ final class VoiceModel {
         emitTiming("turn_heard", at: moment, turn: clock.turn, fields: fields)
     }
 
+    private func makeCallTiming(
+        call: VoiceCall,
+        actionIndex: Int,
+        actionHost: VoiceActionHost,
+        state: VoiceCall.State,
+        output: String,
+        hasScreen: Bool,
+        usedLiveVision: Bool,
+        dispatchMoment: TurnMoment,
+        endMoment: TurnMoment,
+        hostDurationMS: Int,
+        bridgeMS: Int? = nil,
+        roundtripMS: Int? = nil,
+        checkedTap: Bool = true,
+        bridgeSource: String? = nil,
+        bridgeEffective: Bool? = nil,
+        bridgeConfirmed: Bool? = nil,
+        effectiveOverride: Bool? = nil,
+        target: VoiceTurnTarget?,
+        hasPriorEffective: Bool
+    ) -> VoiceCallTiming {
+        let obs = VoiceTurnTiming.observationSource(
+            name: call.name, actionHost: actionHost, state: state,
+            output: output, hasScreen: hasScreen, usedLiveVision: usedLiveVision, bridgeSource: bridgeSource
+        )
+        let effective = effectiveOverride ?? VoiceTurnTiming.didTakeEffect(
+            name: call.name, arguments: call.arguments, actionHost: actionHost,
+            state: state, output: output, checkedTap: checkedTap, bridgeEffective: bridgeEffective
+        )
+        let confirmed = VoiceTurnTiming.isTargetIndependentlyConfirmed(
+            name: call.name, actionHost: actionHost, state: state, output: output,
+            observationSource: obs, target: target, effective: effective,
+            hasPriorEffectiveAction: hasPriorEffective, bridgeConfirmed: bridgeConfirmed
+        )
+        return VoiceCallTiming(
+            actionIndex: actionIndex, actionHost: actionHost, observationSource: obs,
+            dispatchMoment: dispatchMoment, endMoment: endMoment, hostDurationMS: hostDurationMS,
+            bridgeMS: bridgeMS, roundtripMS: roundtripMS, effective: effective, confirmed: confirmed
+        )
+    }
+
+    private func resolveTurnSnapshot(
+        callSession: Int,
+        turnForCall: Int,
+        targetForCall: VoiceTurnTarget?,
+        hadPriorEffective: Bool
+    ) -> (target: VoiceTurnTarget?, hadPriorEffective: Bool) {
+        let sameTurn = callSession == session && clock.turn == turnForCall
+        return (
+            sameTurn ? (clock.target ?? targetForCall) : targetForCall,
+            sameTurn ? (hadPriorEffective || clock.firstEffectiveAction != nil) : hadPriorEffective
+        )
+    }
+
+    private func actionFields(index: Int, call: VoiceCall, host: VoiceActionHost) -> [(String, String)] {
+        [("action", "\(index)"), ("tool", call.name), ("call_id", call.id), ("action_host", host.rawValue)]
+    }
+
     private func recordActionStart(call: VoiceCall, actionHost: VoiceActionHost, at moment: TurnMoment) -> Int {
         ensureTurnContext()
         if clock.call == nil { clock.record(.call, at: moment) }
@@ -3129,12 +3676,7 @@ final class VoiceModel {
         let actionIndex = clock.actionCount
         clock.callNames.append(call.name)
         callActions[call.id] = (actionIndex, actionHost, .none)
-        var fields: [(String, String)] = [
-            ("action", "\(actionIndex)"),
-            ("tool", call.name),
-            ("call_id", call.id),
-            ("action_host", actionHost.rawValue),
-        ]
+        var fields = actionFields(index: actionIndex, call: call, host: actionHost)
         if let sinceSaid = clock.moments[.said].map({ VoiceTurnTiming.elapsedMS(from: $0, to: moment) }) {
             fields.append(("since_said_ms", "\(sinceSaid)"))
         }
@@ -3162,12 +3704,7 @@ final class VoiceModel {
         if timing.effective {
             if clock.firstEffectiveAction == nil {
                 clock.record(.firstEffectiveAction, at: timing.dispatchMoment)
-                var firstFields: [(String, String)] = [
-                    ("action", "\(timing.actionIndex)"),
-                    ("tool", call.name),
-                    ("call_id", call.id),
-                    ("action_host", timing.actionHost.rawValue),
-                ]
+                var firstFields = actionFields(index: timing.actionIndex, call: call, host: timing.actionHost)
                 if let sinceSaid = clock.ms(.firstEffectiveAction) {
                     firstFields.append(("since_said_ms", "\(sinceSaid)"))
                 }
@@ -3175,11 +3712,7 @@ final class VoiceModel {
             }
             clock.clear(.targetConfirmed)
         }
-        var endFields: [(String, String)] = [
-            ("action", "\(timing.actionIndex)"),
-            ("tool", call.name),
-            ("call_id", call.id),
-            ("action_host", timing.actionHost.rawValue),
+        var endFields = actionFields(index: timing.actionIndex, call: call, host: timing.actionHost) + [
             ("observation_source", timing.observationSource.rawValue),
             ("ok", state == .done ? "true" : "false"),
             ("tool_ms", "\(timing.hostDurationMS)"),
@@ -3214,13 +3747,8 @@ final class VoiceModel {
         ensureTurnContext()
         clock.record(.delivered, at: moment)
         let info = callActions[call.id]
-        var fields: [(String, String)] = [
-            ("action", "\(info?.index ?? clock.actionCount)"),
-            ("tool", call.name),
-            ("call_id", call.id),
-            ("action_host", (info?.host ?? clock.actionHost).rawValue),
-            ("observation_source", (info?.observationSource ?? clock.observationSource).rawValue),
-        ]
+        var fields = actionFields(index: info?.index ?? clock.actionCount, call: call, host: info?.host ?? clock.actionHost)
+        fields.append(("observation_source", (info?.observationSource ?? clock.observationSource).rawValue))
         if let sinceSaid = clock.ms(.delivered) { fields.append(("since_said_ms", "\(sinceSaid)")) }
         emitTiming("result_delivered", at: moment, turn: clock.turn, fields: fields)
     }
@@ -3327,21 +3855,29 @@ final class VoiceModel {
         }
     }
 
-    private static func screenFailureNote(_ prefix: String, reason: String) -> String {
+    private nonisolated static func screenFailureNote(_ prefix: String, reason: String) -> String {
         "\n\(prefix): \(reason). Use the screen elements above if available, and tell the user honestly if visual details are missing."
     }
 
-    private func completeControl(_ call: VoiceCall, state: VoiceCall.State, output: String) {
+    private func completeControl(_ call: VoiceCall, state: VoiceCall.State, output: String, silent: Bool = false) {
         if state == .failed { goalTracker.recordStepCancelled(callID: call.id) }
         var result = call
         if result.receiptGoalID.isEmpty { result.receiptGoalID = activeGoalID(for: result) }
         result.state = state
         result.output = output
+        result.silentResult = silent
         result.finished = Date()
         let itemEvent = usesLive ? "response.item.create" : "conversation.item.create"
-        let sent = ready && link?.send(["type": itemEvent, "item": [
-            "type": "function_call_output", "call_id": call.id, "output": output,
-        ]]) == true
+        var item: [String: Any] = [
+            "type": "function_call_output",
+            "call_id": call.id,
+            "output": output,
+        ]
+        if silent, !usesLive {
+            item["scheduling"] = "SILENT"
+            item["silent"] = true
+        }
+        let sent = ready && link?.send(["type": itemEvent, "item": item]) == true
         result.toolDelivery = sent ? .delivered : .failed(reason: "data channel send failed", retryable: false)
         result.toolDeliverySession = sent ? session : nil
         result.observationDelivery = .skipped(reason: "control")
@@ -3352,6 +3888,19 @@ final class VoiceModel {
         log.add("voice", "tool \(call.name) \(state == .done ? "done" : "failed") | control: \(Self.sanitizeLogText(output, limit: 120))")
         if phase == .thinking, !answerDue { phase = .listening }
         endIfDone()
+    }
+
+    private func requestLocalControlReplyIfDelivered(_ callID: String) {
+        guard usesLocalDelegation, calls.first(where: { $0.id == callID })?.delivered == true else { return }
+        realtimeTurnDisposition = .normal
+        blockedRealtimeResponseID = nil
+        cancelNextRealtimeResponse = false
+        wantsResponse = true
+        flush()
+        if awaitingAnswer || activeResponse != nil {
+            keepOpen()
+            if phase != .speaking && phase != .hearing { phase = .thinking }
+        }
     }
 
     private static let stoppedStep = "The user cancelled the task. This step did not run."
@@ -3366,6 +3915,7 @@ final class VoiceModel {
         let alreadyPaused = actionGate == .paused
         trace("phone actions paused by voice command")
         actionGate = .paused
+        activeLocalDelegationCancellation?.cancel()
         for operation in livePhoneOperations.values { operation.cancel() }
         if !alreadyPaused, ready, !usesCodexLive { link.send(note(VoiceBehaviorNotes.paused)) }
     }
@@ -3382,7 +3932,13 @@ final class VoiceModel {
         trace("progress query recognized; task continues")
         if phase == .speaking { markInterrupted() }
         restoreAudio(on: link)
-        if ready, !usesCodexLive { link.send(note(VoiceBehaviorNotes.progress)) }
+        if ready, !usesCodexLive {
+            var message = VoiceBehaviorNotes.progress
+            if localDelegationBusy, let status = lastDelegationStatus {
+                message += " Verified current status: \(status.summaryLine)."
+            }
+            link.send(note(message))
+        }
     }
 
     private func restoreAudio(on link: VoiceConnection) {
@@ -3458,19 +4014,19 @@ final class VoiceModel {
             awaitingAnswer = false
             if !cancelNextRealtimeResponse { requestedAnswer = nil }
         }
-        phase = calls.contains { $0.state == .running } ? .thinking : .listening
+        phase = (calls.contains { $0.state == .running } || localDelegationBusy) ? .thinking : .listening
         endIfDone()
     }
 
     private func handleRealtimeTranscript(intent: VoiceTurnIntent, on link: VoiceConnection) {
         switch intent {
         case .nonOwner(let source):
-            realtimeTurnDisposition = .nonOwner(source)
+            if !localDelegationBusy { realtimeTurnDisposition = .nonOwner(source) }
             blockedRealtimeResponseID = activeResponse
             suppressRealtimeTurnReply(on: link, cancelActive: false)
         case .noise:
             trace("noise turn ended quietly without touching running task")
-            realtimeTurnDisposition = .noise
+            if !localDelegationBusy { realtimeTurnDisposition = .noise }
             blockedRealtimeResponseID = activeResponse
             suppressRealtimeTurnReply(on: link, cancelActive: true)
         case .quietOnly:
@@ -3492,6 +4048,7 @@ final class VoiceModel {
             realtimeTurnDisposition = .normal
             blockedRealtimeResponseID = nil
             cancelNextRealtimeResponse = false
+            if usesLocalDelegation { cancelLocalDelegation(resetSession: false) }
         case .command:
             realtimeTurnDisposition = .normal
             blockedRealtimeResponseID = nil
@@ -3503,6 +4060,143 @@ final class VoiceModel {
         }
     }
 
+    private func runCodexTool(name: String, arguments: String, session number: Int) async -> PhoneAnswer {
+        guard number == session, VoiceDirect.localTools.contains(name) else {
+            return ("This voice session has ended or cannot run that tool.", true, nil)
+        }
+        guard appAudio == nil else {
+            log.add("voice", "tool refused during media questions")
+            return (Self.mediaToolRefusal, true, nil)
+        }
+        if codexTurnCancelled { return (Self.stoppedStep, true, nil) }
+        if let refusal = codexTurnDisposition.refusal { return (refusal, true, nil) }
+        if actionGate == .paused {
+            trace("phone tool blocked while actions are paused: \(name)")
+            return (VoiceBehaviorNotes.pausedStep, true, nil)
+        }
+        nextCodexCallNumber += 1
+        let callID = "codex-\(number)-\(nextCodexCallNumber)"
+        let startMoment = time.moment()
+        var codexCall = VoiceCall(id: callID, name: name, arguments: arguments, session: number)
+        let actionIndex = recordActionStart(call: codexCall, actionHost: .phoneLocal, at: startMoment)
+        let turnForCall = clock.turn
+        let hadPriorEffective = clock.firstEffectiveAction != nil
+        let targetForCall = clock.target
+        guard Self.phoneTools.contains(name) else {
+            if goalTracker.activeGoal?.stopped == true {
+                return ("Blocked: goal was stopped by the user. Do not continue.", true, nil)
+            }
+            let answer = Self.localTool(name)
+            let endMoment = time.moment()
+            let timing = makeCallTiming(
+                call: codexCall, actionIndex: actionIndex, actionHost: .phoneLocal, state: .done,
+                output: answer, hasScreen: false, usedLiveVision: false,
+                dispatchMoment: startMoment, endMoment: endMoment,
+                hostDurationMS: VoiceTurnTiming.elapsedMS(from: startMoment, to: endMoment),
+                effectiveOverride: false, target: targetForCall, hasPriorEffective: hadPriorEffective
+            )
+            recordActionEnd(call: codexCall, state: .done, timing: timing)
+            recordResultDelivered(call: codexCall, at: endMoment)
+            return (answer, false, nil)
+        }
+        let binding = goalTracker.resolveBinding(
+            delegationID: nil, responseID: nil, speechItemID: activeCodexPartialItemID, defaultSource: defaultUtteranceSource
+        )
+        codexCall.speechItem = activeCodexPartialItemID
+        codexCall.goalID = binding.goalID
+        codexCall.goalRevision = binding.revision
+        codexCall.utteranceSource = binding.source
+        let proposal = VoiceToolProposal(
+            call: codexCall, goalID: binding.goalID, goalRevision: binding.revision,
+            source: binding.source, awaitingUtteranceTranscript: binding.awaitingTranscript
+        )
+        switch goalTracker.admit(proposal, session: number) {
+        case .allow:
+            break
+        case .deny(let reason, let code, let goalID, let revision):
+            log.add("voice", "goal gate denied codex \(name) (\(callID), goal \(goalID?.rawValue ?? "none") r\(revision ?? 0)): \(code.rawValue)")
+            return (reason, true, nil)
+        }
+        openingCapture?.controller.markPhoneActionStarted(session: number)
+        let operation = PhoneOperationCancellation()
+        livePhoneOperations[callID] = operation
+        activeCodexTools += 1
+        markCodexThinking()
+        defer {
+            livePhoneOperations.removeValue(forKey: callID)
+            if number == session {
+                activeCodexTools = max(0, activeCodexTools - 1)
+                lastActivity = time.now()
+                if phase == .thinking, !answerDue { phase = .listening }
+                if !answerDue { hasCompletedTurnInSession = true }
+                endIfDone()
+            }
+        }
+        var result = await runPhoneToolResult(name, arguments: arguments, cancellation: operation)
+        let stale = await reobserveFreshScreenIfStale(&result, cancellation: operation) { number == self.session }
+        if stale.rejected {
+            result.text += Self.screenFailureNote("Screenshot unavailable", reason: "stale pre-action screenshot rejected")
+        }
+        if number == session {
+            let endMoment = time.moment()
+            let snapshot = resolveTurnSnapshot(
+                callSession: number, turnForCall: turnForCall, targetForCall: targetForCall, hadPriorEffective: hadPriorEffective
+            )
+            let state: VoiceCall.State = result.failed ? .failed : .done
+            _ = goalTracker.recordStepFinished(callID: callID, state: state, output: result.text)
+            let timing = makeCallTiming(
+                call: codexCall, actionIndex: actionIndex, actionHost: .phoneLocal, state: state,
+                output: result.text, hasScreen: result.screen != nil, usedLiveVision: false,
+                dispatchMoment: startMoment, endMoment: endMoment,
+                hostDurationMS: VoiceTurnTiming.elapsedMS(from: startMoment, to: endMoment),
+                target: snapshot.target, hasPriorEffective: snapshot.hadPriorEffective
+            )
+            recordActionEnd(call: codexCall, state: state, timing: timing)
+            recordResultDelivered(call: codexCall, at: endMoment)
+        }
+        return (result.text, result.failed, result.screen)
+    }
+
+    private func reobserveFreshScreenIfStale(
+        _ result: inout VoicePhoneResult,
+        cancellation: PhoneOperationCancellation,
+        retryBusyLook: Bool = false,
+        canContinue: () -> Bool
+    ) async -> (rejected: Bool, fresh: VoicePhoneResult?) {
+        let wasStale = result.screenshotIsStale || Self.isStaleFromTimestamps(result)
+        let shouldRetryBusyLook = retryBusyLook && result.failed && Self.isRunnerBusyRefusal(result.text)
+        guard wasStale || shouldRetryBusyLook else { return (false, nil) }
+        if wasStale {
+            result.screen = nil
+            result.evidenceID = nil
+        }
+        var lastAttemptText = result.text
+        for attempt in 0..<Self.maxStaleReobservations {
+            guard canContinue() else { break }
+            if Self.isRunnerBusyRefusal(lastAttemptText) {
+                try? await Task.sleep(nanoseconds: Self.busyRetryBackoffNanoseconds(attempt: attempt))
+                guard canContinue(), !Task.isCancelled else { break }
+            }
+            let fresh = await runPhoneToolResult("look", arguments: "{}", cancellation: cancellation)
+            lastAttemptText = fresh.text
+            if !fresh.failed, !fresh.screenshotIsStale,
+               !Self.isStaleFromTimestamps(fresh, against: result.actionFinishedAt),
+               let freshScreen = fresh.screen, !freshScreen.isEmpty {
+                result.screen = freshScreen
+                result.screenshotIsStale = false
+                if retryBusyLook {
+                    result.text = fresh.text
+                    result.failed = false
+                    if let freshStallScreen = fresh.stallScreen, !freshStallScreen.isEmpty {
+                        result.stallScreen = freshStallScreen
+                    }
+                }
+                return (false, fresh)
+            }
+        }
+        return (wasStale, nil)
+    }
+
     /// Runs a call once. The same call_id again (a repeated event) is ignored.
     private func run(_ call: VoiceCall, awaitingUtteranceTranscript: Bool = false) {
         guard !calls.contains(where: { $0.id == call.id }) else { return }
@@ -3510,34 +4204,46 @@ final class VoiceModel {
             refuseMediaTool(call)
             return
         }
-        if !usesLive {
-            switch realtimeTurnDisposition {
-            case .normal: break
-            case .nonOwner(let source):
-                completeControl(call, state: .failed, output: source.refusal)
-                return
-            case .noise:
-                completeControl(call, state: .failed, output: VoiceBehaviorNotes.noiseStep)
-                return
-            }
+        if !usesLive, let refusal = realtimeTurnDisposition.refusal {
+            completeControl(call, state: .failed, output: refusal, silent: usesLocalDelegation)
+            return
         }
         if usesLive, let refusal = call.delegation.flatMap({ liveDelegations[$0] })?.refusal {
             completeControl(call, state: .failed, output: refusal)
             return
         }
-        if usesLive, call.name == VoiceDirect.cancelCurrentTask {
+        if (usesLive || usesLocalDelegation), call.name == VoiceDirect.cancelCurrentTask {
             trace("phone task cancellation requested by model tool")
-            if call.delegation.flatMap({ liveDelegations[$0] }) != .cancelled { cancelLiveTask() }
+            if usesLive {
+                if call.delegation.flatMap({ liveDelegations[$0] }) != .cancelled { cancelLiveTask() }
+            } else {
+                cancelLocalDelegation(resetSession: false)
+                goalTracker.markActiveGoalStopped()
+                actionGate = .active
+                link?.send(["type": "output_audio_buffer.clear"])
+            }
             completeControl(call, state: .done, output: "Cancelled further steps. A phone action already running may finish.")
+            if usesLocalDelegation { requestLocalControlReplyIfDelivered(call.id) }
             return
         }
         if actionGate == .paused {
             trace("phone tool blocked while actions are paused: \(call.name)")
             completeControl(call, state: .failed, output: VoiceBehaviorNotes.pausedStep)
+            if usesLocalDelegation { requestLocalControlReplyIfDelivered(call.id) }
             return
         }
         if stopped(call) {
-            completeControl(call, state: .failed, output: Self.stoppedStep)
+            completeControl(call, state: .failed, output: Self.stoppedStep, silent: usesLocalDelegation)
+            return
+        }
+        if usesLocalDelegation {
+            if call.name == VoiceDirect.delegatePhoneTask {
+                runLocalDelegation(call)
+            } else {
+                trace("refused raw frontend tool on dual-layer voice session: \(call.name)")
+                completeControl(call, state: .failed, output: "Raw tool \(call.name) is unavailable on the voice frontend. Call \(VoiceDirect.delegatePhoneTask) instead.")
+                requestLocalControlReplyIfDelivered(call.id)
+            }
             return
         }
         var call = call
@@ -3630,7 +4336,7 @@ final class VoiceModel {
             livePhoneOperations[call.id] = operation
             defer { livePhoneOperations.removeValue(forKey: call.id) }
             startedCallIDs.insert(call.id)
-            openingCapture?.audio.markPhoneActionStarted(session: call.session)
+            openingCapture?.controller.markPhoneActionStarted(session: call.session)
             var state = VoiceCall.State.done
             var output: String
             var screen: Data?
@@ -3662,25 +4368,18 @@ final class VoiceModel {
                 deviceGeneration = answer.actionGeneration
                 actionFinishedAt = answer.actionFinishedAt
                 evidenceSourceAt = answer.evidenceSourceAt ?? Self.parseReadTimestamp(in: answer.text)
-                if answer.screenshotIsStale || Self.isStaleFromTimestamps(answer) {
-                    answer.screen = nil
-                    answer.evidenceID = nil
-                    staleRejected = true
-                    for _ in 0..<Self.maxStaleReobservations {
-                        guard call.session == session, !stopped(call) else { break }
-                        let fresh = await runPhoneToolResult("look", arguments: "{}", cancellation: operation)
-                        if !fresh.failed, !fresh.screenshotIsStale,
-                           !Self.isStaleFromTimestamps(fresh, against: actionFinishedAt),
-                           let freshScreen = fresh.screen, !freshScreen.isEmpty {
-                            answer.screen = freshScreen
-                            answer.screenshotIsStale = false
-                            evidenceSourceAt = fresh.evidenceSourceAt ?? Self.parseReadTimestamp(in: fresh.text)
-                            deviceGeneration = max(deviceGeneration, fresh.actionGeneration)
-                            pendingEvidenceID = fresh.evidenceID ?? "obs-\(UUID().uuidString.prefix(8).lowercased())"
-                            staleRejected = false
-                            break
-                        }
-                    }
+                let stale = await reobserveFreshScreenIfStale(
+                    &answer,
+                    cancellation: operation,
+                    retryBusyLook: call.name == "look"
+                ) {
+                    call.session == self.session && !self.stopped(call)
+                }
+                staleRejected = stale.rejected
+                if let fresh = stale.fresh {
+                    evidenceSourceAt = fresh.evidenceSourceAt ?? Self.parseReadTimestamp(in: fresh.text)
+                    deviceGeneration = max(deviceGeneration, fresh.actionGeneration)
+                    pendingEvidenceID = fresh.evidenceID ?? "obs-\(UUID().uuidString.prefix(8).lowercased())"
                 }
                 output = answer.text.count > 6000 ? String(answer.text.prefix(6000)) + "…" : answer.text
                 screen = answer.screen
@@ -3741,12 +4440,12 @@ final class VoiceModel {
                             checkedTap = true
                             let tapStart = time.moment()
                             dispatchMoment = tapStart
-                            let sameTurn = call.session == session && clock.turn == turnForCall
-                            let tapTarget = sameTurn ? (clock.target ?? targetForCall) : targetForCall
-                            let tapAfterAction = sameTurn ? (hadPriorEffective || clock.firstEffectiveAction != nil) : hadPriorEffective
+                            let tapSnapshot = resolveTurnSnapshot(
+                                callSession: call.session, turnForCall: turnForCall, targetForCall: targetForCall, hadPriorEffective: hadPriorEffective
+                            )
                             result = try await bridge.run(
                                 callID: call.id, name: call.name, arguments: call.arguments, checked: checked,
-                                targetCondition: tapTarget?.jsonPayload, afterAction: tapAfterAction
+                                targetCondition: tapSnapshot.target?.jsonPayload, afterAction: tapSnapshot.hadPriorEffective
                             )
                             macRoundtripMS += VoiceTurnTiming.elapsedMS(from: tapStart, to: time.moment())
                             if let ms = result.ms { bridgeMS = (bridgeMS ?? 0) + ms }
@@ -3786,12 +4485,14 @@ final class VoiceModel {
             var deliveredScreenURL: String?
             var observationDelivery: VoiceDeliveryStatus = .skipped(reason: "no_screenshot")
             let observationRequirement: VoiceObservationRequirement = (screen != nil || staleRejected) ? .visualConfirmation : .structuredOnly
-            if staleRejected {
-                let reason = "stale pre-action screenshot rejected"
+            func failScreen(_ reason: String) {
                 output += Self.screenFailureNote(live ? "Current screen description failed" : "Screenshot unavailable", reason: reason)
                 screenOutcome = live ? .liveFailed(reason) : .realtimeImageFailed(reason)
                 observationDelivery = .failed(reason: reason, retryable: false)
                 pendingEvidenceID = nil
+            }
+            if staleRejected {
+                failScreen("stale pre-action screenshot rejected")
             } else if live, let screen {
                 if let describeScreen {
                     if call.session != session || !ready || stopped(call) {
@@ -3800,16 +4501,12 @@ final class VoiceModel {
                         observationDelivery = .skipped(reason: reason)
                         pendingEvidenceID = nil
                     } else {
-                        switch VoiceScreen.encodeDataURL(screen) {
-                        case .ok(let image):
+                        let encoded = VoiceScreen.encodeDataURL(screen)
+                        if case .ok(let image) = encoded {
                             do {
                                 let description = try await describeScreen(image).trimmingCharacters(in: .whitespacesAndNewlines)
                                 if description.isEmpty {
-                                    let reason = "screen description returned empty text"
-                                    output += Self.screenFailureNote("Current screen description failed", reason: reason)
-                                    screenOutcome = .liveFailed(reason)
-                                    observationDelivery = .failed(reason: reason, retryable: false)
-                                    pendingEvidenceID = nil
+                                    failScreen("screen description returned empty text")
                                 } else {
                                     output += "\nCurrent screen description: " + description
                                     screenOutcome = .liveDescribed(chars: description.count)
@@ -3817,30 +4514,10 @@ final class VoiceModel {
                                     pendingEvidenceID = pendingEvidenceID ?? "desc-\(call.id)"
                                 }
                             } catch {
-                                let reason = Self.screenDescriptionFailureReason(for: error)
-                                output += Self.screenFailureNote("Current screen description failed", reason: reason)
-                                screenOutcome = .liveFailed(reason)
-                                observationDelivery = .failed(reason: reason, retryable: false)
-                                pendingEvidenceID = nil
+                                failScreen(Self.screenDescriptionFailureReason(for: error))
                             }
-                        case .empty:
-                            let reason = "screenshot image was empty"
-                            output += Self.screenFailureNote("Current screen description failed", reason: reason)
-                            screenOutcome = .liveFailed(reason)
-                            observationDelivery = .failed(reason: reason, retryable: false)
-                            pendingEvidenceID = nil
-                        case .invalidImage(let bytes):
-                            let reason = "screenshot (\(bytes) bytes) could not be encoded as JPEG"
-                            output += Self.screenFailureNote("Current screen description failed", reason: reason)
-                            screenOutcome = .liveFailed(reason)
-                            observationDelivery = .failed(reason: reason, retryable: false)
-                            pendingEvidenceID = nil
-                        case .tooLarge(let bytes):
-                            let reason = "screenshot (\(bytes) bytes) exceeded the upload size limit after compression"
-                            output += Self.screenFailureNote("Current screen description failed", reason: reason)
-                            screenOutcome = .liveFailed(reason)
-                            observationDelivery = .failed(reason: reason, retryable: false)
-                            pendingEvidenceID = nil
+                        } else if let reason = encoded.failureReason(limitLabel: "upload") {
+                            failScreen(reason)
                         }
                     }
                 } else {
@@ -3850,57 +4527,29 @@ final class VoiceModel {
                     pendingEvidenceID = nil
                 }
             } else if !live, let screen {
-                let imageLimit = VoiceScreen.base64Limit(forMaxMessageBytes: link?.maxDataChannelMessageBytes)
-                switch VoiceScreen.encodeDataURL(screen, limit: imageLimit) {
-                case .ok(let image):
+                let imageLimit = link?.screenImageBase64Limit ?? VoiceScreen.limit
+                let encoded = VoiceScreen.encodeDataURL(screen, limit: imageLimit)
+                if case .ok(let image) = encoded {
                     deliveredScreenURL = image
                     observationDelivery = .pending
                     pendingEvidenceID = pendingEvidenceID ?? "obs-\(UUID().uuidString.prefix(8).lowercased())"
-                case .empty:
-                    let reason = "screenshot image was empty"
-                    output += Self.screenFailureNote("Screenshot unavailable", reason: reason)
-                    screenOutcome = .realtimeImageFailed(reason)
-                    observationDelivery = .failed(reason: reason, retryable: false)
-                    pendingEvidenceID = nil
-                case .invalidImage(let bytes):
-                    let reason = "screenshot (\(bytes) bytes) could not be encoded as JPEG"
-                    output += Self.screenFailureNote("Screenshot unavailable", reason: reason)
-                    screenOutcome = .realtimeImageFailed(reason)
-                    observationDelivery = .failed(reason: reason, retryable: false)
-                    pendingEvidenceID = nil
-                case .tooLarge(let bytes):
-                    let reason = "screenshot (\(bytes) bytes) exceeded the data channel size limit after compression"
-                    output += Self.screenFailureNote("Screenshot unavailable", reason: reason)
-                    screenOutcome = .realtimeImageFailed(reason)
-                    observationDelivery = .failed(reason: reason, retryable: false)
-                    pendingEvidenceID = nil
+                } else if let reason = encoded.failureReason(limitLabel: "data channel") {
+                    failScreen(reason)
                 }
             }
             let endMoment = time.moment()
             let usedLiveVision: Bool
             if case .liveDescribed = screenOutcome { usedLiveVision = true } else { usedLiveVision = false }
-            let observationSource = VoiceTurnTiming.observationSource(
-                name: call.name, actionHost: callActionHost, state: state,
+            let snapshot = resolveTurnSnapshot(
+                callSession: call.session, turnForCall: turnForCall, targetForCall: targetForCall, hadPriorEffective: hadPriorEffective
+            )
+            let callTiming = makeCallTiming(
+                call: call, actionIndex: actionIndex, actionHost: callActionHost, state: state,
                 output: output, hasScreen: screen != nil, usedLiveVision: usedLiveVision,
-                bridgeSource: bridgeObservationSource
-            )
-            let effective = VoiceTurnTiming.didTakeEffect(
-                name: call.name, arguments: call.arguments, actionHost: callActionHost,
-                state: state, output: output, checkedTap: checkedTap, bridgeEffective: bridgeEffective
-            )
-            let sameTurn = call.session == session && clock.turn == turnForCall
-            let resolvedTarget = sameTurn ? (clock.target ?? targetForCall) : targetForCall
-            let resolvedHadPriorEffective = sameTurn ? (hadPriorEffective || clock.firstEffectiveAction != nil) : hadPriorEffective
-            let confirmed = VoiceTurnTiming.isTargetIndependentlyConfirmed(
-                name: call.name, actionHost: callActionHost, state: state, output: output,
-                observationSource: observationSource, target: resolvedTarget,
-                effective: effective, hasPriorEffectiveAction: resolvedHadPriorEffective,
-                bridgeConfirmed: bridgeConfirmed
-            )
-            let callTiming = VoiceCallTiming(
-                actionIndex: actionIndex, actionHost: callActionHost, observationSource: observationSource,
                 dispatchMoment: dispatchMoment, endMoment: endMoment, hostDurationMS: hostDurationMS,
-                bridgeMS: bridgeMS, roundtripMS: roundtripMS, effective: effective, confirmed: confirmed
+                bridgeMS: bridgeMS, roundtripMS: roundtripMS, checkedTap: checkedTap,
+                bridgeSource: bridgeObservationSource, bridgeEffective: bridgeEffective, bridgeConfirmed: bridgeConfirmed,
+                target: snapshot.target, hasPriorEffective: snapshot.hadPriorEffective
             )
             let stepResult = Self.classifyStepResult(
                 call: call,
@@ -3923,6 +4572,524 @@ final class VoiceModel {
         }
     }
 
+    private func cancelLocalDelegation(resetSession: Bool) {
+        let cancelledID = activeLocalDelegationID
+        let hadActiveWork = cancelledID != nil || localDelegationBusy || activeLocalDelegationTask != nil
+        delegationProgressTask?.cancel()
+        delegationProgressTask = nil
+        lastSyncedProgressLine = nil
+        activeLocalDelegationCancellation?.cancel()
+        activeLocalDelegationCancellation = nil
+        activeLocalDelegationTask?.cancel()
+        activeLocalDelegationTask = nil
+        activeLocalDelegationID = nil
+        localDelegationBusy = false
+        if resetSession {
+            lastDelegationScreen = nil
+            lastDelegationStatus = nil
+            localExecutor.resetSession()
+        } else if hadActiveWork {
+            localExecutor.cancel()
+        }
+        if let cancelledID, let index = calls.firstIndex(where: { $0.id == cancelledID }), calls[index].state == .running {
+            calls[index].state = .failed
+            calls[index].output = Self.stoppedStep
+            calls[index].silentResult = true
+            calls[index].finished = time.now()
+            calls[index].observationDelivery = .skipped(reason: "delegated_cancelled")
+            calls[index].result = VoiceStepResult.make(goalID: calls[index].receiptGoalID, status: .blocked, message: Self.stoppedStep, evidenceID: nil)
+            if ready, calls[index].session == session, !calls[index].delivered, let link {
+                let sent = link.send([
+                    "type": "conversation.item.create",
+                    "item": [
+                        "type": "function_call_output",
+                        "call_id": cancelledID,
+                        "output": Self.stoppedStep,
+                        "scheduling": "SILENT",
+                        "silent": true,
+                    ],
+                ])
+                calls[index].toolDelivery = sent ? .delivered : .failed(reason: "data channel send failed", retryable: false)
+                calls[index].toolDeliverySession = sent ? session : nil
+                calls[index].delivered = sent
+            }
+            if phase == .thinking, !answerDue { phase = .listening }
+            endIfDone()
+        }
+    }
+
+    private func runLocalDelegation(_ incoming: VoiceCall) {
+        if hasPendingOnDeviceApproval {
+            let reason = goalTracker.pendingOnDeviceApprovalReason ?? "sensitive step"
+            completeControl(incoming, state: .failed, output: "Blocked: waiting for the owner's on-device confirmation (\(reason)). Spoken confirmation cannot approve or retry this step.")
+            requestLocalControlReplyIfDelivered(incoming.id)
+            return
+        }
+        let parsedArgs = VoiceTurnTiming.parseJSONObject(incoming.arguments) ?? [:]
+        let requestedGoal = (parsedArgs["goal"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let goalText = !requestedGoal.isEmpty
+            ? requestedGoal
+            : (goalTracker.activeGoal?.latestUtterance ?? lines.last(where: { $0.role == .you })?.text ?? "")
+        guard !goalText.isEmpty else {
+            completeControl(incoming, state: .failed, output: "No task goal was provided.")
+            requestLocalControlReplyIfDelivered(incoming.id)
+            return
+        }
+
+        if localDelegationBusy || activeLocalDelegationID != nil {
+            cancelLocalDelegation(resetSession: false)
+        }
+
+        var call = incoming
+        nextCallSequence += 1
+        call.sequence = nextCallSequence
+        call.receiptGoalID = activeGoalID(for: call)
+        call.observationRequirement = .structuredOnly
+        call.observationDelivery = .skipped(reason: "delegated")
+        calls.append(call)
+        startedCallIDs.insert(call.id)
+        localDelegationBusy = true
+        activeLocalDelegationID = call.id
+        phase = .thinking
+        lastActivity = time.now()
+        keepOpen()
+        lines.append(VoiceLine(role: .tool, text: Self.describe(call)))
+        log.add("voice", "tool \(call.name) \(call.arguments)")
+
+        let number = session
+        let account = localDelegationAccount ?? .gemini
+        let macSnapshot = macForward.sessionSnapshot
+        let cancellation = PhoneOperationCancellation()
+        activeLocalDelegationCancellation = cancellation
+
+        let startedAt = time.now()
+        let delegatedGoal = Self.goalWithForegroundContext(goalText, screen: lastDelegationScreen, now: startedAt)
+        lastDelegationStatus = DelegationProgressStatus(
+            goal: goalText,
+            stepCount: 0,
+            failureCount: 0,
+            lastTool: nil,
+            foregroundApp: lastDelegationScreen?.appHeader,
+            lastError: nil,
+            startedAt: startedAt,
+            updatedAt: startedAt
+        )
+        lastSyncedProgressLine = nil
+        delegationProgressTask?.cancel()
+        let progressCallID = call.id
+        delegationProgressTask = Task { @MainActor [weak self, time] in
+            await time.sleep(Self.delegationProgressDelay)
+            guard let self, !Task.isCancelled, self.activeLocalDelegationID == progressCallID, self.localDelegationBusy else { return }
+            self.syncDelegationProgressSilently(reason: "long_running")
+        }
+
+        activeLocalDelegationTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let outcome = await self.localExecutor.run(
+                goal: delegatedGoal,
+                account: account,
+                storage: self.storage,
+                macTools: macSnapshot
+            ) { [weak self] toolCall in
+                guard let self else {
+                    return PokiCore.ToolAnswer(text: "Task stopped. Action not executed.", jpeg: nil, isError: true)
+                }
+                return await self.runDelegatedLocalTool(toolCall, session: number, cancellation: cancellation)
+            }
+
+            guard self.activeLocalDelegationID == call.id else { return }
+            self.delegationProgressTask?.cancel()
+            self.delegationProgressTask = nil
+            self.lastSyncedProgressLine = nil
+            self.activeLocalDelegationID = nil
+            self.activeLocalDelegationTask = nil
+            self.activeLocalDelegationCancellation = nil
+
+            guard let index = self.calls.firstIndex(where: { $0.id == call.id }) else {
+                self.localDelegationBusy = false
+                return
+            }
+            let wasCancelled = Task.isCancelled || cancellation.isCancelled || self.stopped(self.calls[index])
+            let finalState: VoiceCall.State
+            let finalOutput: String
+            let stepStatus: VoiceStepStatus
+            let isSilent: Bool
+            if wasCancelled {
+                finalState = .failed
+                finalOutput = Self.stoppedStep
+                stepStatus = .blocked
+                isSilent = true
+            } else {
+                switch outcome {
+                case .completed(let summary):
+                    finalState = .done
+                    finalOutput = summary
+                    stepStatus = .verifiedCompleted
+                    isSilent = self.quietMode || self.standardAudioYielded
+                case .needsOwnerInput(let summary):
+                    finalState = .done
+                    finalOutput = summary
+                    stepStatus = .needsOwnerInput
+                    isSilent = self.quietMode || self.standardAudioYielded
+                case .cancelled:
+                    finalState = .failed
+                    finalOutput = Self.stoppedStep
+                    stepStatus = .blocked
+                    isSilent = true
+                case .stuck(let summary):
+                    finalState = .failed
+                    finalOutput = summary
+                    stepStatus = .incomplete
+                    isSilent = self.quietMode || self.standardAudioYielded
+                case .failed(let reason):
+                    finalState = .failed
+                    finalOutput = reason
+                    stepStatus = .blocked
+                    isSilent = self.quietMode || self.standardAudioYielded
+                }
+            }
+
+            let finishedMoment = self.time.moment()
+            self.calls[index].state = finalState
+            self.calls[index].output = finalOutput
+            self.calls[index].silentResult = isSilent
+            self.calls[index].finished = finishedMoment.date
+            self.calls[index].observationDelivery = .skipped(reason: "delegated")
+            self.calls[index].result = VoiceStepResult.make(
+                goalID: self.calls[index].receiptGoalID,
+                status: stepStatus,
+                message: finalOutput,
+                evidenceID: stepStatus == .verifiedCompleted ? "delegated-\(call.id)" : nil
+            )
+            self.log.add("voice", "tool \(call.name) \(finalState == .done ? "done" : "failed") | delegated: \(Self.sanitizeLogText(finalOutput, limit: 160))")
+
+            if self.ready, call.session == self.session, let link = self.link {
+                var item: [String: Any] = [
+                    "type": "function_call_output",
+                    "call_id": call.id,
+                    "output": finalOutput,
+                ]
+                if isSilent {
+                    item["scheduling"] = "SILENT"
+                    item["silent"] = true
+                }
+                let sent = link.send(["type": "conversation.item.create", "item": item])
+                self.calls[index].toolDelivery = sent ? .delivered : .failed(reason: "data channel send failed", retryable: true)
+                self.calls[index].toolDeliverySession = sent ? self.session : nil
+                self.calls[index].delivered = sent
+                if sent {
+                    let deliveredMoment = self.time.moment()
+                    self.lastActivity = deliveredMoment.date
+                    self.recordResultDelivered(call: self.calls[index], at: deliveredMoment)
+                    if !isSilent {
+                        self.realtimeTurnDisposition = .normal
+                        self.blockedRealtimeResponseID = nil
+                        self.cancelNextRealtimeResponse = false
+                        self.wantsResponse = true
+                        self.localDelegationBusy = false
+                        self.flush()
+                        if self.awaitingAnswer || self.activeResponse != nil {
+                            self.keepOpen()
+                            if self.phase != .speaking && self.phase != .hearing { self.phase = .thinking }
+                        }
+                    }
+                }
+            }
+            self.localDelegationBusy = false
+            if self.phase == .thinking, !self.answerDue { self.phase = .listening }
+            self.endIfDone()
+        }
+    }
+
+    private func runDelegatedLocalTool(
+        _ toolCall: ToolCall,
+        session number: Int,
+        cancellation: PhoneOperationCancellation
+    ) async -> PokiCore.ToolAnswer {
+        let name = toolCall.name
+        let arguments = toolCall.arguments
+        guard number == session, !cancellation.isCancelled, !Task.isCancelled else {
+            return PokiCore.ToolAnswer(text: Self.stoppedStep, jpeg: nil, isError: true)
+        }
+        guard appAudio == nil else {
+            log.add("voice", "tool refused during media questions")
+            return PokiCore.ToolAnswer(text: Self.mediaToolRefusal, jpeg: nil, isError: true)
+        }
+        switch realtimeTurnDisposition {
+        case .normal: break
+        case .nonOwner(let source):
+            return PokiCore.ToolAnswer(text: source.refusal, jpeg: nil, isError: true)
+        case .noise:
+            return PokiCore.ToolAnswer(text: VoiceBehaviorNotes.noiseStep, jpeg: nil, isError: true)
+        }
+        if actionGate == .paused {
+            trace("delegated phone tool blocked while actions are paused: \(name)")
+            return PokiCore.ToolAnswer(text: VoiceBehaviorNotes.pausedStep, jpeg: nil, isError: true)
+        }
+        let isMacTool = macForward.handlesTool(name)
+        guard VoiceDirect.localTools.contains(name) || isMacTool else {
+            return PokiCore.ToolAnswer(text: "error: \(name) is not an available tool", jpeg: nil, isError: true)
+        }
+
+        nextLocalDelegationStepNumber += 1
+        let stepCallID = "local-\(number)-\(nextLocalDelegationStepNumber)"
+        let startMoment = time.moment()
+        if var status = lastDelegationStatus {
+            status.stepCount += 1
+            status.lastTool = name
+            status.updatedAt = startMoment.date
+            lastDelegationStatus = status
+        }
+        var stepCall = VoiceCall(id: stepCallID, name: name, arguments: arguments, session: number)
+        let actionHost: VoiceActionHost = isMacTool ? .macTools : .phoneLocal
+        let actionIndex = recordActionStart(call: stepCall, actionHost: actionHost, at: startMoment)
+        let turnForCall = clock.turn
+        let hadPriorEffective = clock.firstEffectiveAction != nil
+        let targetForCall = clock.target
+
+        if !isMacTool && !Self.phoneTools.contains(name) {
+            if goalTracker.activeGoal?.stopped == true {
+                return PokiCore.ToolAnswer(text: "Blocked: goal was stopped by the user. Do not continue.", jpeg: nil, isError: true)
+            }
+            let answer = Self.localTool(name)
+            let endMoment = time.moment()
+            let obs = VoiceTurnTiming.observationSource(
+                name: name, actionHost: .phoneLocal, state: .done,
+                output: answer, hasScreen: false, usedLiveVision: false
+            )
+            let confirmed = VoiceTurnTiming.isTargetIndependentlyConfirmed(
+                name: name, actionHost: .phoneLocal, state: .done, output: answer,
+                observationSource: obs, target: targetForCall,
+                effective: false, hasPriorEffectiveAction: hadPriorEffective
+            )
+            let timing = VoiceCallTiming(
+                actionIndex: actionIndex, actionHost: .phoneLocal, observationSource: obs,
+                dispatchMoment: startMoment, endMoment: endMoment,
+                hostDurationMS: VoiceTurnTiming.elapsedMS(from: startMoment, to: endMoment),
+                bridgeMS: nil, roundtripMS: nil, effective: false, confirmed: confirmed
+            )
+            recordActionEnd(call: stepCall, state: .done, timing: timing)
+            return PokiCore.ToolAnswer(text: answer, jpeg: nil, isError: false, screen: answer)
+        }
+
+        let binding = goalTracker.resolveBinding(
+            delegationID: nil,
+            responseID: nil,
+            speechItemID: nil,
+            defaultSource: defaultUtteranceSource
+        )
+        stepCall.goalID = binding.goalID
+        stepCall.goalRevision = binding.revision
+        stepCall.utteranceSource = binding.source
+        let proposal = VoiceToolProposal(
+            call: stepCall,
+            goalID: binding.goalID,
+            goalRevision: binding.revision,
+            source: binding.source,
+            awaitingUtteranceTranscript: binding.awaitingTranscript
+        )
+        switch goalTracker.admit(proposal, session: number) {
+        case .allow:
+            break
+        case .deny(let reason, let code, let goalID, let revision):
+            log.add("voice", "goal gate denied delegated \(name) (\(stepCallID), goal \(goalID?.rawValue ?? "none") r\(revision ?? 0)): \(code.rawValue)")
+            return PokiCore.ToolAnswer(text: reason, jpeg: nil, isError: true)
+        }
+
+        openingCapture?.controller.markPhoneActionStarted(session: number)
+        livePhoneOperations[stepCallID] = cancellation
+        lastActivity = time.now()
+        keepOpen()
+        defer {
+            livePhoneOperations.removeValue(forKey: stepCallID)
+            if number == session { lastActivity = time.now() }
+        }
+
+        if isMacTool {
+            let answer = await callMacForwardTool(name: name, arguments: arguments)
+            let endMoment = time.moment()
+            let state: VoiceCall.State = answer.failed ? .failed : .done
+            let trimmed = answer.text.count > 6000 ? String(answer.text.prefix(6000)) + "…" : answer.text
+            if number == session {
+                _ = goalTracker.recordStepFinished(callID: stepCallID, state: state, output: trimmed)
+                let timing = VoiceCallTiming(
+                    actionIndex: actionIndex, actionHost: .macTools, observationSource: .none,
+                    dispatchMoment: startMoment, endMoment: endMoment,
+                    hostDurationMS: VoiceTurnTiming.elapsedMS(from: startMoment, to: endMoment),
+                    bridgeMS: nil, roundtripMS: nil, effective: state == .done, confirmed: false
+                )
+                recordActionEnd(call: stepCall, state: state, timing: timing)
+            }
+            return PokiCore.ToolAnswer(text: trimmed, jpeg: nil, isError: answer.failed, screen: VoiceLocalExecutor.normalizedStallScreen(trimmed))
+        }
+
+        var result = await runPhoneToolResult(name, arguments: arguments, cancellation: cancellation)
+        let shouldRetryStale = result.screenshotIsStale || Self.isStaleFromTimestamps(result)
+        let shouldRetryBusyLook = name == "look" && result.failed && Self.isRunnerBusyRefusal(result.text)
+        if shouldRetryStale || shouldRetryBusyLook {
+            if shouldRetryStale {
+                result.screen = nil
+                result.evidenceID = nil
+            }
+            var lastAttemptText = result.text
+            for attempt in 0..<Self.maxStaleReobservations where number == session && !cancellation.isCancelled {
+                if Self.isRunnerBusyRefusal(lastAttemptText) {
+                    try? await Task.sleep(nanoseconds: Self.busyRetryBackoffNanoseconds(attempt: attempt))
+                    guard number == session, !cancellation.isCancelled, !Task.isCancelled else { break }
+                }
+                let fresh = await runPhoneToolResult("look", arguments: "{}", cancellation: cancellation)
+                lastAttemptText = fresh.text
+                if !fresh.failed, !fresh.screenshotIsStale, !Self.isStaleFromTimestamps(fresh, against: result.actionFinishedAt),
+                   let screen = fresh.screen, !screen.isEmpty {
+                    result.screen = screen
+                    result.screenshotIsStale = false
+                    result.evidenceID = fresh.evidenceID
+                    result.evidenceSourceAt = fresh.evidenceSourceAt ?? Self.parseReadTimestamp(in: fresh.text)
+                    result.actionGeneration = max(result.actionGeneration, fresh.actionGeneration)
+                    if let freshStallScreen = fresh.stallScreen, !freshStallScreen.isEmpty {
+                        result.stallScreen = freshStallScreen
+                    }
+                    if name == "look" {
+                        result.text = fresh.text
+                        result.failed = false
+                    }
+                    break
+                }
+            }
+            if shouldRetryStale && result.screen == nil {
+                result.text += Self.screenFailureNote("Screenshot unavailable", reason: "stale pre-action screenshot rejected")
+            }
+        }
+        if number == session {
+            let endMoment = time.moment()
+            let sameTurn = clock.turn == turnForCall
+            let resolvedTarget = sameTurn ? (clock.target ?? targetForCall) : targetForCall
+            let resolvedHadPriorEffective = sameTurn ? (hadPriorEffective || clock.firstEffectiveAction != nil) : hadPriorEffective
+            let state: VoiceCall.State = result.failed ? .failed : .done
+            _ = goalTracker.recordStepFinished(callID: stepCallID, state: state, output: result.text)
+            let obs = VoiceTurnTiming.observationSource(
+                name: name, actionHost: .phoneLocal, state: state,
+                output: result.text, hasScreen: result.screen != nil, usedLiveVision: false
+            )
+            let effective = VoiceTurnTiming.didTakeEffect(
+                name: name, arguments: arguments, actionHost: .phoneLocal,
+                state: state, output: result.text
+            )
+            let confirmed = VoiceTurnTiming.isTargetIndependentlyConfirmed(
+                name: name, actionHost: .phoneLocal, state: state, output: result.text,
+                observationSource: obs, target: resolvedTarget,
+                effective: effective, hasPriorEffectiveAction: resolvedHadPriorEffective
+            )
+            let timing = VoiceCallTiming(
+                actionIndex: actionIndex, actionHost: .phoneLocal, observationSource: obs,
+                dispatchMoment: startMoment, endMoment: endMoment,
+                hostDurationMS: VoiceTurnTiming.elapsedMS(from: startMoment, to: endMoment),
+                bridgeMS: nil, roundtripMS: nil, effective: effective, confirmed: confirmed
+            )
+            recordActionEnd(call: stepCall, state: state, timing: timing)
+            updateDelegationProgress(toolName: name, output: result.text, failed: result.failed, at: endMoment.date)
+        }
+        return PokiCore.ToolAnswer(
+            text: result.text,
+            jpeg: result.screen,
+            isError: result.failed,
+            screen: result.stallScreen,
+            waitingForOwner: result.waitingForOwner
+        )
+    }
+
+    private func updateDelegationProgress(toolName: String, output: String, failed: Bool, at date: Date) {
+        let parsed = VoiceTurnTiming.parsePhoneScreen(output)
+        if !failed, let screenContext = Self.summarizeDelegationScreen(from: output, parsed: parsed, at: date) {
+            lastDelegationScreen = screenContext
+        }
+        guard var status = lastDelegationStatus else { return }
+        if let app = parsed.appHeader, !app.isEmpty, !app.lowercased().contains("poki") {
+            status.foregroundApp = app
+        }
+        status.lastTool = toolName
+        status.updatedAt = date
+        if failed {
+            status.failureCount += 1
+            status.lastError = Self.conciseDelegationIssue(from: output)
+            lastDelegationStatus = status
+            syncDelegationProgressSilently(reason: "step_error")
+            return
+        }
+        status.lastError = nil
+        lastDelegationStatus = status
+        if date.timeIntervalSince(status.startedAt) >= 3.0 {
+            syncDelegationProgressSilently(reason: "long_running")
+        }
+    }
+
+    private func syncDelegationProgressSilently(reason: String) {
+        guard usesLocalDelegation, localDelegationBusy, ready, let link, let status = lastDelegationStatus else { return }
+        let summary = status.summaryLine
+        guard summary != lastSyncedProgressLine else { return }
+        lastSyncedProgressLine = summary
+        let text = "Background phone task still running (\(reason)). Status: \(summary). Stay silent unless the user asks for progress; if asked, report only this verified status."
+        _ = link.send(silentNote(text))
+    }
+
+    static func summarizeDelegationScreen(
+        from output: String,
+        parsed: VoiceTurnTiming.ObservedPhoneScreen? = nil,
+        at date: Date
+    ) -> DelegationScreenContext? {
+        let screen = parsed ?? VoiceTurnTiming.parsePhoneScreen(output)
+        guard !screen.hasFailureMarker,
+              let appHeader = screen.appHeader?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !appHeader.isEmpty,
+              !appHeader.lowercased().contains("poki") else {
+            return nil
+        }
+        var seen = Set<String>()
+        var labels: [String] = []
+        for element in screen.elements {
+            let trimmed = element.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let clipped = trimmed.count > 40 ? String(trimmed.prefix(39)) + "…" : trimmed
+            if seen.insert(clipped).inserted {
+                labels.append(clipped)
+                if labels.count >= 8 { break }
+            }
+        }
+        var summary = labels.joined(separator: ", ")
+        if summary.count > 240 {
+            summary = String(summary.prefix(239)) + "…"
+        }
+        return DelegationScreenContext(appHeader: appHeader, summary: summary, updatedAt: date)
+    }
+
+    static func goalWithForegroundContext(
+        _ goal: String,
+        screen: DelegationScreenContext?,
+        now: Date
+    ) -> String {
+        guard let screen, now.timeIntervalSince(screen.updatedAt) <= delegationContextFreshnessSeconds else {
+            return goal
+        }
+        var header = "[Current phone context: foreground app is \(screen.appHeader)"
+        if !screen.summary.isEmpty {
+            header += "; recent visible elements: \(screen.summary)"
+        }
+        header += "]"
+        return "\(header)\nUser goal: \(goal)"
+    }
+
+    private static func conciseDelegationIssue(from output: String) -> String {
+        let lines = output.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        if let errorLine = lines.first(where: {
+            let lower = $0.lowercased()
+            return lower.hasPrefix("error:") || lower.contains("not_hittable") || lower.hasPrefix("not_sent:") || lower.hasPrefix("read: failed")
+        }) {
+            return errorLine.count > 120 ? String(errorLine.prefix(119)) + "…" : errorLine
+        }
+        let first = lines.first(where: { !$0.isEmpty }) ?? "step failed"
+        return first.count > 120 ? String(first.prefix(119)) + "…" : first
+    }
+
     private static let mediaToolRefusal = "This is a media question. Phone tools are unavailable. Answer the user's question from the media excerpt."
 
     private func runPhoneToolResult(_ name: String, arguments: String, cancellation: PhoneOperationCancellation?) async -> VoicePhoneResult {
@@ -3934,6 +5101,16 @@ final class VoiceModel {
             return await phoneToolResult(name, arguments, cancellation)
         }
         return VoicePhoneResult(await phoneTool(name, arguments, cancellation))
+    }
+
+    private func runFastVoicePhoneToolResult(_ name: String, arguments: String, cancellation: PhoneOperationCancellation?) async -> VoicePhoneResult {
+        if let fastVoicePhoneToolResult {
+            return await fastVoicePhoneToolResult(name, arguments, cancellation)
+        }
+        if let phoneToolResult {
+            return await phoneToolResult(name, arguments, cancellation)
+        }
+        return VoicePhoneResult(fastVoice: await phoneTool(name, arguments, cancellation))
     }
 
     private func refuseMediaTool(_ call: VoiceCall) {
@@ -3980,7 +5157,7 @@ final class VoiceModel {
         let label = outcome == .unknown ? "unknown" : (state == .done ? "done" : "failed")
         log.add("voice", "tool \(calls[index].name) \(label) | \(summary)")
         logObservationCorrelation(calls[index], note: "finished")
-        if calls[index].silentResult {
+        if calls[index].silentResult || standardAudioYielded {
             if phase == .thinking, !answerDue { phase = .listening }
             endIfDone()
             return
@@ -3988,28 +5165,23 @@ final class VoiceModel {
         deliver(index)
     }
 
+    private static func httpStatusErrorCode(prefix: String, code: Int) -> String {
+        switch code {
+        case 400: "\(prefix)_bad_request"
+        case 401, 403: "\(prefix)_auth"
+        case 429: "\(prefix)_rate_limit"
+        case 500...: "\(prefix)_server_error"
+        case 400..<500: "\(prefix)_client_error"
+        default: "\(prefix)_error"
+        }
+    }
+
     private static func startupErrorCode(for error: Error) -> String {
         if let voiceError = error as? VoiceError {
             switch voiceError {
-            case .realtime(let code, _):
-                switch code {
-                case 400: return "upstream_bad_request"
-                case 401, 403: return "upstream_auth"
-                case 429: return "upstream_rate_limit"
-                case 500...: return "upstream_server_error"
-                case 400..<500: return "upstream_client_error"
-                default: return "upstream_error"
-                }
-            case .bridge(let code, _):
-                switch code {
-                case 404: return "bridge_not_found"
-                case 400: return "bridge_bad_request"
-                case 401, 403: return "bridge_auth"
-                case 429: return "bridge_rate_limit"
-                case 500...: return "bridge_server_error"
-                case 400..<500: return "bridge_client_error"
-                default: return "bridge_error"
-                }
+            case .realtime(let code, _): return httpStatusErrorCode(prefix: "upstream", code: code)
+            case .bridge(404, _): return "bridge_not_found"
+            case .bridge(let code, _): return httpStatusErrorCode(prefix: "bridge", code: code)
             case .noBridge: return "no_bridge"
             case .appAudioNeedsKeyOrBridge: return "app_audio_needs_key_or_bridge"
             case .timeout: return "timeout"
@@ -4025,6 +5197,17 @@ final class VoiceModel {
             case .ended: return "codex_ended"
             case .timedOut: return "codex_timed_out"
             case .backendFailed: return "codex_backend_failed"
+            }
+        }
+        if let geminiError = error as? GeminiVoiceFailure {
+            switch geminiError {
+            case .invalidEndpoint: return "gemini_invalid_endpoint"
+            case .unauthorized: return "gemini_auth"
+            case .rateLimited: return "gemini_rate_limit"
+            case .policyRejected: return "gemini_policy_rejected"
+            case .serviceError: return "gemini_service_error"
+            case .rejected: return "gemini_rejected"
+            case .connection: return "gemini_connection"
             }
         }
         if let urlError = error as? URLError {
@@ -4338,6 +5521,17 @@ final class VoiceModel {
         return sourceAt.timeIntervalSince(finishedAt) < -0.05
     }
 
+    static func isRunnerBusyRefusal(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let hasNotSent = lower.contains("not sent:") || lower.contains("not_sent:")
+        let hasBusy = lower.contains("busy") || lower.contains("has not answered") || lower.contains("unresponsive")
+        return (hasNotSent && hasBusy) || lower.contains("main thread is busy") || lower.contains("another call is still running")
+    }
+
+    static func busyRetryBackoffNanoseconds(attempt: Int) -> UInt64 {
+        attempt <= 0 ? 450_000_000 : 600_000_000
+    }
+
     private static func classifyStepResult(
         call: VoiceCall,
         state: VoiceCall.State,
@@ -4556,6 +5750,21 @@ final class VoiceModel {
         return ["type": "conversation.item.create", "item": ["type": "message", "role": "system", "content": [["type": "input_text", "text": text]]]]
     }
 
+    private func silentNote(_ text: String) -> [String: Any] {
+        if usesLive {
+            return note(text, spoken: false)
+        }
+        return [
+            "type": "conversation.item.create",
+            "item": [
+                "type": "message",
+                "role": "system",
+                "silent": true,
+                "content": [["type": "input_text", "text": text]],
+            ],
+        ]
+    }
+
     private static func liveExcerpt(_ text: String, bytes limit: Int) -> String {
         guard text.utf8.count > limit else { return text }
         let separator = " … "
@@ -4565,7 +5774,8 @@ final class VoiceModel {
         return head + separator + String(decoding: tail, as: UTF8.self)
     }
 
-    private static func utf8Prefix(_ text: String, bytes limit: Int) -> String {
+    nonisolated static func utf8Prefix(_ text: String, bytes limit: Int) -> String {
+        guard limit > 0 else { return "" }
         let bytes = text.utf8
         guard let end = bytes.index(bytes.startIndex, offsetBy: limit, limitedBy: bytes.endIndex) else { return text }
         var boundary = end
@@ -4584,7 +5794,7 @@ final class VoiceModel {
         case "tap_text": AppLocalization.text(LocalizedStringResource("Tapping"))
         case "go_home": AppLocalization.text(LocalizedStringResource("Going Home"))
         case "look": AppLocalization.text(LocalizedStringResource("Looking at the screen"))
-        case "do": AppLocalization.text(LocalizedStringResource("Using the phone"))
+        case "do", VoiceDirect.delegatePhoneTask: AppLocalization.text(LocalizedStringResource("Using the phone"))
         default: MacForwardRuntime.describeTool(call.name)
         }
     }
@@ -4618,7 +5828,7 @@ final class VoiceModel {
         itemID: String?,
         delegationID: String?,
         source: VoiceUtteranceSource,
-        on link: VoiceConnection
+        on link: VoiceConnection?
     ) {
         guard appAudio == nil else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4632,10 +5842,17 @@ final class VoiceModel {
         )
         let goalLabel = record.goalID.map { "\($0) r\(record.revision ?? 1)" } ?? "none"
         log.add("voice", "utterance [\(record.source.rawValue)] relation=\(record.relation.rawValue) goal=\(goalLabel) scope=\(record.replacementScope.rawValue) fresh=\(record.needsFreshEvidence)")
+        guard let link else {
+            if record.relation == .stop {
+                for operation in livePhoneOperations.values { operation.cancel() }
+            }
+            return
+        }
         if record.relation == .stop {
             if usesLive {
                 cancelLiveTask()
             } else {
+                cancelLocalDelegation(resetSession: true)
                 for operation in livePhoneOperations.values { operation.cancel() }
                 wantsResponse = false
                 if activeResponse != nil { link.send(["type": "response.cancel"]) }
@@ -4660,33 +5877,700 @@ final class VoiceModel {
         wantsResponse = true
         flush()
     }
-
-    private func recordCodexUtterance(_ text: String, itemID: String? = nil) {
-        guard appAudio == nil else { return }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let record = goalTracker.ingestCompleteUtterance(
-            text: trimmed,
-            itemID: itemID,
-            delegationID: nil,
-            source: defaultUtteranceSource,
-            at: time.now()
-        )
-        let goalLabel = record.goalID.map { "\($0) r\(record.revision ?? 1)" } ?? "none"
-        log.add("voice", "utterance [\(record.source.rawValue)] relation=\(record.relation.rawValue) goal=\(goalLabel) scope=\(record.replacementScope.rawValue) fresh=\(record.needsFreshEvidence)")
-        if record.relation == .stop {
-            for operation in livePhoneOperations.values { operation.cancel() }
-        }
-    }
 }
 
 extension VoiceModel {
+    // MARK: - Fast Voice
+
+    /// Each Fast Voice do call sends one action. Keep only its fixed label and the monotonic
+    /// Runner.afterInput timestamp until the action passes the run's approval and delivery checks.
+    private struct FastInputTiming {
+        let kind: String
+        let uptime: TimeInterval
+
+        init?(_ result: VoicePhoneResult, arguments: String) {
+            guard !result.failed, !result.waitingForOwner,
+                  let uptime = result.actionFinishedUptime, uptime.isFinite,
+                  let request = try? JSON.parse(arguments),
+                  let actions = request["actions"]?.array, actions.count == 1,
+                  let action = actions.first else { return nil }
+            let labels = ["launch", "type", "tap", "key", "button", "back", "swipe", "scroll_to"]
+            guard let kind = labels.first(where: { action[$0] != nil }) else { return nil }
+            self.kind = kind
+            self.uptime = uptime
+        }
+    }
+
+    private func startFastVoice(
+        session number: Int,
+        microphone: Bool,
+        backgroundRecordingGrant grant: BackgroundRecordingGrant?,
+        canStartBackgroundCapture: (@MainActor () -> Bool)?,
+        onBackgroundCaptureFailure: (@MainActor () -> Void)?
+    ) async -> Int? {
+        guard ModelKeys.hasUsableKey(in: storage) || fastVoiceActionsFactory != nil else {
+            setLost(VoiceError.noBridge.words, session: number)
+            return nil
+        }
+
+        fastVoiceConnectionState = "idle"
+        fastVoiceProviderName = "unknown"
+        let audio = fastVoiceAudioFactory?() ?? FastVoiceAudio()
+        if microphone {
+            let allowed = await audio.requestRecordingAccess()
+            guard session == number else { return nil }
+            guard !Task.isCancelled else {
+                stop(ifOwningSession: number)
+                return nil
+            }
+            guard allowed else {
+                let reason = AppLocalization.text(LocalizedStringResource("Poki can't use the microphone. Allow it in Settings, Privacy, Microphone."))
+                setLost(fastVoiceFailure("permission_denied", message: reason), session: number)
+                return nil
+            }
+        }
+
+        let cancellation = PhoneOperationCancellation()
+        let startUptime = monotonicUptime()
+        fastVoiceSession = number
+        fastVoiceTurn &+= 1
+        let initialTurn = fastVoiceTurn
+        fastVoiceUsesMicrophone = microphone
+        fastVoiceCancellation = cancellation
+        fastVoiceExecutingTurn = nil
+        fastVoiceLiveCaption = nil
+        fastVoiceSessionStart = startUptime
+        resetFastVoiceTranscription(at: startUptime)
+        // Pause silent playback before warm-up can bring the keeper back to the foreground.
+        if microphone { holdingMicrophone = true }
+        onFastVoicePrepare?()
+
+        let toolRunner: FastVoiceActions.ToolRunner = { [weak self, cancellation] name, arguments in
+            guard let self else {
+                return PokiCore.ToolAnswer(text: "Voice session ended.", jpeg: nil, isError: true)
+            }
+            let scopedCancellation = PhoneOperationCancellation.current ?? cancellation
+            if cancellation.isCancelled {
+                scopedCancellation.cancel()
+            }
+            guard !scopedCancellation.isCancelled else {
+                return PokiCore.ToolAnswer(text: "cancelled: voice session stopped.", jpeg: nil, isError: true)
+            }
+            let result = await self.runFastVoicePhoneToolResult(name, arguments: arguments, cancellation: scopedCancellation)
+            if name == "do", self.fastVoiceSession == number, !scopedCancellation.isCancelled {
+                self.pendingFastInput = FastInputTiming(result, arguments: arguments)
+            }
+            return PokiCore.ToolAnswer(
+                text: result.text,
+                jpeg: result.screen,
+                isError: result.failed,
+                screen: result.stallScreen,
+                waitingForOwner: result.waitingForOwner,
+                automationAuthorizationDeclined: result.automationAuthorizationDeclined,
+                manualUnlockRequired: result.manualUnlockRequired,
+                readApp: result.readApp,
+                actionFinishedAt: result.actionFinishedAt,
+                actionFinishedUptime: result.actionFinishedUptime,
+                pictureQuality: result.pictureQuality
+            )
+        }
+        let openLinkHandler: FastVoiceActions.OpenLinkHandler = { [cancellation] url in
+            guard !cancellation.isCancelled,
+                  PhoneOperationCancellation.current?.isCancelled != true,
+                  UIApplication.shared.applicationState == .active else { return false }
+            return await UIApplication.shared.open(url)
+        }
+        let actions = fastVoiceActionsFactory?(storage, toolRunner, openLinkHandler)
+            ?? FastVoiceActions(
+                storage: storage,
+                tool: toolRunner,
+                openLink: openLinkHandler,
+                onCancelOperation: { cancellation.cancel() }
+            )
+        actions.decisionLog = { [weak self] decision in
+            self?.log.add("voice", "fast voice decision turn=\(number) \(decision)")
+        }
+        fastVoiceActions = actions
+
+        audio.setBackgroundRecordingGrant(grant)
+        audio.onAudioLifecycleEvent = { [weak self] event in
+            guard let self, self.session == number, self.fastVoiceSession == number else { return }
+            self.handleFastVoiceAudioLifecycleEvent(event, session: number)
+        }
+        fastVoiceAudio = audio
+
+        var localTranscriber: FastVoiceTranscriber?
+        func cleanupLocalSession() {
+            cancellation.cancel()
+            actions.cancel()
+            localTranscriber?.cancel()
+            audio.stop()
+            if fastVoiceSession == number {
+                stop(ifOwningSession: number)
+            }
+        }
+
+        func startCapture() async -> Bool {
+            // Leave most of the recording grant for live input after the Siri handoff.
+            let delay = 100
+            while true {
+                guard session == number, fastVoiceSession == number else { return false }
+                guard !Task.isCancelled, canStartBackgroundCapture?() != false else {
+                    stop(ifOwningSession: number)
+                    return false
+                }
+                if let grant, backgroundRecordingGrant?.grant.token != grant.token || !grant.isActive(at: monotonicUptime()) {
+                    let reason = fastVoiceFailure("capture_grant_expired", message: VoiceSocketFailure.microphone.localizedDescription)
+                    finishFastVoiceSession(session: number, failure: reason)
+                    return false
+                }
+                do {
+                    try audio.start(
+                        recovery: fastVoiceRecovery,
+                        onPCM: { [weak self] pcm in self?.forwardFastVoicePCM(pcm, session: number) },
+                        onFailure: { [weak self] error in self?.handleFastVoiceAudioFailure(error, session: number) }
+                    )
+                    log.add("voice", "fast voice capture started backgroundGrant=\(grant != nil) \(VoiceAudioSessionSnapshot.current().summary)")
+                    return true
+                } catch {
+                    let code = (error as NSError).code
+                    let interrupted = code == AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue
+                    if let grant, interrupted,
+                       grant.remainingTime(at: monotonicUptime()) > Double(delay) / 1000,
+                       fastVoiceRecovery.claim() {
+                        log.add("voice", "fast voice background activation code=\(code) retry_ms=\(delay) \(VoiceAudioSessionSnapshot.current().summary)")
+                        await time.sleep(.milliseconds(delay))
+                        continue
+                    }
+                    let reason = fastVoiceFailure("capture_start", error: error, message: VoiceSocketFailure.microphone.localizedDescription)
+                    if grant != nil, !interrupted, let onBackgroundCaptureFailure, !Task.isCancelled,
+                       !(error is CancellationError), fastVoiceRecovery.claim() {
+                        fastVoiceCaptureFailure = reason
+                        log.add("voice", "fast voice background capture could not start; requesting foreground recovery")
+                        onBackgroundCaptureFailure()
+                        stop(ifOwningSession: number)
+                    } else {
+                        finishFastVoiceSession(session: number, failure: reason)
+                    }
+                    return false
+                }
+            }
+        }
+
+        do {
+            let transcriber = try makeFastVoiceTranscriber(session: number, turn: initialTurn)
+            localTranscriber = transcriber
+            fastVoiceTranscriber = transcriber
+            // Soniox buffers PCM during the handshake. Do not spend the recording grant waiting for it.
+            let captureEarly = microphone && transcriber.backend == .soniox
+            if captureEarly, !(await startCapture()) { return nil }
+            try await connectFastVoiceTranscriber(transcriber)
+            guard session == number, fastVoiceSession == number, !Task.isCancelled else {
+                cleanupLocalSession()
+                return nil
+            }
+            if microphone, !captureEarly, !(await startCapture()) { return nil }
+        } catch {
+            guard session == number, fastVoiceSession == number, !Task.isCancelled else {
+                cleanupLocalSession()
+                return nil
+            }
+            let reason = fastVoiceFailure("transcription_start", error: error)
+            finishFastVoiceSession(session: number, failure: reason)
+            return nil
+        }
+
+        if fastVoiceTurn == initialTurn, fastVoiceTranscriber != nil {
+            fastVoiceStatus = .listening
+            phase = .listening
+        }
+
+        if microphone {
+            let timeout = grant.map { recommendedLiveInputWaitTimeout(for: $0) } ?? OpeningVoiceAudio.defaultLiveInputWaitTimeout
+            let waitResult = await audio.waitForLiveInput(timeout: timeout)
+            guard session == number, fastVoiceSession == number, !Task.isCancelled else {
+                cleanupLocalSession()
+                return nil
+            }
+            // A mode change can release the input while the first action is already running.
+            if fastVoiceExecutingTurn != nil, fastVoiceAudio == nil { return nil }
+            switch waitResult {
+            case .live, .skippedDisabled:
+                break
+            case .timedOut, .skippedMuted:
+                let reason = fastVoiceFailure(
+                    waitResult == .skippedMuted ? "input_muted" : "zero_input",
+                    message: AppLocalization.text(LocalizedStringResource("No microphone input. Check mute and the audio input, then try again."))
+                )
+                guard grant != nil, let onBackgroundCaptureFailure, waitResult == .timedOut,
+                      !audio.hasSustainedSilence, fastVoiceRecovery.claim() else {
+                    finishFastVoiceSession(session: number, failure: reason)
+                    return nil
+                }
+                fastVoiceCaptureFailure = reason
+                log.add("voice", "fast voice background capture has no input; requesting foreground recovery")
+                onBackgroundCaptureFailure()
+                stop(ifOwningSession: number)
+                return nil
+            case .cancelled, .stopped:
+                stop(ifOwningSession: number)
+                return nil
+            }
+        }
+
+        return number
+    }
+
+    private func fastVoiceFailure(_ stage: String, error: Error? = nil, message: String? = nil) -> String {
+        let snapshot = fastVoiceAudio?.failureSnapshot ?? VoiceAudioSessionSnapshot.current()
+        let code: String
+        if case .upstream(let number, _) = error as? FastVoiceTranscriberError {
+            code = number.map(String.init) ?? "unknown"
+        } else if let error {
+            code = String((error as NSError).code)
+        } else {
+            code = stage
+        }
+        let details = "provider=\(fastVoiceProviderName) state=\(fastVoiceConnectionState) code=\(code)"
+        log.add("voice", "fast voice failure stage=\(stage) \(details) \(snapshot.summary)")
+        let input = snapshot.inputs.first ?? "none"
+        let output = snapshot.outputs.first ?? "none"
+        let reason = message ?? error.map { VoiceError.reason(for: $0) } ?? ""
+        return "\(reason) (\(details) in=\(input) out=\(output))"
+    }
+
+    private func connectFastVoiceTranscriber(_ transcriber: FastVoiceTranscriber) async throws {
+        fastVoiceConnectionState = "connecting"
+        log.add("voice", "fast transcription provider=\(fastVoiceProviderName) state=connecting")
+        try await transcriber.start()
+        guard fastVoiceTranscriber === transcriber, !Task.isCancelled else { return }
+        fastVoiceConnectionState = "streaming"
+        log.add("voice", "fast transcription provider=\(fastVoiceProviderName) state=streaming")
+    }
+
+    private func makeFastVoiceTranscriber(session number: Int, turn: Int) throws -> FastVoiceTranscriber {
+        if let fastVoiceTranscriberFactory {
+            fastVoiceProviderName = "factory"
+            let apiKey = FastVoiceSettings.apiKey(in: storage)
+            return fastVoiceTranscriberFactory(
+                apiKey,
+                { [weak self] partial in self?.handleFastVoicePartial(partial, session: number, turn: turn) },
+                { [weak self] finalText in self?.handleFastVoiceFinal(finalText, session: number, turn: turn) },
+                { [weak self] error in self?.handleFastVoiceError(error, session: number, turn: turn) }
+            )
+        }
+        let configured = try FastVoiceTranscriber.makeConfigured(
+            storage: storage,
+            registry: fastVoiceTranscriptionRegistry,
+            onPartial: { [weak self] partial in self?.handleFastVoicePartial(partial, session: number, turn: turn) },
+            onFinal: { [weak self] finalText in self?.handleFastVoiceFinal(finalText, session: number, turn: turn) },
+            onError: { [weak self] error in self?.handleFastVoiceError(error, session: number, turn: turn) }
+        )
+        let provider = configured.resolution.effectiveProvider?.rawValue ?? "other"
+        fastVoiceProviderName = provider
+        return configured.transcriber
+    }
+
+    private func forwardFastVoicePCM(_ pcm: Data, session number: Int) {
+        guard session == number, fastVoiceSession == number else { return }
+        fastVoiceTranscriber?.append(pcm)
+    }
+
+    private static func isFastVoiceStop(_ text: String) -> Bool {
+        if VoiceTaskRelationClassifier.isStopUtterance(text) { return true }
+        let command = text.trimmingCharacters(in: CharacterSet(charactersIn: "。！？,.!?，").union(.whitespacesAndNewlines))
+        return ["别刷了", "別刷了", "不要刷了", "别滑了", "別滑了", "不要滑了"].contains(command)
+    }
+
+    private func interruptFastVoiceAction(source: String) {
+        guard let previous = fastVoiceExecutingTurn else { return }
+        fastVoiceExecutingTurn = nil
+        fastVoiceTask?.cancel()
+        fastVoiceTask = nil
+        fastVoiceActions?.interruptCurrentTurn()
+        pendingFastInput = nil
+        fastVoiceStatus = .listening
+        phase = .listening
+        let elapsed = max(0, Int((monotonicUptime() - fastTranscriptionStart) * 1000))
+        log.add("voice", "fast voice interrupt previous_turn=\(previous) turn=\(fastVoiceTurn) source=\(source) listen_ms=\(elapsed)")
+    }
+
+    private func handleFastVoicePartial(_ partial: String, session number: Int, turn: Int) {
+        guard session == number, fastVoiceSession == number, fastVoiceTurn == turn,
+              fastVoiceTranscriber != nil, let actions = fastVoiceActions else { return }
+        let trimmedPartial = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedPartial.rangeOfCharacter(from: .alphanumerics) != nil else { return }
+        interruptFastVoiceAction(source: "partial")
+        fastVoiceLiveCaption = trimmedPartial
+        if fastVoiceTurnPartials.last != trimmedPartial {
+            fastVoiceTurnPartialCount += 1
+            fastVoiceTurnPartials.append(trimmedPartial)
+            if fastVoiceTurnPartials.count > FastVoicePrivateTurnDiagnosticLog.maxPartialsPerTurn {
+                fastVoiceTurnPartials.removeFirst(fastVoiceTurnPartials.count - FastVoicePrivateTurnDiagnosticLog.maxPartialsPerTurn)
+            }
+        }
+        if !fastPartialLogged {
+            fastPartialLogged = true
+            fastVoiceConnectionState = "receiving"
+            let partialMs = max(0, Int((monotonicUptime() - fastTranscriptionStart) * 1000))
+            fastVoiceFirstPartialMs = partialMs
+            log.add("voice", "fast transcription first_partial_ms=\(partialMs)")
+        }
+        // Keep any in-flight prewarm running without cancelling it on each new partial token;
+        // FastVoiceActions.prewarm deduplicates and skips screen-independent app-launch prefixes.
+        guard fastVoicePrewarmTask == nil, !Self.isFastVoiceStop(trimmedPartial),
+              !["别刷", "別刷", "别滑", "別滑", "不要", "不要刷", "不要滑"].contains(trimmedPartial) else { return }
+        fastVoicePrewarmTask = Task { @MainActor [weak self, weak actions] in
+            defer {
+                if let self, self.fastVoiceSession == number, self.fastVoiceTurn == turn {
+                    self.fastVoicePrewarmTask = nil
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await actions?.prewarm(partial)
+        }
+    }
+
+    private func handleFastVoiceFinal(_ transcript: String, session number: Int, turn: Int) {
+        guard session == number, fastVoiceSession == number, fastVoiceTurn == turn,
+              fastVoiceTranscriber != nil, let actions = fastVoiceActions else { return }
+        let rawTranscript = transcript
+        let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let endpointAt = monotonicUptime()
+        let finalMs = max(0, Int((endpointAt - fastTranscriptionStart) * 1000))
+        guard cleaned.rangeOfCharacter(from: .alphanumerics) != nil else {
+            startNextFastVoiceTranscription(session: number)
+            return
+        }
+        let wasExecuting = fastVoiceExecutingTurn != nil
+        interruptFastVoiceAction(source: "final")
+        if Self.isFastVoiceStop(cleaned) {
+            if !wasExecuting { actions.interruptCurrentTurn() }
+            fastVoiceLiveCaption = nil
+            fastVoiceStatus = .listening
+            phase = .listening
+            startNextFastVoiceTranscription(session: number)
+            return
+        }
+        fastVoiceExecutingTurn = turn
+        fastVoiceLiveCaption = cleaned
+        let turnPartials = fastVoiceTurnPartials
+        let turnPartialCount = fastVoiceTurnPartialCount
+        let turnFirstPartialMs = fastVoiceFirstPartialMs
+        log.add("voice", "fast transcription final_ms=\(finalMs)")
+
+        log.add("voice", "fast voice timing turn=\(number) step=0 kind=final endpoint_ms=0")
+        fastVoiceStatus = .working
+        phase = .thinking
+
+        let providerForTurn = fastVoiceProviderName
+        if fastVoiceUsesMicrophone {
+            startNextFastVoiceTranscription(session: number)
+            guard fastVoiceSession == number else { return }
+        } else {
+            retireFastVoiceTranscriber()
+        }
+        actions.onTurnGoalResolved = { [weak self] modelGoalSent, modelRemainingGoal, fastPathKind, forceRedact in
+            guard let self, self.fastVoiceSession == number, self.fastVoiceExecutingTurn == turn else { return }
+            FastVoicePrivateTurnDiagnosticLog.record(
+                storage: self.storage,
+                session: number,
+                turn: turn,
+                provider: providerForTurn,
+                sttFinalRaw: rawTranscript,
+                sttPartials: turnPartials,
+                partialCount: turnPartialCount,
+                firstPartialMs: turnFirstPartialMs,
+                finalMs: finalMs,
+                modelGoalSent: modelGoalSent,
+                modelRemainingGoal: modelRemainingGoal,
+                fastPathKind: fastPathKind,
+                forceRedact: forceRedact
+            )
+        }
+        actions.onModelInputBuilt = { [weak self] summary in
+            guard let self, self.fastVoiceSession == number, self.fastVoiceExecutingTurn == turn else { return }
+            FastVoicePrivateTurnDiagnosticLog.recordModelInput(
+                storage: self.storage,
+                session: number,
+                turn: turn,
+                round: summary.round,
+                app: summary.app,
+                imageSent: summary.imageSent,
+                imageWidth: summary.imageWidth,
+                imageHeight: summary.imageHeight,
+                imageQuality: summary.imageQuality,
+                imageBytes: summary.imageBytes,
+                imageOmittedReason: summary.imageOmittedReason,
+                listedElementCount: summary.listedElementCount,
+                omittedElementCount: summary.omittedElementCount
+            )
+        }
+        actions.onActionTargetResolved = { [weak self] target in
+            guard let self, self.fastVoiceSession == number, self.fastVoiceExecutingTurn == turn else { return }
+            FastVoicePrivateTurnDiagnosticLog.recordActionTarget(
+                storage: self.storage,
+                session: number,
+                turn: turn,
+                round: target.round,
+                app: target.app,
+                actionKind: target.actionKind,
+                ref: target.ref,
+                point: target.point,
+                controlType: target.controlType,
+                rawLabel: target.rawLabel,
+                labelSource: target.labelSource,
+                isPasscodeOrSecureScreen: target.isPasscodeOrSecureScreen,
+                isHighRiskScreen: target.isHighRiskScreen,
+                isStaleDecisionScreen: target.isStaleDecisionScreen,
+                reason: target.reason,
+                forceRedact: target.forceRedact
+            )
+        }
+
+        fastVoiceTask = Task { @MainActor [weak self, actions] in
+            guard let self, self.fastVoiceSession == number, self.fastVoiceExecutingTurn == turn else { return }
+            var recordedFirstAction = false
+            var confirmedSteps = 0
+            let outcome = await actions.run(cleaned) { [weak self] event in
+                guard let self,
+                      self.session == number,
+                      self.fastVoiceSession == number,
+                      self.fastVoiceExecutingTurn == turn else {
+                    return
+                }
+                switch event {
+                case .stateChanged(let isTyping):
+                    self.fastVoiceStatus = isTyping ? .typing : .working
+                case .inputCommitted(let isTyping, let completedAtUptime):
+                    let input = self.pendingFastInput
+                    self.pendingFastInput = nil
+                    if let input, input.uptime == completedAtUptime, input.uptime >= endpointAt,
+                       let ms = Int(exactly: ((input.uptime - endpointAt) * 1000).rounded()) {
+                        confirmedSteps += 1
+                        self.log.add("voice", "fast voice timing turn=\(number) step=\(confirmedSteps) kind=\(input.kind) endpoint_ms=\(ms)")
+                    }
+                    if !recordedFirstAction {
+                        recordedFirstAction = true
+                        let finishedAt = completedAtUptime ?? self.monotonicUptime()
+                        let ms = max(0, Int(((finishedAt - endpointAt) * 1000).rounded()))
+                        self.lastEndpointToFirstActionMS = ms
+                        self.lastTurnMS = ms
+                        self.log.add("voice", "fast voice endpoint_to_first_action_ms=\(ms)")
+                    }
+                    self.fastVoiceStatus = isTyping ? .typing : .working
+                }
+            }
+            guard self.session == number,
+                  self.fastVoiceSession == number,
+                  self.fastVoiceExecutingTurn == turn,
+                  !Task.isCancelled else {
+                return
+            }
+            self.fastVoiceExecutingTurn = nil
+            self.fastVoiceTask = nil
+            self.pendingFastInput = nil
+            switch outcome {
+            case .completed, .dispatched, .failed:
+                guard let audio = self.fastVoiceAudio, !self.fastVoiceUsesMicrophone || audio.isRunning else {
+                    self.finishFastVoiceSession(session: number, failure: self.fastVoiceCaptureFailure)
+                    return
+                }
+                if case .failed(let reason) = outcome {
+                    self.fastVoiceLiveCaption = reason
+                } else {
+                    self.fastVoiceLiveCaption = nil
+                }
+                self.fastVoiceStatus = .listening
+                self.phase = .listening
+                if !self.fastVoiceUsesMicrophone {
+                    self.startNextFastVoiceTranscription(session: number)
+                }
+            case .needsOwnerApproval, .declined, .cancelled:
+                self.finishFastVoiceSession(session: number, failure: nil)
+            }
+        }
+    }
+
+    private func resetFastVoiceTranscription(at start: TimeInterval) {
+        fastPartialLogged = false
+        fastVoiceTurnPartials = []
+        fastVoiceTurnPartialCount = 0
+        fastVoiceFirstPartialMs = nil
+        fastTranscriptionStart = start
+    }
+
+    private func retireFastVoiceTranscriber() {
+        fastVoicePrewarmTask?.cancel()
+        fastVoicePrewarmTask = nil
+        fastVoiceConnectTask?.cancel()
+        fastVoiceConnectTask = nil
+        let previous = fastVoiceTranscriber
+        fastVoiceTranscriber = nil
+        previous?.cancel()
+        fastVoiceConnectionState = "closed"
+    }
+
+    private func startNextFastVoiceTranscription(session number: Int) {
+        guard session == number, fastVoiceSession == number,
+              let audio = fastVoiceAudio, !fastVoiceUsesMicrophone || audio.isRunning else { return }
+        let trailingPCM = fastVoiceUsesMicrophone && fastVoiceTranscriber?.backend == .soniox
+            ? fastVoiceTranscriber?.takeNextUtterancePCM() : nil
+        retireFastVoiceTranscriber()
+        fastVoiceTurn &+= 1
+        let turn = fastVoiceTurn
+        resetFastVoiceTranscription(at: monotonicUptime())
+        let next: FastVoiceTranscriber
+        do {
+            next = try makeFastVoiceTranscriber(session: number, turn: turn)
+        } catch {
+            finishFastVoiceSession(session: number, failure: fastVoiceFailure("transcription", error: error))
+            return
+        }
+
+        // Install synchronously so the next microphone callback reaches the provider's pre-connect buffer.
+        if next.backend == .soniox, let trailingPCM { next.append(trailingPCM) }
+        fastVoiceTranscriber = next
+        fastVoiceConnectTask = Task { @MainActor [weak self] in
+            guard let self, self.fastVoiceTranscriber === next, !Task.isCancelled else { return }
+            do {
+                try await self.connectFastVoiceTranscriber(next)
+            } catch {
+                self.handleFastVoiceError(error, session: number, turn: turn)
+            }
+            if self.fastVoiceTranscriber === next { self.fastVoiceConnectTask = nil }
+        }
+    }
+
+    private func handleFastVoiceError(_ error: Error, session number: Int, turn: Int) {
+        guard session == number,
+              fastVoiceSession == number,
+              fastVoiceTurn == turn,
+              fastVoiceTranscriber != nil else {
+            return
+        }
+        finishFastVoiceSession(session: number, failure: fastVoiceFailure("transcription", error: error))
+    }
+
+    private func handleFastVoiceAudioLifecycleEvent(
+        _ event: FastVoiceAudio.AudioLifecycleEvent,
+        session number: Int
+    ) {
+        guard session == number, fastVoiceSession == number else { return }
+        let activeTurn = fastVoiceExecutingTurn != nil
+        switch event {
+        case .interruptionBegan(let reason, let state):
+            let action = activeTurn ? "yield_mic_keep_turn" : "yield_mic_stop_standby"
+            log.add(
+                "voice",
+                "fast voice audio event=interruption_began reason=\(reason) otherPlaying=\(state.isOtherAudioPlaying) secondarySilenced=\(state.secondaryAudioShouldBeSilencedHint) activeTurn=\(activeTurn) action=\(action)"
+            )
+            if activeTurn {
+                retireFastVoiceTranscriber()
+                holdingMicrophone = false
+                return
+            }
+            stop(ifOwningSession: number)
+
+        case .secondaryAudioSilencedBegan(let state):
+            let action = activeTurn ? "yield_mic_keep_turn" : "yield_mic_stop_standby"
+            log.add(
+                "voice",
+                "fast voice audio event=secondary_audio_hint otherPlaying=\(state.isOtherAudioPlaying) secondarySilenced=\(state.secondaryAudioShouldBeSilencedHint) activeTurn=\(activeTurn) action=\(action)"
+            )
+            if activeTurn {
+                retireFastVoiceTranscriber()
+                holdingMicrophone = false
+                return
+            }
+            stop(ifOwningSession: number)
+
+        case .engineConfigurationChanged(let restarted, let state):
+            if restarted {
+                log.add(
+                    "voice",
+                    "fast voice audio event=engine_config_change otherPlaying=\(state.isOtherAudioPlaying) secondarySilenced=\(state.secondaryAudioShouldBeSilencedHint) activeTurn=\(activeTurn) action=restarted_keep_session"
+                )
+                return
+            }
+            let action = activeTurn ? "yield_mic_keep_turn" : "yield_mic_stop_standby"
+            log.add(
+                "voice",
+                "fast voice audio event=engine_config_change otherPlaying=\(state.isOtherAudioPlaying) secondarySilenced=\(state.secondaryAudioShouldBeSilencedHint) activeTurn=\(activeTurn) action=\(action)"
+            )
+            if activeTurn {
+                retireFastVoiceTranscriber()
+                holdingMicrophone = false
+                return
+            }
+            stop(ifOwningSession: number)
+        }
+    }
+
+    private func handleFastVoiceAudioFailure(_ error: Error, session number: Int) {
+        guard session == number, fastVoiceSession == number else { return }
+        let reason = fastVoiceFailure("capture", error: error, message: VoiceSocketFailure.microphone.localizedDescription)
+        if fastVoiceExecutingTurn != nil {
+            retireFastVoiceTranscriber()
+            fastVoiceCaptureFailure = reason
+            holdingMicrophone = false
+            return
+        }
+        finishFastVoiceSession(session: number, failure: reason)
+    }
+
+    private func finishFastVoiceSession(session number: Int, failure: String?) {
+        guard session == number else { return }
+        stopFastVoice(forSession: number)
+        if let failure, !failure.isEmpty {
+            setLost(failure, session: number)
+        } else {
+            phase = .off
+        }
+    }
+
+    private func stopFastVoice(forSession expectedSession: Int? = nil) {
+        if let expectedSession, fastVoiceSession != expectedSession {
+            return
+        }
+        let wasActive = fastVoiceStatus != nil
+            || fastVoiceAudio != nil
+            || fastVoiceTranscriber != nil
+            || fastVoiceActions != nil
+            || fastVoiceTask != nil
+            || fastVoicePrewarmTask != nil
+            || fastVoiceCancellation != nil
+            || fastVoiceSession != nil
+        guard wasActive else { return }
+        log.add("voice", "fast voice stop provider=\(fastVoiceProviderName) state=\(fastVoiceConnectionState) nonzero=\(fastVoiceAudio?.hasObservedNonZeroInput == true) \(VoiceAudioSessionSnapshot.current().summary)")
+        fastVoiceSession = nil
+        fastVoiceTurn &+= 1
+        fastVoiceUsesMicrophone = false
+        pendingFastInput = nil
+        fastVoiceExecutingTurn = nil
+        fastVoiceCancellation?.cancel()
+        fastVoiceCancellation = nil
+        retireFastVoiceTranscriber()
+        fastVoiceTask?.cancel()
+        fastVoiceTask = nil
+        fastVoiceActions?.cancel()
+        fastVoiceActions = nil
+        fastVoiceAudio?.stop()
+        fastVoiceAudio = nil
+        fastVoiceStatus = nil
+        fastVoiceLiveCaption = nil
+        fastVoiceTurnPartials = []
+        fastVoiceTurnPartialCount = 0
+        fastVoiceFirstPartialMs = nil
+        holdingMicrophone = false
+    }
+
     /// Production entry point bound to `.live` storage and the singleton `CodexVoice.shared` bridge.
     convenience init(clearTap: @escaping @MainActor (String, String?, String?) async -> TapClearance,
                      phoneTool: @escaping @MainActor (String, String, PhoneOperationCancellation?) async -> PhoneAnswer,
                      holdMicrophone: @escaping @MainActor (Bool) -> Void = { _ in },
                      readyCue: @escaping @MainActor () -> Void = { VoiceReadyCue.play() },
-                     connection: @escaping @MainActor (@escaping @MainActor ([String: Any]) -> Void, @escaping @MainActor (String) -> Void) -> VoiceConnection = { VoiceLink(onEvent: $0, onClosed: $1) },
+                     connection: (@MainActor (@escaping @MainActor ([String: Any]) -> Void, @escaping @MainActor (String) -> Void) -> VoiceConnection)? = nil,
                      time: VoiceClock = VoiceClock(),
                      openingSpeech: OpeningSpeech = .system,
                      recentAppAudio: @escaping @MainActor () async -> AppAudioContext? = { await AppAudioContext.recent() }) {

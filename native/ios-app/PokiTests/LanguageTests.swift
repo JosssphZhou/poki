@@ -7,17 +7,18 @@ import UserNotifications
 @MainActor
 final class LanguageTests: XCTestCase {
     private var preference = "system"
-    private var defaults: [String: Any] = [:]
+    private var routingSnapshot: DefaultsSnapshot?
     private let routingKeys = ["chat.provider", "chat.customURL", "chat.customModel", "custom.providers", "chat.customProvider", "chat.model.custom"]
 
     override func setUp() async throws {
         preference = AppLocalization.shared.preference
-        for key in routingKeys { defaults[key] = UserDefaults.standard.object(forKey: key) }
+        routingSnapshot = DefaultsSnapshot(keys: routingKeys)
     }
 
     override func tearDown() async throws {
         AppLocalization.shared.preference = preference
-        for key in routingKeys { UserDefaults.standard.set(defaults[key], forKey: key) }
+        routingSnapshot?.restore()
+        routingSnapshot = nil
     }
 
     func testEachDeclaredLanguageIsOfferedExactlyOnce() throws {
@@ -99,7 +100,7 @@ final class LanguageTests: XCTestCase {
     }
 
     func testComposerNavigationTitlesFollowPokiLanguageInRetainedStacks() async throws {
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        let app = TestAppFactory.makeApp()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let cases: [(AnyView, String, String, String)] = [
@@ -191,12 +192,11 @@ final class LanguageTests: XCTestCase {
         var expected = before
         expected.uiLanguage = "zh-Hant"
         XCTAssertEqual(activity.state, expected)
-        let encoded = try JSONEncoder().encode(before)
-        XCTAssertEqual(try JSONDecoder().decode(PokiState.self, from: encoded), before)
+        XCTAssertEqual(try TestJSON.roundTrip(before), before)
     }
 
     func testUntouchedIntroductionUpdatesWithoutReplacingEntriesOrSession() {
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        let app = TestAppFactory.makeApp()
         let chat = ChatModel(app: app)
         AppLocalization.shared.preference = "en"
         chat.newConversation()
@@ -216,7 +216,7 @@ final class LanguageTests: XCTestCase {
         ModelKeys.customURL = "http://127.0.0.1:\(server.port)/v1"
         ModelKeys.customModel = "fake-model"
         ModelKeys.selectedProvider = .custom
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        let app = TestAppFactory.makeApp()
         app.inProcessReadyForProbe()
         let chat = ChatModel(app: app, kind: .handoff, requester: "Test agent")
         let identity = chat.sessionID

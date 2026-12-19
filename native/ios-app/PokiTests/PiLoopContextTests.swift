@@ -224,6 +224,136 @@ final class PiLoopContextTests: XCTestCase {
         XCTAssertEqual(try canonical(Array(requests[1].prefix(requests[0].count))), try canonical(requests[0]))
     }
 
+    func testRouterFlashOverridesThinkingAndPreservesToolAndProviderConstraints() async throws {
+        let base = PayloadSnapshot(json: #"{"stream":true,"tools":[{}],"reasoning":{"effort":"low","enabled":true},"provider":{"allow_fallbacks":false}}"#)
+        let options = PiLoop.routerFlashOptions(SimpleStreamOptions(), provider: .openrouter, id: "deepseek/deepseek-v4.1-flash")
+        let transform = try XCTUnwrap(options.onPayload)
+        let result = try await transform(base)
+        let body = try XCTUnwrap(result)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.json.utf8)) as? [String: Any])
+        let reasoning = try XCTUnwrap(object["reasoning"] as? [String: Any])
+        XCTAssertEqual(reasoning["effort"] as? String, "none")
+        XCTAssertEqual(reasoning["exclude"] as? Bool, true)
+        XCTAssertNil(reasoning["enabled"])
+        let routing = try XCTUnwrap(object["provider"] as? [String: Any])
+        XCTAssertEqual(routing["sort"] as? String, "latency")
+        XCTAssertEqual(routing["allow_fallbacks"] as? Bool, false)
+        XCTAssertEqual(object["stream"] as? Bool, true)
+        XCTAssertEqual((object["tools"] as? [Any])?.count, 1)
+        XCTAssertNil(PiLoop.routerFlashOptions(SimpleStreamOptions(), provider: .custom, id: "deepseek/deepseek-v4.1-flash").onPayload)
+        XCTAssertNil(PiLoop.routerFlashOptions(SimpleStreamOptions(), provider: .openrouter, id: "other").onPayload)
+    }
+
+    func testGoogleRequestOptionsInjectLowMediaResolutionAndDisableIncludeThoughts() throws {
+        let baseJSON = #"{"contents":[],"generationConfig":{"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"LOW"}}}"#
+        let base = PayloadSnapshot(json: baseJSON)
+
+        let standard = PiLoop.applyGoogleRequestOptions(base, options: .standard)
+        XCTAssertEqual(standard.json, baseJSON, "standard chat options must leave Google payload untouched")
+
+        let voiceOpts = PiLoop.RequestOptions(
+            thinkingLevel: .low,
+            maxToolResultImages: 1,
+            googleMediaResolution: .low,
+            includeThoughts: false
+        )
+        let transformed = PiLoop.applyGoogleRequestOptions(base, options: voiceOpts)
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(transformed.json.utf8)) as? [String: Any])
+        let gen = try XCTUnwrap(parsed["generationConfig"] as? [String: Any])
+        let thinking = try XCTUnwrap(gen["thinkingConfig"] as? [String: Any])
+        XCTAssertEqual(gen["mediaResolution"] as? String, "MEDIA_RESOLUTION_LOW")
+        XCTAssertEqual(thinking["includeThoughts"] as? Bool, false)
+        XCTAssertEqual(thinking["thinkingLevel"] as? String, "LOW", "thinkingLevel uppercase enum casing must be preserved")
+
+        // Image-only older tool result gets a placeholder text when its screenshot is stripped.
+        let imageOnly = ToolResultMessage(
+            toolCallId: "c1", toolName: "look",
+            content: [.image(ImageContent(data: "img1", mimeType: "image/jpeg"))],
+            details: nil, isError: false
+        )
+        let latest = ToolResultMessage(
+            toolCallId: "c2", toolName: "look",
+            content: [.text(TextContent(text: "Current page")), .image(ImageContent(data: "img2", mimeType: "image/jpeg"))],
+            details: nil, isError: false
+        )
+        let limited = PiLoop.limitingToolResultImages([.toolResult(imageOnly), .toolResult(latest)], maxImages: 1)
+        guard case .toolResult(let firstOut) = limited[0],
+              case .toolResult(let secondOut) = limited[1] else {
+            return XCTFail("expected two tool results")
+        }
+        XCTAssertEqual(firstOut.content.count, 1)
+        if case .text(let placeholder) = firstOut.content[0] {
+            XCTAssertTrue(placeholder.text.contains("Older screenshot omitted"), placeholder.text)
+        } else {
+            XCTFail("expected placeholder text for stripped image-only tool result")
+        }
+        XCTAssertTrue(secondOut.content.contains { if case .image(let img) = $0 { return img.data == "img2" }; return false })
+    }
+
+    @MainActor
+    func testOpenAITerraOptimizationNormalizesReasoningCacheKeyAndOpenRouterSessionHeader() async throws {
+        // 1. OpenAIClient fast-model vs reasoning-model configuration & stable prompt_cache_key.
+        let terraClient = OpenAIClient(key: "sk-test", model: "gpt-6.1-terra", sessionID: "sess-terra-1")
+        terraClient.say("Open Settings")
+        terraClient.answer(
+            ToolCall(id: "c1", name: "look", arguments: "{}"),
+            PokiCore.ToolAnswer(text: "app: Settings\nscreen: 402x874 pt", jpeg: Data([0xFF, 0xD8, 0xFF, 0xD9]), isError: false)
+        )
+        let terraBody = terraClient.requestBody(instructions: "Be concise.", tools: [])
+        XCTAssertEqual((terraBody["reasoning"] as? [String: Any])?["effort"] as? String, "none")
+        XCTAssertEqual(terraBody["max_output_tokens"] as? Int, 4096)
+        XCTAssertEqual(terraBody["prompt_cache_key"] as? String, "sess-terra-1")
+        XCTAssertNil(terraBody["include"])
+        XCTAssertEqual(terraClient.requestHeaders()["session-id"], "sess-terra-1")
+        let inputItems = try XCTUnwrap(terraBody["input"] as? [[String: Any]])
+        let toolOutputs = try XCTUnwrap(inputItems.last?["output"] as? [[String: Any]])
+        let imagePart = try XCTUnwrap(toolOutputs.first { ($0["type"] as? String) == "input_image" })
+        XCTAssertEqual(imagePart["detail"] as? String, "auto")
+
+        let solClient = OpenAIClient(key: "sk-test", model: "gpt-6.2-sol", sessionID: "sess-sol-1")
+        let solBody = solClient.requestBody(instructions: "Be concise.", tools: [])
+        XCTAssertEqual((solBody["reasoning"] as? [String: Any])?["effort"] as? String, "low")
+        XCTAssertEqual(solBody["max_output_tokens"] as? Int, 16000)
+        XCTAssertEqual(solBody["include"] as? [String], ["reasoning.encrypted_content"])
+        XCTAssertEqual(solBody["prompt_cache_key"] as? String, "sess-sol-1")
+
+        // 2. PiLoop default thinking level & Codex payload normalization when thinking is .off.
+        let codexTerra = Model(
+            id: "gpt-6.1-terra", name: "GPT-6.1 Terra", api: .openAICodexResponses,
+            provider: "openai-codex", baseUrl: "https://chatgpt.com/backend-api",
+            reasoning: true, input: [.text, .image],
+            cost: ModelCost(input: 0, output: 0, cacheRead: 0, cacheWrite: 0),
+            contextWindow: 200_000, maxTokens: 16_000
+        )
+        XCTAssertEqual(PiLoop.RequestOptions.standard.resolvedThinkingLevel(for: codexTerra), .off)
+        XCTAssertEqual(PiLoop.RequestOptions(thinkingLevel: .low).resolvedThinkingLevel(for: codexTerra), .low)
+
+        let normalized = PiLoop.openAITerraOffOptions(
+            SimpleStreamOptions(),
+            provider: .chatgpt,
+            model: codexTerra,
+            thinkingLevel: .off
+        )
+        let transform = try XCTUnwrap(normalized.onPayload)
+        let codexRaw = PayloadSnapshot(json: #"{"model":"gpt-6.1-terra","reasoning":{"effort":"medium","summary":"auto"},"include":["reasoning.encrypted_content"],"input":[{"role":"user","content":"hi"},{"type":"configuration_update","configuration":{"reasoning":{"effort":"none"}}}]}"#)
+        let codexResult = try await transform(codexRaw)
+        let updated = try XCTUnwrap(codexResult)
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(updated.json.utf8)) as? [String: Any])
+        let reasoning = try XCTUnwrap(parsed["reasoning"] as? [String: Any])
+        XCTAssertEqual(reasoning["effort"] as? String, "none")
+        XCTAssertNil(reasoning["summary"])
+        XCTAssertNil(parsed["include"])
+        let cleanedInput = try XCTUnwrap(parsed["input"] as? [[String: Any]])
+        XCTAssertEqual(cleanedInput.count, 1)
+        XCTAssertEqual(cleanedInput.first?["role"] as? String, "user")
+
+        // 3. OpenRouter sticky session header is attached without changing sessionCacheKey policy.
+        XCTAssertNil(PiLoop.sessionCacheKey(for: .openrouter, model: codexTerra, sessionID: "or-sess-9"))
+        let headers = PiLoop.openRouterSessionHeaders(provider: .openrouter, sessionID: "or-sess-9", headers: ["x-existing": "1"])
+        XCTAssertEqual(headers?["x-session-id"], "or-sess-9")
+        XCTAssertEqual(headers?["x-existing"], "1")
+    }
+
     private func fixtureModel(on server: FakeCompletions, provider: String = "poki-custom") -> Model {
         Model(id: "context-fixture", name: "Context fixture", api: .openAICompletions,
               provider: provider, baseUrl: "http://127.0.0.1:\(server.port)/v1",

@@ -370,7 +370,7 @@ private struct TaskCardSkillLine: View {
         let stops = TaskCardSkillRainbow.stops(onBlue: onBlue, colorScheme: colorScheme)
         Group {
             if let started = flowStartedAt, !reduceMotion {
-                TimelineView(.animation) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
                     let elapsed = context.date.timeIntervalSince(started)
                     let progress = min(max(elapsed / TaskCardSkillRainbow.flowDuration, 0), 1)
                     skillLabel(stops: stops, flowing: progress < 1, progress: CGFloat(progress))

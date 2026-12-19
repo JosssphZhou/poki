@@ -9,6 +9,7 @@
 #import <unistd.h>
 #import <sys/utsname.h>
 #import <UIKit/UIKit.h>
+#import <ImageIO/ImageIO.h>
 #import <Vision/Vision.h>
 
 @interface NSObject (PKObservedPrivateAPI)
@@ -73,18 +74,47 @@ static NSString *PKTypeName(long long type) {
     return type >= 0 && type < (long long)names.count ? names[type] : @"Other";
 }
 
+@implementation PKElementNode
+@end
+
 static NSString *PKEscape(NSString *s) {
-    NSMutableString *out = [NSMutableString stringWithCapacity:s.length];
-    [s enumerateSubstringsInRange:NSMakeRange(0, s.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *c, NSRange r, NSRange e, BOOL *stop) {
-        if ([c isEqualToString:@"&"]) [out appendString:@"&amp;"];
-        else if ([c isEqualToString:@"<"]) [out appendString:@"&lt;"];
-        else if ([c isEqualToString:@">"]) [out appendString:@"&gt;"];
-        else if ([c isEqualToString:@"\""]) [out appendString:@"&quot;"];
-        else if ([c isEqualToString:@"\n"]) [out appendString:@"&#10;"];
-        else if (c.length == 1 && [c characterAtIndex:0] < 0x20) {}
-        else [out appendString:c];
-    }];
-    return out;
+    NSUInteger len = s.length;
+    if (len == 0) return @"";
+    unichar stackBuf[256];
+    unichar *chars = len <= 256 ? stackBuf : (unichar *)malloc(len * sizeof(unichar));
+    if (!chars) return @"";
+    [s getCharacters:chars range:NSMakeRange(0, len)];
+    NSMutableString *out = nil;
+    NSUInteger chunkStart = 0;
+    for (NSUInteger i = 0; i < len; i++) {
+        unichar c = chars[i];
+        NSString *rep = nil;
+        BOOL drop = NO;
+        if (c == '&') rep = @"&amp;";
+        else if (c == '<') rep = @"&lt;";
+        else if (c == '>') rep = @"&gt;";
+        else if (c == '"') rep = @"&quot;";
+        else if (c == '\n') rep = @"&#10;";
+        else if (c < 0x20) drop = YES;
+        else continue;
+        if (!out) out = [NSMutableString stringWithCapacity:len + 16];
+        if (i > chunkStart) {
+            [out appendString:[NSString stringWithCharacters:chars + chunkStart length:i - chunkStart]];
+        }
+        if (!drop) [out appendString:rep];
+        chunkStart = i + 1;
+    }
+    NSString *result;
+    if (!out) {
+        result = s;
+    } else {
+        if (chunkStart < len) {
+            [out appendString:[NSString stringWithCharacters:chars + chunkStart length:len - chunkStart]];
+        }
+        result = out;
+    }
+    if (chars != stackBuf) free(chars);
+    return result;
 }
 
 static NSString *PKText(id value) {
@@ -127,19 +157,48 @@ static NSString *PKUnresponsive(int pid, NSTimeInterval seconds) {
     if (pid <= 0) return [NSString stringWithFormat:@"accessibility_unresponsive: the accessibility server has not answered for %.0f s", seconds];
     return [NSString stringWithFormat:@"app_unresponsive: the app in front (pid %d) has not answered an accessibility request for %.0f s (its main thread is busy); the picture still shows the screen; the phone serves one such request at a time, so nothing more is read or touched until the app answers (at most a minute), and the tree comes back then", pid, seconds];
 }
+/// XCTest's synchronous calls (a snapshot, the active applications, a hit test, a screenshot) wait
+/// in +[XCTWaiter _synchronouslyWaitForTimeInterval:]: it runs the calling thread's run loop for up to
+/// 0.1 s, and the answer stops that run loop. A run loop with no source (every thread but the main
+/// one, where XCTest adds one itself) returns at once instead of waiting, and XCTest then sleeps the
+/// whole 0.1 s: an answer that came after 5 ms was noticed after 100 ms, and every request took a
+/// multiple of ~108 ms (the active applications 216 ms for their two requests, a 2,500-element
+/// snapshot 440 ms). With a source of its own the run loop waits, and the answer wakes it.
+static id PKAnsweredPromptly(id (^work)(void)) {
+    CFRunLoopSourceContext context = {0};
+    CFRunLoopSourceRef source = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context);
+    CFRunLoopRef loop = CFRunLoopGetCurrent();
+    if (source) CFRunLoopAddSource(loop, source, kCFRunLoopDefaultMode);
+    @try {
+        return work();
+    } @finally {
+        if (source) {
+            CFRunLoopRemoveSource(loop, source, kCFRunLoopDefaultMode);
+            CFRelease(source);
+        }
+    }
+}
+
 static id PKBounded(int pid, NSTimeInterval seconds, NSString **code, id (^work)(void)) {
     NSObject *lock = PKHungLock();
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     @synchronized (lock) {
         NSNumber *since = PKHungSince()[@(pid)];
-        if (since) { if (code) *code = PKUnresponsive(pid, now - since.doubleValue); return nil; }
+        if (since) {
+            NSTimeInterval age = now - since.doubleValue;
+            if (age < 60.0) {
+                if (code) *code = PKUnresponsive(pid, age);
+                return nil;
+            }
+            [PKHungSince() removeObjectForKey:@(pid)];
+        }
     }
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block id result = nil;
     __block BOOL finished = NO, abandoned = NO;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         id value = nil;
-        @try { value = work(); } @catch (__unused NSException *e) {}
+        @try { value = PKAnsweredPromptly(work); } @catch (__unused NSException *e) {}
         @synchronized (lock) {
             finished = YES;
             if (abandoned) {
@@ -200,15 +259,21 @@ CGRect PKPeerPane(CGRect screen, CGRect window) {
     return CGRectMake(start, CGRectGetMinY(screen), end - start, screen.size.height);
 }
 
+static BOOL PKIsDuo(void);
+
 /// Prefer the app's actual visible window. The application root can report the full display.
 static CGRect PKTargetFrame(id root, CGRect screen) {
     if (!root) return CGRectNull;
     CGRect frame = [root frame];
     if (!CGRectIsNull(PKPeerPane(screen, frame))) return frame;
     for (id child in [root children]) {
-        if ([child elementType] != 5) continue; // XCUIElementTypeWindow
-        CGRect window = [child frame];
-        if (!CGRectIsNull(PKPeerPane(screen, window))) return window;
+        BOOL window = !PKIsDuo() && [PKTypeName([child elementType]) isEqualToString:@"Window"];
+        if (!window && [child elementType] != 5) continue;
+        CGRect candidate = [child frame];
+        if (!CGRectIsNull(PKPeerPane(screen, candidate))) return candidate;
+        if (window && CGRectEqualToRect(candidate, screen) &&
+            CGSizeEqualToSize(frame.size, CGSizeMake(screen.size.height, screen.size.width)))
+            frame = candidate;
     }
     return frame;
 }
@@ -473,10 +538,11 @@ static NSArray *PKSnapshotAttributes(void) {
     return attributes;
 }
 
-/// A full tree is given 6 s (PokiCore gives up on the read at 4.5 s and asks for a smaller one once
-/// the queue is free; a slow but answering app is through by then). A one-element frame gets 3 s.
+/// A bounded snapshot is given 4 s; an unbounded full tree gets 4.5 s (PokiCore gives up on a full
+/// tree at ~2 s and degrades to a smaller tree, so a stalled AX call stops holding the pid sooner).
 static id PKRequestSnapshot(id ax, id element, NSInteger maxDepth, NSInteger maxNodes, NSString **code) {
-    return PKRequestSnapshotWithin(6, ax, element, maxDepth, maxNodes, code);
+    NSTimeInterval seconds = (maxNodes > 0 && maxNodes <= 300) ? 4.0 : 4.5;
+    return PKRequestSnapshotWithin(seconds, ax, element, maxDepth, maxNodes, code);
 }
 
 static id PKRequestSnapshotWithin(NSTimeInterval seconds, id ax, id element, NSInteger maxDepth, NSInteger maxNodes, NSString **code) {
@@ -527,8 +593,14 @@ static id PKSnapshotTreeBounded(id ax, id element, NSInteger maxDepth, NSInteger
         [depths addObject:depth];
     }
     for (NSNumber *depth in depths) {
-        id root = PKRequestSnapshot(ax, element, depth.integerValue, nodes, code);
+        NSString *attemptCode = nil;
+        id root = PKRequestSnapshot(ax, element, depth.integerValue, nodes, &attemptCode);
         if (root) { if (code) *code = nil; return root; }
+        if (code) *code = attemptCode;
+        // Stop retrying shallower depths once the target app or AX server is unresponsive.
+        if ([attemptCode hasPrefix:@"app_unresponsive"] || [attemptCode hasPrefix:@"accessibility_unresponsive"] || [attemptCode hasPrefix:@"front_app_unresponsive"]) {
+            break;
+        }
     }
     return nil;
 }
@@ -785,6 +857,7 @@ static UIImage *PKNormalizeImage(UIImage *image, PKDisplayGeometry geometry) {
     CGSize screen = geometry.bounds.size;
     CGSize size = image.size;
     if (fabs((size.width / size.height) / (screen.width / screen.height) - 1) > 0.04) {
+        if (!geometry.routesDisplay && !PKIsDuo()) return nil;
         // Some XCTest screenshots are in the fixed display orientation rather than the UI's.
         if (image.imageOrientation != UIImageOrientationUp ||
             fabs((size.height / size.width) / (screen.width / screen.height) - 1) > 0.04) return nil;
@@ -809,10 +882,34 @@ static UIImage *PKUprightImage(NSData *data, PKDisplayGeometry geometry) {
 static NSData *PKCropped(NSData *data, CGRect viewport, PKDisplayGeometry geometry, id targetScreen) {
     CGRect screen = geometry.bounds;
     if (CGRectIsEmpty(screen)) return nil;
-    UIImage *source = [UIImage imageWithData:data];
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
     BOOL fullDuo = PKIsDuo() && CGRectIsNull(geometry.peer) && CGRectEqualToRect(viewport, screen);
-    if (fullDuo && source.CGImage && CGImageGetWidth(source.CGImage) < CGImageGetHeight(source.CGImage)) {
+#else
+    BOOL fullDuo = NO;
+#endif
+    // Fast header-only passthrough when the image is already upright and covers the exact full viewport:
+    // avoids decoding 3M+ pixels into a full bitmap just to return the unchanged JPEG/PNG bytes.
+    if (!fullDuo && CGRectEqualToRect(viewport, screen) && data.length >= 16) {
+        CGImageSourceRef headerSource = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+        if (headerSource) {
+            NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(headerSource, 0, NULL));
+            CFRelease(headerSource);
+            NSNumber *pxW = props[(__bridge NSString *)kCGImagePropertyPixelWidth];
+            NSNumber *pxH = props[(__bridge NSString *)kCGImagePropertyPixelHeight];
+            NSNumber *orient = props[(__bridge NSString *)kCGImagePropertyOrientation];
+            NSInteger exifOrient = orient ? orient.integerValue : 1;
+            if (exifOrient == 1 && pxW.doubleValue > 0 && pxH.doubleValue > 0) {
+                CGFloat sx = pxW.doubleValue / screen.size.width;
+                CGFloat sy = pxH.doubleValue / screen.size.height;
+                if (fabs(sx / sy - 1) <= 0.04) {
+                    return data;
+                }
+            }
+        }
+    }
+    UIImage *source = [UIImage imageWithData:data];
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+    if ((fullDuo || !geometry.routesDisplay) && source.CGImage && CGImageGetWidth(source.CGImage) < CGImageGetHeight(source.CGImage)) {
         // On a fixed portrait raster, the EXIF quarter-turn distinguishes the two
         // landscapes even though their upright pixel dimensions are identical.
         if ((source.imageOrientation == UIImageOrientationRight && geometry.orientation != UIInterfaceOrientationLandscapeLeft) ||
@@ -843,6 +940,12 @@ static NSData *PKCropped(NSData *data, CGRect viewport, PKDisplayGeometry geomet
                                             (viewport.origin.y - screen.origin.y) * sy,
                                             viewport.size.width * sx, viewport.size.height * sy));
     if (!CGRectContainsRect(CGRectMake(0, 0, w, h), rect) || CGRectIsEmpty(rect)) return nil;
+    // Fast passthrough when the input image is already upright and covers the exact full viewport:
+    // skip redundant CGImage cropping and JPEG re-encoding.
+    if (image == source && source.imageOrientation == UIImageOrientationUp &&
+        rect.origin.x == 0 && rect.origin.y == 0 && rect.size.width == w && rect.size.height == h) {
+        return data;
+    }
     CGImageRef part = CGImageCreateWithImageInRect(image.CGImage, rect);
     if (!part) return nil;
     NSData *out = UIImageJPEGRepresentation([UIImage imageWithCGImage:part], 0.85);
@@ -1043,6 +1146,28 @@ static NSInteger PKWorkspaceAppearanceOrder(NSArray<NSData *> *current, NSArray<
 @implementation PKFrontSearch
 @end
 
+// A picture-free read can justify a tap on a returned control, never an arbitrary coordinate.
+@interface PKControlRead : NSObject
+@property (nonatomic) PKDisplayGeometry display;
+@property (nonatomic) CGRect viewport;
+@property (nonatomic, copy) NSArray<NSValue *> *frames;
+@end
+
+@implementation PKControlRead
+- (BOOL)containsTap:(NSArray<NSArray<PKTouchPoint *> *> *)fingers {
+    if (fingers.count != 1) return NO;
+    CGPoint start = fingers.firstObject.firstObject.point;
+    for (PKTouchPoint *point in fingers.firstObject)
+        if (!CGPointEqualToPoint(start, point.point)) return NO;
+    CGRect visible = CGRectIsNull(self.viewport) ? self.display.bounds : self.viewport;
+    for (NSValue *value in self.frames) {
+        CGRect frame = value.CGRectValue;
+        if (!CGRectContainsRect(frame, visible) && CGRectContainsPoint(frame, start)) return YES;
+    }
+    return NO;
+}
+@end
+
 @implementation PKInProcess {
     SRNativeSession *_sessions;
     uint64_t _accessibilityGeneration;
@@ -1050,6 +1175,12 @@ static NSInteger PKWorkspaceAppearanceOrder(NSArray<NSData *> *current, NSArray<
     /// made for that session. nil while the first session lasts, and whenever the device was rebuilt.
     id _freshAX;
     CGRect _viewport;
+    BOOL _viewportNoted;
+    uint64_t _viewportInputs;
+    PKControlRead *_controlRead;
+    BOOL _targetCapturing;
+    NSInteger _targetOrientation;
+    uint64_t _targetRevision, _targetGeneration, _targetCaptureRequest;
     PKDisplayGeometry _capturedGeometry;
     CGRect _capturedViewport;
     NSNumber *_capturedDisplay;
@@ -1643,6 +1774,7 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
 }
 
 - (PKOutcome *)touch:(NSArray<NSArray<PKTouchPoint *> *> *)fingers timeout:(double)timeout {
+    if (!PKIsDuo()) return [self touch:fingers timeout:timeout geometry:self.displayGeometry];
     return [self touch:fingers timeout:timeout geometry:(PKDisplayGeometry){CGRectNull, CGRectNull, CGSizeZero, CGAffineTransformIdentity, UIInterfaceOrientationPortrait, NO, NO, 0}];
 }
 
@@ -1669,7 +1801,7 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
                 if (!CGRectContainsPoint(frame.CGRectValue, point.point))
                     return [PKOutcome delivery:PKDeliveryNotSent code:@"outside_target_pane" detail:nil];
     }
-    [self forgetFront];
+    [self forgetFrontKeepingControls:!check];
     if (!session) {
         PKOutcome *refused;
         session = [self current:&generation outcome:&refused];
@@ -1719,6 +1851,27 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
         for (NSUInteger i = 1; i < finger.count; i++) [path moveToPoint:CGPointApplyAffineTransform(finger[i].point, geometry.toFixed) atOffset:finger[i].offset];
         [path liftUpAtOffset:finger.lastObject.offset];
         [record addPointerEventPath:path];
+    }
+    if (!check && !PKIsDuo() && !geometry.routesDisplay) {
+        PKDisplayGeometry current = self.sampleTargetDisplay;
+        CGRect viewport;
+        BOOL confirmed;
+        @synchronized (self) {
+            viewport = _viewport;
+            BOOL pictured = PKSameDisplay(geometry, _capturedGeometry) && CGRectEqualToRect(viewport, _capturedViewport);
+            confirmed = pictured || (_controlRead.frames.count && PKSameDisplay(geometry, _controlRead.display) &&
+                CGRectEqualToRect(viewport, _controlRead.viewport) && [_controlRead containsTap:fingers]);
+            if (!PKSameDisplay(geometry, current) || generation != _targetGeneration) {
+                return [PKOutcome delivery:PKDeliveryNotSent code:@"target_display_unavailable" detail:@"look again to confirm the current display"];
+            }
+        }
+        CGRect visible = CGRectIsNull(viewport) ? geometry.bounds : viewport;
+        for (NSArray<PKTouchPoint *> *finger in fingers)
+            for (PKTouchPoint *point in finger)
+                if (!CGRectContainsPoint(visible, point.point))
+                    return [PKOutcome delivery:PKDeliveryNotSent code:@"outside_target_pane" detail:nil];
+        if (!confirmed)
+            return [PKOutcome delivery:PKDeliveryNotSent code:@"target_display_unavailable" detail:@"look again to confirm the current display"];
     }
     id proxy = [session respondsToSelector:@selector(daemonProxy)] ? [session daemonProxy] : nil;
     SEL dispatch = @selector(_XCT_synthesizeEvent:implicitConfirmationInterval:completion:);
@@ -1835,7 +1988,7 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
     dispatch_semaphore_t got = dispatch_semaphore_create(0);
     __block NSData *data;
     @try {
-        [proxy _XCT_requestScreenshotOfScreenWithID:display withRect:CGRectNull uti:@"public.jpeg" compressionQuality:0.6 withReply:^(NSData *value, NSError *error) {
+        [proxy _XCT_requestScreenshotOfScreenWithID:display withRect:CGRectNull uti:@"public.jpeg" compressionQuality:0.5 withReply:^(NSData *value, NSError *error) {
             data = value; dispatch_semaphore_signal(got);
         }];
     } @catch (__unused NSException *e) { return nil; }
@@ -1852,11 +2005,25 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
 }
 
 - (nullable NSData *)screenshot:(NSString **)code refreshViewport:(BOOL)refreshViewport observation:(NSDictionary **)observation {
+    uint64_t targetRequest = 0;
     @try {
         NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
         PKWorkspace *selected = self.selectedWorkspace;
         PKDuoCompanionTask *companionTask = self.duoCompanionTask;
-        PKDisplayGeometry geometry = self.displayGeometry;
+        PKDisplayGeometry geometry = refreshViewport ? self.sampleTargetDisplay : self.displayGeometry;
+        BOOL single = !PKIsDuo() && !geometry.routesDisplay;
+        if (single) {
+            @synchronized (self) {
+                targetRequest = ++_targetCaptureRequest;
+                _targetCapturing = YES;
+                _controlRead = nil;
+                _capturedGeometry.bounds = CGRectNull;
+                if (geometry.orientation == UIInterfaceOrientationUnknown || (!refreshViewport && !_viewportNoted)) {
+                    if (code) *code = @"target_display_unavailable";
+                    return nil;
+                }
+            }
+        }
         BOOL companion = selected && (selected.leftPID == getpid() || selected.rightPID == getpid());
         if (companionTask && (CGRectIsNull(geometry.peer) || (!refreshViewport && !self.isPokiSceneVisible))) {
             if (code) *code = @"target_pane_unconfirmed";
@@ -1928,16 +2095,18 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
         SEL quality = NSSelectorFromString(@"screenshotDataForQuality:rect:error:");
         NSString *rect = @"{CGRect={CGPoint=dd}{CGSize=dd}}";
         if (!picture.length && [screen respondsToSelector:quality] && (PKMatches([screen methodSignatureForSelector:quality], "@", @[@"Q", rect, @"^@"]) || PKMatches([screen methodSignatureForSelector:quality], "@", @[@"q", rect, @"^@"]))) {
-            NSError *error = nil;
-            picture = ((NSData *(*)(id, SEL, NSUInteger, CGRect, NSError **))objc_msgSend)(screen, quality, 1, CGRectNull, &error);
+            picture = PKAnsweredPromptly(^id {
+                NSError *error = nil;
+                return ((NSData *(*)(id, SEL, NSUInteger, CGRect, NSError **))objc_msgSend)(screen, quality, 1, CGRectNull, &error);
+            });
             if (picture.length) kind = @"jpeg";
         }
-        if (!picture.length) picture = [[screen screenshot] PNGRepresentation];
+        if (!picture.length) picture = PKAnsweredPromptly(^id { return [[screen screenshot] PNGRepresentation]; });
         if (picture.length) {
             NSLog(@"PokiInProcess timing: screenshot %d ms, %lu bytes (%@)", (int)lround((NSProcessInfo.processInfo.systemUptime - started) * 1000), (unsigned long)picture.length, kind);
             // Read the crop before exposing any pixels to PokiCore. Share the target lookup with
             // the tree read; during a held request use only a previously confirmed split crop.
-            PKDisplayGeometry current = self.displayGeometry;
+            PKDisplayGeometry current = single && refreshViewport ? self.sampleTargetDisplay : self.displayGeometry;
             BOOL sameDisplay = PKSameDisplay(geometry, current);
             if (!sameDisplay && request && !selected && CGRectIsNull(geometry.peer) && CGRectIsNull(current.peer) &&
                 PKSameDuoFullPanel(geometry, current, sceneRevBefore, self.sceneDisplayGeometry.orientationRevision)) {
@@ -1946,7 +2115,7 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
             }
             if (companionTask != self.duoCompanionTask ||
                 (companionTask && !refreshViewport && !self.isPokiSceneVisible) ||
-                ((request || selected || !CGRectIsNull(geometry.peer) || !CGRectIsNull(current.peer)) &&
+                ((single || request || selected || !CGRectIsNull(geometry.peer) || !CGRectIsNull(current.peer)) &&
                  (selected != self.selectedWorkspace || !sameDisplay))) {
                 if (code) *code = @"display_changed_during_screenshot";
                 return nil;
@@ -1958,25 +2127,39 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
                 if (!workspaceFront[@"pane"]) { if (code) *code = @"target_pane_unconfirmed"; return nil; }
                 viewport = [self noteViewport:CGRectNull confirmedPane:workspaceFront[@"pane"] geometry:geometry];
             } else if (refreshViewport) {
-                NSDictionary *info = nil; id ax;
-                id element = [self sharedFront:&info ax:&ax code:NULL];
-                if (PKIsDuo() && !CGRectIsNull(geometry.peer) && !info[@"pane"]) {
-                    if (code) *code = @"target_pane_unconfirmed";
-                    return nil;
+                BOOL reuseViewport = NO;
+                if (!PKIsDuo() && CGRectIsNull(geometry.peer)) {
+                    @synchronized (self) {
+                        if (_viewportNoted && _viewportInputs == inputs) {
+                            viewport = _viewport;
+                            reuseViewport = YES;
+                        }
+                    }
                 }
-                id root = element && !info[@"pane"] ? PKRequestSnapshotWithin(1, ax, element, 1, 3, NULL) : nil;
-                CGRect target = PKTargetFrame(root, geometry.bounds);
-                viewport = [self noteViewport:target confirmedPane:info[@"pane"] geometry:geometry];
-                if (!CGRectIsNull(geometry.peer) && CGRectIsNull(viewport)) {
-                    if (code) *code = @"target_pane_unconfirmed";
-                    return nil;
+                if (!reuseViewport) {
+                    NSDictionary *info = nil; id ax;
+                    id element = [self sharedFront:&info ax:&ax code:NULL];
+                    if (PKIsDuo() && !CGRectIsNull(geometry.peer) && !info[@"pane"]) {
+                        if (code) *code = @"target_pane_unconfirmed";
+                        return nil;
+                    }
+                    id root = element && !info[@"pane"] ? PKRequestSnapshotWithin(1, ax, element, 1, 3, NULL) : nil;
+                    CGRect target = PKTargetFrame(root, geometry.bounds);
+                    viewport = [self noteViewport:target confirmedPane:info[@"pane"] geometry:geometry];
+                    if (!CGRectIsNull(geometry.peer) && CGRectIsNull(viewport)) {
+                        if (code) *code = @"target_pane_unconfirmed";
+                        return nil;
+                    }
                 }
-
             } else {
                 if (!CGRectIsNull(geometry.peer)) { if (code) *code = @"target_pane_unconfirmed"; return nil; }
                 viewport = self.viewport;
             }
-            if (CGRectIsNull(viewport) && !geometry.routesDisplay) return picture;
+            if (single && CGRectEqualToRect(viewport, CGRectZero)) {
+                if (code) *code = @"target_pane_unconfirmed";
+                return nil;
+            }
+            if (PKIsDuo() && CGRectIsNull(viewport) && !geometry.routesDisplay) return picture;
             NSData *cropped = PKCropped(picture, CGRectIsNull(viewport) ? geometry.bounds : viewport, geometry, screen);
             if (!cropped) {
                 if (code) *code = @"screenshot_does_not_match_active_display";
@@ -1989,6 +2172,16 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
                 NSLog(@"PokiInProcess: picture %.0fx%.0f px does not fit display %.0fx%.0f pt (native %.0fx%.0f px), viewport %@",
                       seen.size.width * seen.scale, seen.size.height * seen.scale, geometry.bounds.size.width, geometry.bounds.size.height,
                       geometry.nativeSize.width, geometry.nativeSize.height, NSStringFromCGRect(viewport));
+            } else if (single) {
+                @synchronized (self) {
+                    if (targetRequest != _targetCaptureRequest || inputs != _inputs ||
+                        geometry.orientationRevision != _targetRevision || !CGRectEqualToRect(viewport, _viewport)) {
+                        if (code) *code = @"display_changed_during_screenshot";
+                        return nil;
+                    }
+                    _capturedGeometry = geometry;
+                    _capturedViewport = viewport;
+                }
             } else if (geometry.routesDisplay && [screen respondsToSelector:@selector(displayID)]) {
                 if (request) {
                     if (![self refreshDuoFullScreenGeometryForSession:session generation:generation error:code]) {
@@ -2024,6 +2217,12 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
         if (code) *code = @"no_picture";
     } @catch (NSException *e) {
         if (code) *code = [NSString stringWithFormat:@"%@: %@", e.name, e.reason];
+    } @finally {
+        if (targetRequest) {
+            @synchronized (self) {
+                if (targetRequest == _targetCaptureRequest) _targetCapturing = NO;
+            }
+        }
     }
     return nil;
 }
@@ -2060,9 +2259,28 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
     }
 }
 
+/// Peek the cached front bundle id without consuming `_lastFront`.
+- (nullable NSString *)peekRecentFrontBundleID {
+    @synchronized (self) {
+        if (!_lastFront || _lastFrontGeneration != _sessions.generation) return nil;
+        if (NSProcessInfo.processInfo.systemUptime - _lastFrontAt > 1.0) return nil;
+        NSString *bundle = _lastFront[@"bundleId"];
+        return bundle.length ? bundle : nil;
+    }
+}
+
 /// Any touch, key, button or app change can change the front app: the tree read's no longer stands.
+- (void)forgetFrontKeepingControls:(BOOL)keepControls {
+    @synchronized (self) {
+        _lastFront = nil;
+        _viewportNoted = NO;
+        _inputs++;
+        if (!keepControls || !_controlRead.frames.count) _controlRead = nil;
+    }
+}
+
 - (void)forgetFront {
-    @synchronized (self) { _lastFront = nil; _inputs++; }
+    [self forgetFrontKeepingControls:NO];
 }
 
 static const NSTimeInterval PKWorkspaceFrontSeconds = 4.0;
@@ -2457,7 +2675,21 @@ static const int PKFrontKey = -1;
 // this accessor free of XCTest I/O; the read and input entry points renew the observation.
 - (PKDisplayGeometry)displayGeometry {
     PKDisplayGeometry scene = self.sceneDisplayGeometry;
-    if (!PKIsDuo() || !CGRectIsNull(scene.peer)) return scene;
+    if (!PKIsDuo()) {
+        if (scene.routesDisplay) return scene;
+        @synchronized (self) {
+            if (!_targetRevision) return scene;
+            scene.orientation = _targetOrientation;
+            scene.orientationRevision = _targetRevision;
+        }
+        CGSize size = scene.bounds.size;
+        if (UIInterfaceOrientationIsLandscape(scene.orientation) != (size.width > size.height))
+            scene.bounds.size = CGSizeMake(size.height, size.width);
+        if (!PKDuoFixedBasis(scene.bounds.size, scene.orientation, &scene.toFixed))
+            scene.orientation = UIInterfaceOrientationUnknown;
+        return scene;
+    }
+    if (!CGRectIsNull(scene.peer)) return scene;
     if ([self isPokiSceneVisible]) return PKDuoPanelForScene(scene);
     PKWorkspace *target = self.duoCompanionTask.target;
     if (target) {
@@ -2472,6 +2704,37 @@ static const int PKFrontKey = -1;
         panel.orientationRevision = scene.orientationRevision + _duoPanelRevision;
         return panel;
     }
+}
+
+// Poki's background UIScreen can stay portrait while the foreground app rotates.
+- (PKDisplayGeometry)sampleTargetDisplay {
+    PKDisplayGeometry display = self.displayGeometry;
+    if (PKIsDuo() || display.routesDisplay) return display;
+    PKOutcome *refused;
+    uint64_t generation = 0;
+    id session = [self current:&generation outcome:&refused];
+    NSInteger orientation = UIInterfaceOrientationUnknown;
+    if (PKSignature(session, @selector(getInterfaceOrientationWithReply:), "v", @[@"@?"])) {
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block NSInteger observed = UIInterfaceOrientationUnknown;
+        [session getInterfaceOrientationWithReply:^(NSInteger value, NSError *error) {
+            if (!error) observed = value;
+            dispatch_semaphore_signal(done);
+        }];
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC)) == 0)
+            orientation = observed;
+    }
+    @synchronized (self) {
+        if (_targetOrientation != orientation || _targetGeneration != generation) {
+            _targetGeneration = generation;
+            _targetOrientation = orientation;
+            _targetRevision++;
+            _capturedGeometry.bounds = CGRectNull;
+            _viewport = CGRectNull;
+            _viewportNoted = NO;
+        }
+    }
+    return self.displayGeometry;
 }
 
 - (NSString *)duoPlacement {
@@ -2661,13 +2924,24 @@ static const int PKFrontKey = -1;
         if (geometry.panePlacementKnown) next = geometry.peer;
         else if (confirmed) next = confirmed.CGRectValue;
         else if (!CGRectIsNull(PKPeerPane(screen, frame))) next = CGRectIntersection(frame, screen);
-    } else if (!PKIsDuo() && !CGRectIsEmpty(frame) && !CGRectIsInfinite(frame) &&
-        (fabs(frame.size.width - screen.size.width) > 8 || fabs(frame.size.height - screen.size.height) > 8)) {
+    } else if (!PKIsDuo()) {
+        // CGRectNull denotes a confirmed full screen. Never turn missing or rotated bounds into that.
         CGRect visible = CGRectIntersection(frame, screen);
-        if (!CGRectIsEmpty(visible)) next = visible;
+        BOOL swapped = fabs(frame.size.width - screen.size.height) <= 8 &&
+                       fabs(frame.size.height - screen.size.width) <= 8;
+        if (geometry.orientation == UIInterfaceOrientationUnknown || CGRectIsEmpty(visible) ||
+            CGRectIsInfinite(frame) || (swapped && !CGRectEqualToRect(frame, screen))) next = CGRectZero;
+        else if (!CGRectEqualToRect(visible, screen)) next = visible;
     }
     @synchronized (self) {
+        if (!PKIsDuo() && !geometry.routesDisplay && geometry.orientationRevision != _targetRevision) return CGRectZero;
         _viewport = next;
+        _viewportNoted = !CGRectEqualToRect(next, CGRectZero);
+        if (!PKIsDuo() && !_viewportNoted) {
+            _capturedGeometry.bounds = CGRectNull;
+            _controlRead = nil;
+        }
+        _viewportInputs = _inputs;
         if (!geometry.routesDisplay) _capturedDisplay = nil;
     }
     return next;
@@ -2679,6 +2953,19 @@ static const int PKFrontKey = -1;
         id element = [self front:&info ax:NULL];
         return element ? info[@"bundleId"] : nil;
     } @catch (NSException *e) { return nil; }
+}
+
+- (BOOL)isPokiFrontApp {
+    if (self.hasDuoCompanionTask) return NO;
+    // When Poki has no active or inactive foreground window scene, another app or SpringBoard is
+    // in front; skip the AX active-application and root-snapshot round trips completely.
+    if (![self isPokiSceneVisible]) return NO;
+    NSString *own = NSBundle.mainBundle.bundleIdentifier;
+    if (!own.length) return NO;
+    NSString *recent = [self peekRecentFrontBundleID];
+    if (recent.length) return [recent isEqualToString:own];
+    NSString *front = [self frontBundleID];
+    return front.length && [front isEqualToString:own];
 }
 
 - (NSDictionary<NSString *, id> *)frontApp {
@@ -2789,6 +3076,27 @@ CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSArray<NSValue *> *> 
     } @catch (__unused NSException *e) { return nil; }
 }
 
+- (PKControlRead *)beginControlRead {
+    if (PKIsDuo()) return nil;
+    PKControlRead *read = [PKControlRead new];
+    @synchronized (self) {
+        if (_targetCapturing) return nil;
+        _controlRead = read;
+    }
+    read.display = self.sampleTargetDisplay;
+    return read.display.routesDisplay ? nil : read;
+}
+
+- (void)finishControlRead:(PKControlRead *)read display:(PKDisplayGeometry)display
+                 viewport:(CGRect)viewport frames:(NSArray<NSValue *> *)frames {
+    if (!read || !frames.count || !PKSameDisplay(read.display, display)) return;
+    @synchronized (self) {
+        if (_controlRead != read || display.orientationRevision != _targetRevision) return;
+        read.viewport = viewport;
+        read.frames = frames;
+    }
+}
+
 - (nullable NSString *)sourceXML:(NSDictionary **)focused code:(NSString **)code {
     return [self sourceXML:focused maxDepth:0 maxChildren:0 code:code];
 }
@@ -2796,6 +3104,8 @@ CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSArray<NSValue *> *> 
 - (nullable NSString *)sourceXML:(NSDictionary **)focused maxDepth:(NSInteger)maxDepth maxChildren:(NSInteger)maxChildren code:(NSString **)code {
     @try {
         NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+        PKControlRead *read = [self beginControlRead];
+        NSMutableArray<NSValue *> *frames = read ? [NSMutableArray array] : nil;
         id ax;
         NSDictionary *info;
         NSString *why = nil;
@@ -2815,13 +3125,13 @@ CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSArray<NSValue *> *> 
             if (code && !*code) *code = @"no_snapshot";
             return nil;
         }
-        PKDisplayGeometry geometry = self.displayGeometry;
+        PKDisplayGeometry geometry = self.sampleTargetDisplay;
         // An application root can be in fixed display coordinates even when its children are
         // upright. On Duo the screen or confirmed pane supplies the bounds; keep child points as read.
         CGRect viewport = [self noteViewport:PKTargetFrame(root, geometry.bounds) confirmedPane:info[@"pane"] geometry:geometry];
         BOOL paneRead = !CGRectIsNull(geometry.peer) || self.selectedWorkspace != nil;
         BOOL paneLocal = [info[@"paneLocal"] boolValue];
-        if (paneRead && CGRectIsNull(viewport)) {
+        if ((paneRead && CGRectIsNull(viewport)) || CGRectEqualToRect(viewport, CGRectZero)) {
             if (code) *code = @"target_pane_unconfirmed";
             return nil;
         }
@@ -2842,7 +3152,8 @@ CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSArray<NSValue *> *> 
         weakWalk = walk = ^(id node) {
             NSString *type = [@"XCUIElementType" stringByAppendingString:PKTypeName([node elementType])];
             count++;
-            CGRect f = [node frame];
+            CGRect frame = [node frame];
+            CGRect f = frame;
             NSString *identifier = PKText([node identifier]), *label = PKText([node label]), *value = PKText([(NSObject *)node value]);
             // An empty field shows its placeholder as its value, as WebDriverAgent's source does
             // (UIKit's accessibilityValue of an empty UITextField is its placeholder; the snapshot
@@ -2855,7 +3166,8 @@ CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSArray<NSValue *> *> 
             if (name.length) [xml appendFormat:@" name=\"%@\"", PKEscape(name)];
             if (label.length) [xml appendFormat:@" label=\"%@\"", PKEscape(label)];
             if (value.length) [xml appendFormat:@" value=\"%@\"", PKEscape(value)];
-            if ([node respondsToSelector:@selector(isEnabled)] && ![node isEnabled]) [xml appendString:@" enabled=\"false\""];
+            BOOL disabled = [node respondsToSelector:@selector(isEnabled)] && ![node isEnabled];
+            if (disabled) [xml appendString:@" enabled=\"false\""];
             if (CGRectIsNull(f) || CGRectIsInfinite(f)) f = CGRectZero;
             else {
                 if (paneRead) f = CGRectIntersection(CGRectOffset(f, treeOffset, 0), clip);
@@ -2864,7 +3176,11 @@ CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSArray<NSValue *> *> 
             [xml appendFormat:@" x=\"%d\" y=\"%d\" width=\"%d\" height=\"%d\"", (int)lround(f.origin.x), (int)lround(f.origin.y), (int)lround(f.size.width), (int)lround(f.size.height)];
             // The snapshot already carries enabled and selected (PKSnapshotAttributes asks for both);
             // only the exceptions are written, so an ordinary tree grows by nothing (issue #609).
-            if (!PKSnapshotFlag(node, @"enabled", YES)) [xml appendString:@" enabled=\"false\""];
+            BOOL enabled = PKSnapshotFlag(node, @"enabled", YES);
+            if (frames && node != root && !disabled && enabled && (name.length || value.length) &&
+                ![type hasSuffix:@"Window"] && !CGRectIsEmpty(f))
+                [frames addObject:[NSValue valueWithCGRect:frame]];
+            if (!enabled) [xml appendString:@" enabled=\"false\""];
             if (PKSnapshotFlag(node, @"selected", NO)) [xml appendString:@" selected=\"true\""];
             BOOL keyboard = [node respondsToSelector:@selector(hasKeyboardFocus)] ? [node hasKeyboardFocus]
                 : [node respondsToSelector:@selector(hasFocus)] && [node hasFocus];
@@ -2888,9 +3204,199 @@ CGPoint PKWorkspaceLauncherPoint(NSDictionary<NSString *, NSArray<NSValue *> *> 
         NSLog(@"PokiInProcess timing: source %d ms (front %d, snapshot %d, xml %d), %lu elements, %lu chars",
               (int)lround((end - started) * 1000), (int)lround((frontAt - started) * 1000), (int)lround((snapshotAt - frontAt) * 1000),
               (int)lround((end - snapshotAt) * 1000), (unsigned long)count, (unsigned long)xml.length);
+        [self finishControlRead:read display:geometry viewport:viewport frames:frames];
         return xml;
     } @catch (NSException *e) {
         if (code) *code = [NSString stringWithFormat:@"%@: %@", e.name, e.reason];
+        return nil;
+    }
+}
+
+- (nullable NSArray<PKElementNode *> *)sourceSnapshot:(NSDictionary **)frontInfo
+                                              focused:(NSDictionary **)focused
+                                             maxDepth:(NSInteger)maxDepth
+                                          maxChildren:(NSInteger)maxChildren
+                                                 code:(NSString **)code {
+    @try {
+        NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+        PKControlRead *read = [self beginControlRead];
+        NSMutableArray<NSValue *> *frames = read ? [NSMutableArray array] : nil;
+        id ax;
+        NSDictionary *info;
+        NSString *why = nil;
+        id app = [self sharedFront:&info ax:&ax code:&why];
+        if (!app) { if (code) *code = why ?: @"no_front_app"; return nil; }
+        NSTimeInterval frontAt = NSProcessInfo.processInfo.systemUptime;
+        id root = PKSnapshotTreeBounded(ax, app, maxDepth, maxChildren, code);
+        if (!root) {
+            if ([info[@"bundleId"] length]) {
+                NSMutableDictionary *front = [info mutableCopy];
+                front[@"name"] = @"";
+                [self rememberFront:front];
+                if (frontInfo) *frontInfo = front;
+            }
+            if (code && !*code) *code = @"no_snapshot";
+            return nil;
+        }
+        PKDisplayGeometry geometry = self.sampleTargetDisplay;
+        CGRect viewport = [self noteViewport:PKTargetFrame(root, geometry.bounds) confirmedPane:info[@"pane"] geometry:geometry];
+        BOOL paneRead = !CGRectIsNull(geometry.peer) || self.selectedWorkspace != nil;
+        BOOL paneLocal = [info[@"paneLocal"] boolValue];
+        if ((paneRead && CGRectIsNull(viewport)) || CGRectEqualToRect(viewport, CGRectZero)) {
+            if (code) *code = @"target_pane_unconfirmed";
+            return nil;
+        }
+        CGPoint shift = CGRectIsNull(viewport) || paneLocal ? CGPointZero : viewport.origin;
+        CGRect clip = paneLocal ? (CGRect){CGPointZero, viewport.size} : viewport;
+        CGFloat treeOffset = PKCompanionTreeOffset(root, geometry, viewport);
+        NSTimeInterval snapshotAt = NSProcessInfo.processInfo.systemUptime;
+        NSString *rootLabel = PKText([root label]);
+        NSMutableDictionary *front = [info mutableCopy];
+        front[@"name"] = rootLabel ?: @"";
+        [self rememberFront:front];
+        if (frontInfo) {
+            if (!rootLabel.length) {
+                NSString *rootIdentifier = PKText([root identifier]);
+                if (rootIdentifier.length) {
+                    NSMutableDictionary *copy = [front mutableCopy];
+                    copy[@"name"] = rootIdentifier;
+                    *frontInfo = copy;
+                } else {
+                    *frontInfo = front;
+                }
+            } else {
+                *frontInfo = front;
+            }
+        }
+
+        NSMutableArray<PKElementNode *> *out = [NSMutableArray arrayWithCapacity:128];
+        __block NSInteger counter = 0;
+        __block NSDictionary *focus = nil;
+        __block void (^walk)(id, NSInteger);
+        __weak __block void (^weakWalk)(id, NSInteger);
+        weakWalk = walk = ^(id node, NSInteger depth) {
+            counter++;
+            NSInteger place = counter;
+            NSString *type = PKTypeName([node elementType]);
+            CGRect frame = [node frame];
+            CGRect f = frame;
+            if (CGRectIsNull(f) || CGRectIsInfinite(f)) f = CGRectZero;
+            else {
+                if (paneRead) f = CGRectIntersection(CGRectOffset(f, treeOffset, 0), clip);
+                f = CGRectIsNull(f) ? CGRectZero : CGRectOffset(f, -shift.x, -shift.y);
+            }
+            f = CGRectMake(lround(f.origin.x), lround(f.origin.y), lround(f.size.width), lround(f.size.height));
+            NSString *identifier = PKText([node identifier]);
+            NSString *label = PKText([node label]);
+            NSString *value = PKText([(NSObject *)node value]);
+            BOOL isField = [type hasSuffix:@"Field"] || [type isEqualToString:@"TextView"];
+            if (!value.length && isField && [node respondsToSelector:@selector(placeholderValue)]) {
+                value = PKText([node placeholderValue]);
+            }
+            BOOL enabled = !([node respondsToSelector:@selector(isEnabled)] && ![node isEnabled]) && PKSnapshotFlag(node, @"enabled", YES);
+            BOOL selected = PKSnapshotFlag(node, @"selected", NO);
+            BOOL keyboard = [node respondsToSelector:@selector(hasKeyboardFocus)] ? [node hasKeyboardFocus]
+                : [node respondsToSelector:@selector(hasFocus)] && [node hasFocus];
+            if (!focus && keyboard && (!paneRead || !CGRectIsEmpty(f)) && isField) {
+                NSMutableDictionary *field = [@{@"value": value ?: @"", @"x": @(f.origin.x), @"y": @(f.origin.y), @"width": @(f.size.width), @"height": @(f.size.height)} mutableCopy];
+                if ([node respondsToSelector:@selector(placeholderValue)]) field[@"placeholderValue"] = PKText([node placeholderValue]) ?: (id)NSNull.null;
+                focus = field;
+            }
+            PKElementNode *emitted = nil;
+            if (depth > 0 && f.size.width > 0 && f.size.height > 0) {
+                emitted = [PKElementNode new];
+                emitted.type = type;
+                NSString *name = identifier.length ? identifier : label;
+                emitted.label = label.length ? label : (name.length ? name : nil);
+                emitted.value = value.length ? value : nil;
+                emitted.identifier = name.length ? name : nil;
+                emitted.frame = f;
+                emitted.depth = depth;
+                emitted.node = place;
+                emitted.end = place;
+                emitted.enabled = enabled;
+                emitted.selected = selected;
+                [out addObject:emitted];
+                if (frames && enabled && (name.length || value.length) && ![type isEqualToString:@"Window"])
+                    [frames addObject:[NSValue valueWithCGRect:frame]];
+            }
+            NSArray *children = [node children];
+            for (id child in children) weakWalk(child, depth + 1);
+            if (emitted) emitted.end = counter;
+        };
+        walk(root, 0);
+        if (focused) *focused = focus;
+        NSTimeInterval end = NSProcessInfo.processInfo.systemUptime;
+        NSLog(@"PokiInProcess timing: sourceSnapshot %d ms (front %d, snapshot %d, walk %d), %ld elements",
+              (int)lround((end - started) * 1000), (int)lround((frontAt - started) * 1000), (int)lround((snapshotAt - frontAt) * 1000),
+              (int)lround((end - snapshotAt) * 1000), (long)out.count);
+        [self finishControlRead:read display:geometry viewport:viewport frames:frames];
+        return out;
+    } @catch (NSException *e) {
+        if (code) *code = [NSString stringWithFormat:@"%@: %@", e.name, e.reason];
+        return nil;
+    }
+}
+
+- (nullable NSDictionary<NSString *, id> *)hitCheckAtPoint:(CGPoint)point timeout:(double)timeout {
+    @try {
+        // Split View / Duo companion tasks keep full workspace validation rather than same-screen streaming.
+        if (self.selectedWorkspace != nil || self.duoCompanionTask != nil) return nil;
+        PKOutcome *refused = nil;
+        uint64_t generation = 0;
+        id session = [self current:&generation outcome:&refused];
+        if (!session) return nil;
+        id ax = [self accessibilityFor:generation];
+        if (!ax) return nil;
+        PKDisplayGeometry geometry = self.displayGeometry;
+        CGRect viewport = self.viewport;
+        CGPoint shift = CGRectIsNull(viewport) ? CGPointZero : viewport.origin;
+        CGPoint upright = CGPointMake(point.x + shift.x, point.y + shift.y);
+        CGPoint target = CGPointApplyAffineTransform(upright, geometry.toFixed);
+        double budget = MAX(0.15, MIN(timeout, 0.8));
+        id hit = nil;
+        for (NSString *name in @[@"accessibilityElementForElementAtPoint:error:", @"elementAtPoint:error:"]) {
+            SEL selector = NSSelectorFromString(name);
+            if (![ax respondsToSelector:selector]) continue;
+            hit = PKBounded(0, budget, NULL, ^id {
+                NSError *error = nil;
+                return ((PKElementAtPoint)objc_msgSend)(ax, selector, target, &error);
+            });
+            if (hit) break;
+        }
+        if (!hit) return nil;
+        int pid = PKAXPid(hit);
+        if (pid <= 0) return nil;
+        NSString *bundle = [self bundleForPID:pid session:session];
+        if (!bundle.length) return nil;
+        id snap = PKRequestSnapshotWithin(budget, ax, hit, 1, 1, NULL);
+        if (!snap) return nil;
+        NSString *type = PKTypeName([snap elementType]) ?: @"Other";
+        NSString *identifier = PKText([snap identifier]);
+        NSString *label = PKText([snap label]);
+        NSString *value = PKText([(NSObject *)snap value]);
+        NSString *name = identifier.length ? identifier : label;
+        NSString *resolvedLabel = label.length ? label : (name.length ? name : nil);
+        CGRect f = [snap frame];
+        if (CGRectIsNull(f) || CGRectIsInfinite(f)) {
+            f = CGRectZero;
+        } else if (!CGRectIsNull(viewport)) {
+            f = CGRectOffset(f, -viewport.origin.x, -viewport.origin.y);
+        }
+        BOOL enabled = !([snap respondsToSelector:@selector(isEnabled)] && ![snap isEnabled]) && PKSnapshotFlag(snap, @"enabled", YES);
+        NSMutableDictionary<NSString *, id> *out = [NSMutableDictionary dictionary];
+        out[@"bundleId"] = bundle;
+        out[@"type"] = type;
+        if (resolvedLabel.length) out[@"label"] = resolvedLabel;
+        if (value.length) out[@"value"] = value;
+        if (name.length) out[@"identifier"] = name;
+        out[@"x"] = @(lround(f.origin.x));
+        out[@"y"] = @(lround(f.origin.y));
+        out[@"width"] = @(lround(f.size.width));
+        out[@"height"] = @(lround(f.size.height));
+        out[@"enabled"] = @(enabled);
+        return out;
+    } @catch (__unused NSException *e) {
         return nil;
     }
 }
@@ -2974,13 +3480,15 @@ static NSString *PKDaemonReply(NSTimeInterval seconds, void (^send)(void (^)(NSE
     }
 
     NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 3;
+    NSTimeInterval pollWait = 0.05;
     do {
         if (task != self.duoCompanionTask || self.screenLocked || !self.isPokiSceneVisible ||
             !PKSameDisplay(display, self.displayGeometry)) break;
         NSDictionary *front = nil;
         [self front:&front ax:NULL code:NULL timeout:1];
         if ([front[@"pokiPane"] isEqualToString:pokiPane] && [front[@"bundleId"] isEqualToString:bundle]) return nil;
-        [NSThread sleepForTimeInterval:0.25];
+        [NSThread sleepForTimeInterval:pollWait];
+        pollWait = MIN(0.25, pollWait * 1.6);
     } while (NSProcessInfo.processInfo.systemUptime < deadline);
     return @"sent, no confirmation: the requested app was not verified beside Poki";
 }
@@ -3022,9 +3530,11 @@ static NSString *PKDaemonReply(NSTimeInterval seconds, void (^send)(void (^)(NSE
         }
         BOOL (^inFront)(NSTimeInterval) = ^BOOL(NSTimeInterval seconds) {
             NSDate *by = [NSDate dateWithTimeIntervalSinceNow:seconds];
+            NSTimeInterval pollWait = 0.05;
             do {
                 if ([[self frontBundleID] isEqualToString:bundle]) return YES;
-                [NSThread sleepForTimeInterval:0.25];
+                [NSThread sleepForTimeInterval:pollWait];
+                pollWait = MIN(0.25, pollWait * 1.6);
             } while ([by timeIntervalSinceNow] > 0);
             return NO;
         };
@@ -3032,8 +3542,12 @@ static NSString *PKDaemonReply(NSTimeInterval seconds, void (^send)(void (^)(NSE
         if (sent) {
             // A launch sent while the old process is still exiting is answered but starts nothing.
             NSDate *by = [NSDate dateWithTimeIntervalSinceNow:5];
-            while ([by timeIntervalSinceNow] > 0 && [[self frontBundleID] isEqualToString:bundle]) [NSThread sleepForTimeInterval:0.25];
-            [NSThread sleepForTimeInterval:0.5];
+            NSTimeInterval exitPoll = 0.05;
+            while ([by timeIntervalSinceNow] > 0 && [[self frontBundleID] isEqualToString:bundle]) {
+                [NSThread sleepForTimeInterval:exitPoll];
+                exitPoll = MIN(0.25, exitPoll * 1.6);
+            }
+            [NSThread sleepForTimeInterval:0.2];
         }
         for (int attempt = 0; attempt < 2; attempt++) {
             NSString *code = PKDaemonReply(30, ^(void (^reply)(NSError *)) {

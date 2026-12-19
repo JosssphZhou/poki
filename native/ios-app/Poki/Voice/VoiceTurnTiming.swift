@@ -25,9 +25,11 @@ enum VoiceEntryRoute: String, Equatable, Sendable {
         hasAppAudio: Bool = false,
         chatProvider: ModelProvider,
         chatGPTSignedIn: Bool,
-        rehearsing: Bool
+        rehearsing: Bool,
+        prefersDirectVoice: Bool = false
     ) -> VoiceEntryRoute? {
         if rehearsing { return .rehearsal }
+        if prefersDirectVoice, directAccount != nil, hasDirectKey { return .directEphemeralCredential }
         if usesChatGPTSubscription, microphone, !hasAppAudio { return .chatgptResponses }
         if directAccount != nil, hasDirectKey { return .directEphemeralCredential }
         if hasBridge { return .voiceBridge }
@@ -71,6 +73,7 @@ enum VoiceObservationSource: String, Equatable, Sendable {
 enum VoiceSessionTransport: String, Equatable, Sendable {
     case realtime
     case live
+    case geminiLive = "gemini_live"
     case codexLive = "codex_live"
     case dictation
     case responses
@@ -209,20 +212,16 @@ enum VoiceTurnTarget: Equatable, Sendable {
         let args = VoiceTurnTiming.parseJSONObject(arguments) ?? [:]
         switch name {
         case "open_app":
-            if let page = (args["page"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !page.isEmpty {
-                return .settingsPage(page: page)
-            }
-            let appName = ((args["app"] as? String) ?? (args["name"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let bundle = (args["bundle_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedBundle = bundle?.isEmpty == false ? bundle : appName.flatMap { VoiceTurnTiming.canonicalApp(for: $0)?.bundleID }
-            if appName?.isEmpty == false || resolvedBundle != nil {
-                return .appForeground(name: appName?.isEmpty == false ? appName : nil, bundleID: resolvedBundle)
+            if let page = VoiceTurnTiming.nonEmpty(args["page"]) { return .settingsPage(page: page) }
+            let appName = VoiceTurnTiming.nonEmpty(args["app"]) ?? VoiceTurnTiming.nonEmpty(args["name"])
+            let bundle = VoiceTurnTiming.nonEmpty(args["bundle_id"])
+            let resolvedBundle = bundle ?? appName.flatMap { VoiceTurnTiming.canonicalApp(for: $0)?.bundleID }
+            if appName != nil || resolvedBundle != nil {
+                return .appForeground(name: appName, bundleID: resolvedBundle)
             }
             return nil
         case "open_settings":
-            if let page = (args["page"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !page.isEmpty {
-                return .settingsPage(page: page)
-            }
+            if let page = VoiceTurnTiming.nonEmpty(args["page"]) { return .settingsPage(page: page) }
             return .appForeground(name: "Settings", bundleID: "com.apple.Preferences")
         case "go_home":
             return .homeScreen
@@ -231,7 +230,7 @@ enum VoiceTurnTarget: Equatable, Sendable {
             var launchedApp: String?
             var resolved: VoiceTurnTarget?
             for action in actions {
-                if let bundle = (action["launch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !bundle.isEmpty {
+                if let bundle = VoiceTurnTiming.nonEmpty(action["launch"]) {
                     launchedApp = bundle
                     resolved = .appForeground(name: VoiceTurnTiming.canonicalApp(for: bundle)?.canonicalName, bundleID: bundle)
                 }
@@ -239,14 +238,10 @@ enum VoiceTurnTarget: Equatable, Sendable {
                     launchedApp = nil
                     resolved = .homeScreen
                 }
-                if let text = (action["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-                    resolved = .screenText(expected: text, app: launchedApp)
-                }
-                if let text = (action["scroll_to"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-                    resolved = .screenText(expected: text, app: launchedApp)
-                }
-                if let text = (action["wait_until"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-                    resolved = .screenText(expected: text, app: launchedApp)
+                for key in ["type", "scroll_to", "wait_until"] {
+                    if let text = VoiceTurnTiming.nonEmpty(action[key]) {
+                        resolved = .screenText(expected: text, app: launchedApp)
+                    }
                 }
             }
             return resolved
@@ -495,31 +490,17 @@ enum VoiceTurnTiming {
 
         let args = parseJSONObject(arguments) ?? [:]
         if name == "open_app" {
-            if let page = (args["page"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !page.isEmpty {
-                return screen.appMatches(["com.apple.Preferences"])
-            }
-            let expected = [(args["app"] as? String), (args["name"] as? String), (args["bundle_id"] as? String)]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
+            if nonEmpty(args["page"]) != nil { return screen.appMatches(["com.apple.Preferences"]) }
+            let expected = [args["app"], args["name"], args["bundle_id"]].compactMap(nonEmpty)
             return !expected.isEmpty && screen.appMatches(expected)
         }
         if name == "do", let actions = args["actions"] as? [[String: Any]] {
             for action in actions {
-                if let bundle = (action["launch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !bundle.isEmpty,
-                   screen.appMatches([bundle]) {
-                    return true
-                }
+                if let bundle = nonEmpty(action["launch"]), screen.appMatches([bundle]) { return true }
                 if let button = action["button"] as? String, button.lowercased() == "home",
-                   screen.appMatches(["com.apple.springboard"]) {
-                    return true
-                }
-                if action["scroll_to"] != nil, screen.hasFoundByScrollTo {
-                    return true
-                }
-                if let typed = (action["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !typed.isEmpty,
-                   matchesExpectedText(in: screen, expected: typed) {
-                    return true
-                }
+                   screen.appMatches(["com.apple.springboard"]) { return true }
+                if action["scroll_to"] != nil, screen.hasFoundByScrollTo { return true }
+                if let typed = nonEmpty(action["type"]), matchesExpectedText(in: screen, expected: typed) { return true }
             }
         }
         return false
@@ -545,9 +526,7 @@ enum VoiceTurnTiming {
 
         if case .deviceInfo = target {
             guard name == "get_ios_version", let json = parseJSONObject(output) else { return false }
-            let version = (json["ios_version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let model = (json["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return !version.isEmpty || !model.isEmpty
+            return nonEmpty(json["ios_version"]) != nil || nonEmpty(json["model"]) != nil
         }
 
         let screen = parsePhoneScreen(output)
@@ -702,36 +681,29 @@ enum VoiceTurnTiming {
         return appAliases.first { $0.tokens.contains(norm) }
     }
 
+    static func nonEmpty(_ value: Any?) -> String? {
+        guard let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
+
     static func mentionedApp(in normalizedUtterance: String) -> AppAlias? {
-        for alias in appAliases {
-            for token in alias.tokens {
-                if token.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == " ") }) {
-                    let escaped = NSRegularExpression.escapedPattern(for: token)
-                    if normalizedUtterance.range(of: "(?:^|[^a-z0-9])\(escaped)(?:$|[^a-z0-9])", options: .regularExpression) != nil {
-                        return alias
-                    }
-                } else if normalizedUtterance.contains(token) {
-                    return alias
-                }
-            }
+        appAliases.first { alias in
+            alias.tokens.contains { matchesToken($0, in: normalizedUtterance, asciiExtras: ". ") }
         }
-        return nil
     }
 
     static func mentionedSettingsPage(in normalizedUtterance: String) -> String? {
-        for entry in settingsPageAliases {
-            for title in entry.titles {
-                if title.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == " " || $0 == "-" || $0 == "&") }) {
-                    let escaped = NSRegularExpression.escapedPattern(for: title)
-                    if normalizedUtterance.range(of: "(?:^|[^a-z0-9])\(escaped)(?:$|[^a-z0-9])", options: .regularExpression) != nil {
-                        return entry.page
-                    }
-                } else if normalizedUtterance.contains(title) {
-                    return entry.page
-                }
-            }
+        settingsPageAliases.first { entry in
+            entry.titles.contains { matchesToken($0, in: normalizedUtterance, asciiExtras: " -&") }
+        }?.page
+    }
+
+    private static func matchesToken(_ token: String, in normalizedUtterance: String, asciiExtras: String) -> Bool {
+        if token.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || asciiExtras.contains($0)) }) {
+            let escaped = NSRegularExpression.escapedPattern(for: token)
+            return normalizedUtterance.range(of: "(?:^|[^a-z0-9])\(escaped)(?:$|[^a-z0-9])", options: .regularExpression) != nil
         }
-        return nil
+        return normalizedUtterance.contains(token)
     }
 
     static func appMatches(observed: [String], expected: [String]) -> Bool {

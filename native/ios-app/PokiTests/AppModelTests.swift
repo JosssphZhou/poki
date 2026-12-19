@@ -19,10 +19,22 @@ final class FakeAutomation: InProcessAutomation, @unchecked Sendable {
     private let lock = NSLock()
     private var open = false
     var isOpen: Bool { lock.withLock { open } }
+    private var screenLocked = false
+    var isScreenLocked: Bool { lock.withLock { screenLocked } }
+    func lockScreen() { lock.withLock { screenLocked = true } }
+    func submitUnlockPasscode(_ passcode: String, timeout: TimeInterval, allowed: @escaping () -> Bool) -> PKUnlockResult {
+        guard allowed() else { return .unavailable }
+        return lock.withLock {
+            guard open, screenLocked else { return .unavailable }
+            screenLocked = false
+            return .unlocked
+        }
+    }
     private var gate: DispatchSemaphore?
     private var heldOpenStarted = false
     private var answer: [String: Any]?
     var onPrepare: (@Sendable () -> Void)?
+    var onClose: (@Sendable () -> Void)?
     var openingDelay: TimeInterval = 0
     private var requested: TimeInterval = 0
     private var ready: TimeInterval = 0
@@ -54,7 +66,12 @@ final class FakeAutomation: InProcessAutomation, @unchecked Sendable {
         }
     }
     func close() -> [String: Any] {
-        lock.withLock { defer { if open { closeCalls += 1 }; open = false; paused = false }; return ["closed": open, "generation": 1, "seconds": 0.0] }
+        let result: [String: Any] = lock.withLock {
+            defer { if open { closeCalls += 1 }; open = false; paused = false }
+            return ["closed": open, "generation": 1, "seconds": 0.0]
+        }
+        onClose?()
+        return result
     }
     /// Automation Mode off with the session kept, as iOS does it: the session stays open until the next prepare turns it on.
     func pauseAutomation() -> [String: Any] {
@@ -115,6 +132,17 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(activity.state.handoff?.id, "current")
         XCTAssertEqual(activity.state.phase, .handoff)
         XCTAssertEqual(activity.state.headline, "Your turn")
+    }
+
+    func testVoiceShortcutGreetingsInBothChineseCatalogs() throws {
+        for language in ["zh-Hans", "zh-Hant"] {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(path: path))
+            for (phrase, greeting) in [("Hi", "嗨"), ("Hey", "嘿")] {
+                let key = phrase + " ${applicationName}"
+                XCTAssertEqual(bundle.localizedString(forKey: key, value: nil, table: "AppShortcuts"), greeting + "${applicationName}")
+            }
+        }
     }
 
     func testDarwinMailboxDeliveryStopsWhenSubscriptionIsReleased() async {
@@ -483,6 +511,32 @@ final class ApprovalDefaultTests: XCTestCase {
         let core = LiveCore(host: AppCoreHost(), transport: URLSessionTransport())
         let tap = await core.clearTap(on: "Send", inApp: "com.apple.MobileSMS", named: "Messages", waiting: 0.2)
         XCTAssertEqual(tap, .clear)
+    }
+
+    func testActivityLogKeepsOwnerDecisionAfterApprovalModeChanges() async throws {
+        let language = AppLocalization.shared.preference
+        AppLocalization.shared.preference = "en"
+        defer { AppLocalization.shared.preference = language }
+        let app = TestAppFactory.makeApp(automation: FakeAutomation())
+        let cases: [(Bool?, String)] = [
+            (false, "You did not allow it"),
+            (nil, "Ran out before an answer"),
+            (true, "You allowed it")
+        ]
+        for (decision, expected) in cases {
+            app.approvalMode = .confirm
+            let id = UUID().uuidString
+            let approval = PendingApproval(id: id, app: "Messages", summary: "Send \(id)",
+                                           reason: "sending a message (send)", expires: .distantFuture)
+            app.handle(.approvalRequested(approval))
+            XCTAssertEqual(app.approvals.first?.id, id)
+            app.approvalMode = .off
+            app.handle(.approvalEnded(id: id, approved: decision))
+            let entry = try XCTUnwrap(ActionLog.shared.entries.last { $0.text == approval.summary })
+            XCTAssertEqual(entry.kind, .approval)
+            XCTAssertEqual(entry.ok, decision == true)
+            XCTAssertEqual(entry.detail, expected)
+        }
     }
 
     func testPaymentsAndDeletionsAlwaysRequireTheOwner() async {
@@ -1192,9 +1246,12 @@ final class InProcessPasscodeTests: XCTestCase {
         session.setAuthorizationWait(4)
         model.checkIdle(now: Date().addingTimeInterval(6))
         XCTAssertTrue(model.passcodeHint, "Poki's home asks the owner for the passcode")
-        let waiting = model.host.currentRunner.describe
-        XCTAssertTrue(waiting.contains("owner to allow UI automation"), waiting)
-        XCTAssertTrue(waiting.contains("Live Activity asks them"), waiting)
+        let waiting = model.host.currentRunner
+        guard case .awaitingAutomationAuthorization(let detail) = waiting else {
+            return XCTFail(waiting.describe)
+        }
+        XCTAssertTrue(detail.contains("owner to allow UI automation"), detail)
+        XCTAssertTrue(waiting.describe.contains("Live Activity asks them"), waiting.describe)
         try await captureSessionState("passcode")
         session.answer(["ok": false, "code": "com.apple.dt.XCTest.XCTFuture 1000", "detail": "Timed out while enabling automation mode.", "seconds": 60.0])
         await waitFor("iOS gave up on the passcode") { !self.model.passcodeHint && !self.model.host.currentRunner.describe.hasPrefix("starting") }
@@ -1270,6 +1327,45 @@ final class InProcessPasscodeTests: XCTestCase {
         XCTAssertTrue(model.hasOpenInProcessSession)
     }
 
+    func testBackgroundStandbyReleasesOnlyTheLocalSessionAndRestoresOnReturn() {
+        model.setRelayEnabled(false)
+        model.wentToBackground()
+        model.checkIdle()
+        XCTAssertTrue(model.background.isOn)
+        model.checkIdle(now: Date().addingTimeInterval(30))
+        XCTAssertTrue(model.sessionOn)
+        XCTAssertFalse(model.background.isOn)
+        model.becameActive()
+        XCTAssertTrue(model.background.isOn)
+    }
+
+    func testBackgroundStandbyProtectsRelayHistoryAndTask() async {
+        model.wentToBackground()
+        model.checkIdle(now: Date().addingTimeInterval(30))
+        XCTAssertTrue(model.background.isOn)
+        model.setRelayEnabled(false)
+        model.background.holdForHistory()
+        model.checkIdle(now: Date().addingTimeInterval(30))
+        XCTAssertTrue(model.background.isOn)
+        model.background.releaseHistory()
+        await model.chatTaskBegan()
+        model.checkIdle(now: Date().addingTimeInterval(30))
+        XCTAssertTrue(model.background.isOn)
+        model.chatTaskEnded(reply: nil, session: "test", acted: false)
+    }
+
+    func testBackgroundTaskResumesRestingSessionWithoutForegrounding() async {
+        model.setRelayEnabled(false)
+        model.wentToBackground()
+        model.checkIdle(now: Date().addingTimeInterval(30))
+        XCTAssertFalse(model.background.isOn)
+        await model.chatTaskBegan()
+        XCTAssertTrue(model.background.isOn)
+        model.checkIdle(now: Date().addingTimeInterval(120))
+        XCTAssertTrue(model.background.isOn)
+        model.chatTaskEnded(reply: nil, session: "test", acted: false)
+    }
+
     func testSessionStaysOpenDuringTaskAndClosesAfterIdle() async {
         let saved = model.idleStopSeconds
         model.idleStopSeconds = 60
@@ -1327,6 +1423,25 @@ final class InProcessPasscodeTests: XCTestCase {
             await lookForTheNextTask()
             XCTAssertTrue(session.isOpen && model.hasOpenInProcessSession, "iOS \(system): the next task opens automation again")
         }
+    }
+
+    /// An open that iOS still holds must not keep the owner's Stop from finishing.
+    func testStopFinishesWhenAnOvertakenOpenNeverAnswersInTime() async {
+        useSystem(27)
+        await prepareWithoutPhoneTask()
+        session.holdNextOpen()
+        model.wakeRunner()
+        await waitFor("the open is under way") { self.session.isHoldingOpen }
+        let closesBefore = model.lastInProcessClose?.number ?? 0
+        model.pauseRunner(byOwner: true)
+
+        // The open is still held: Stop must report its close anyway.
+        await waitFor("the stop closed without the open") { (self.model.lastInProcessClose?.number ?? 0) > closesBefore }
+        XCTAssertTrue(session.isHoldingOpen, "The open must still be waiting for this test to mean anything")
+
+        session.answer(nil)
+        await waitFor("the session the late open left on is closed") { !self.session.isOpen }
+        XCTAssertFalse(model.hasOpenInProcessSession)
     }
 
     /// The owner's Stop during an open: the session that opens after it closes on every iOS.
@@ -1730,6 +1845,38 @@ final class InProcessPasscodeTests: XCTestCase {
         XCTAssertTrue(stateLock.withLock { activated.isEmpty })
     }
 
+    func testOnlyFirstBackgroundOpenDirectsTheOwnerToPoki() async {
+        let first = InProcessSession.failed(code: "open_poki_first", detail: "automation needs the owner")
+        let blocked = TalkState.failed("runner: \(first.agentState.describe)\nNothing was sent.")
+        let other = InProcessSession.failed(code: "session_failed", detail: "open_poki_first")
+        let failure = TalkState.failed("runner: \(other.agentState.describe)")
+        await withLocalization("zh-Hans") {
+            XCTAssertEqual(blocked.word, "请先打开 Poki")
+            XCTAssertEqual(blocked.reason, "开机后需要在 Poki 前台发起一次操作并按系统提示允许")
+            let notices = NoticeQueue()
+            var opened = false
+            notices.postVoiceFailure(blocked, openPoki: { opened = true }, retry: { XCTFail("Must not restart voice") })
+            XCTAssertEqual(notices.current?.actionTitle, "打开 Poki")
+            if let notice = notices.current { notices.act(notice.id) }
+            XCTAssertTrue(opened)
+
+            let activity = ActivityController()
+            activity.showVoice(.working)
+            activity.showOpenPokiFirst()
+            let face = activity.state.face
+            XCTAssertEqual(face.content, blocked.word)
+            XCTAssertEqual(face.subtitle, blocked.reason)
+            XCTAssertEqual(face.bottom, .openPoki)
+            XCTAssertEqual(face.link.absoluteString, "poki://chat")
+            XCTAssertFalse(face.shieldsTaps)
+
+            notices.postVoiceFailure(failure, openPoki: { XCTFail("Unexpected open") }, retry: {})
+            XCTAssertEqual(notices.current?.actionTitle, "重试")
+            XCTAssertEqual(failure.word, "出现错误")
+            XCTAssertEqual(failure.reason, "runner: \(other.agentState.describe)")
+        }
+    }
+
     /// Talk Here starts a relaunched Poki in the background. On iOS 27 its first open asks for no
     /// passcode while the boot's allowance lasts, so it opens there instead of telling the owner to open
     /// Poki; an allowance from another boot, or older than 8 hours, still waits for Poki in front.
@@ -1802,6 +1949,29 @@ final class InProcessPasscodeTests: XCTestCase {
                 XCTAssertEqual(session.closes, closes)
             }
         }
+    }
+
+    func testRepeatingVoiceShortcutStopsAutomationInsteadOfWaitingForIdleReturn() async throws {
+        let defaults = UserDefaults.standard
+        let keys = ["pokiTalkRehearsal", FastVoiceSettings.enabledKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        defaults.set("1", forKey: keys[0])
+        defaults.set(true, forKey: keys[1])
+        await openSessionForATask()
+        model.wentToBackground()
+        let chat = ChatModel(app: model)
+        try await withIsolatedAskPoki(app: model, chat: chat) {
+            await self.model.voice.start(microphone: false)
+            XCTAssertTrue(self.model.voice.isOn)
+            _ = try await TalkHereIntent().perform()
+            XCTAssertFalse(self.model.voice.isOn)
+            await self.waitFor("a second shortcut press stands by before the idle timeout") {
+                self.model.runnerPaused && !self.session.isOpen
+            }
+        }
+        model.checkIdle(now: Date().addingTimeInterval(Double(model.idleStopSeconds) + 60))
+        XCTAssertTrue(model.runnerPaused)
     }
 
     /// Stop on the Live Activity during a talk: the talk stops with the steps, not only the steps, and
@@ -1926,6 +2096,75 @@ final class InProcessPasscodeTests: XCTestCase {
         XCTAssertEqual(session.pauses, 0)
     }
 
+    func testStopClosesAutomationThatOpensAfterTheFirstClose() async {
+        await prepareWithoutPhoneTask()
+        session.holdNextOpen()
+        model.wakeRunner()
+        await waitFor("an automation open is under way") { self.session.isHoldingOpen }
+
+        let firstClose = expectation(description: "Stop asks iOS to close while the open is still waiting")
+        firstClose.assertForOverFulfill = false
+        session.onClose = { firstClose.fulfill() }
+        model.stopFromOutside(AppModel.liveActivityStop)
+        await fulfillment(of: [firstClose], timeout: 5)
+        session.onClose = nil
+        session.answer(nil)
+        await waitFor("the delayed open answered") { self.session.prepares == 1 }
+        await waitFor("the delayed automation session was closed") { !self.session.isOpen }
+        XCTAssertTrue(model.sessionOn, "Stopping the task should leave Poki on")
+    }
+
+    #if targetEnvironment(simulator)
+    func testNewLocalTaskUnlocksAfterStopWhileTheOldTaskStaysStopped() async throws {
+        try XCTSkipUnless(!model.autoUnlock.enabled, "Use a simulator without a saved automatic unlock setting")
+        try model.autoUnlock.save("135790")
+        defer {
+            try? model.autoUnlock.disable()
+        }
+        await openSessionForATask()
+        let stoppedTask = try XCTUnwrap(model.host.automationCancellation)
+        model.stopFromOutside(AppModel.liveActivityStop)
+        await waitFor("Stop closed automation") { self.model.lastInProcessClose?.closed == true }
+
+        let transport = SessionScreenTransport(session: session, reportsLockBeforeSession: true)
+        let core = PokiCore(config: CoreConfig(), host: model.host, transport: transport)
+        model.prepareForTask()
+        session.lockScreen()
+        let late = await PhoneOperationCancellation.$automation.withValue(stoppedTask) {
+            await core.callTool("look", arguments: "{}", localTask: "stopped task")
+        }
+        XCTAssertTrue(late.text.contains("Task stopped"), late.text)
+        XCTAssertTrue(session.isScreenLocked)
+        XCTAssertFalse(session.isOpen, "The old task must leave automation closed")
+
+        await finishPreparing()
+        let next = await core.callTool("look", arguments: "{}", localTask: "new task")
+        XCTAssertFalse(next.isError, next.text)
+        XCTAssertFalse(session.isScreenLocked, "A new local task should unlock after Stop")
+        XCTAssertTrue(next.text.contains("General"), next.text)
+    }
+    #endif
+
+    func testStopCancelsAReopenAlreadyRequestedDuringClose() async {
+        useSystem(26)
+        await openSessionForATask()
+        let pausing = expectation(description: "Automation is still closing for standby")
+        session.holdNextPause { pausing.fulfill() }
+        model.checkIdle(now: Date().addingTimeInterval(Double(model.idleStopSeconds) + 60))
+        await fulfillment(of: [pausing], timeout: 5)
+
+        model.wakeRunner()
+        model.stopFromOutside(AppModel.liveActivityStop)
+        session.releasePause()
+
+        await waitFor("Stop closed the pending session") { self.model.lastInProcessClose != nil }
+        XCTAssertTrue(model.runnerPaused, "The reopen requested before Stop must be discarded")
+        XCTAssertFalse(session.isOpen)
+
+        await lookForTheNextTask()
+        XCTAssertTrue(session.isOpen, "A new request after Stop can still open automation")
+    }
+
     func testOnIOS26ClosingDuringAPauseDoesNotKeepTheSession() async {
         for action in ["owner stop", "Live Activity stop", "turn off", "update"] {
             useSystem(26)
@@ -1981,6 +2220,46 @@ final class InProcessPasscodeTests: XCTestCase {
         XCTAssertTrue(session.isOpen && model.hasOpenInProcessSession)
         XCTAssertEqual(session.prepares - opened, 1)
         XCTAssertEqual(session.closes, 0)
+    }
+
+    func testMountedOnlyLauncherConfigSkipsLoopbackDialWhenImageAlreadyMounted() {
+        let base = LauncherConfig(pairing_file: "/tmp/pair.plist", ddi_dir: "/tmp/ddi", in_process: true, ddi_marker: AppModel.ddiMarker)
+        let fast = AppModel.launcherConfigForLaunch(base, automationPath: .inProcess, imageMounted: true, preparingCellularImage: false, forceLoopback: false)
+        XCTAssertEqual(fast.mounted_only, true, "Already-mounted in-process launches must use mounted_only to avoid dialing 10.7.0.1")
+
+        let notMounted = AppModel.launcherConfigForLaunch(base, automationPath: .inProcess, imageMounted: false, preparingCellularImage: false, forceLoopback: false)
+        XCTAssertNil(notMounted.mounted_only)
+
+        let forcedLoopback = AppModel.launcherConfigForLaunch(base, automationPath: .inProcess, imageMounted: true, preparingCellularImage: false, forceLoopback: true)
+        XCTAssertNil(forcedLoopback.mounted_only, "Fallback retry over loopback must clear mounted_only")
+
+        let cellularPrep = AppModel.launcherConfigForLaunch(base, automationPath: .inProcess, imageMounted: true, preparingCellularImage: true, forceLoopback: false)
+        XCTAssertNil(cellularPrep.mounted_only)
+
+        let externalRunner = AppModel.launcherConfigForLaunch(base, automationPath: .runner, imageMounted: true, preparingCellularImage: false, forceLoopback: false)
+        XCTAssertNil(externalRunner.mounted_only)
+    }
+
+    func testWarmUpForFastVoiceReusesOpenSessionAndWakesStandbySession() async {
+        useSystem(27)
+        await openSessionForATask()
+        let preparesBefore = session.prepares
+
+        model.warmUpForFastVoice()
+        XCTAssertTrue(model.hasOpenInProcessSession)
+        XCTAssertEqual(session.prepares, preparesBefore, "Warm-up must reuse an already healthy in-process session without reopening")
+        XCTAssertEqual(model.host.currentRunner.describe, "running")
+
+        await standByWhenIdle()
+        XCTAssertTrue(model.runnerPaused)
+        XCTAssertFalse(model.hasOpenInProcessSession)
+
+        model.warmUpForFastVoice()
+        XCTAssertFalse(model.runnerPaused, "Fast Voice warm-up must wake a standby session immediately on mic open")
+        await waitFor("the simulator's runner check answered") { ["failed", "running"].contains(self.model.runner.state) }
+        model.runnerChanged(RunnerStatus(state: "running", code: "local_ddi"))
+        await waitFor("Fast Voice warm-up opened the session") { self.session.isOpen && self.model.hasOpenInProcessSession }
+        XCTAssertEqual(session.prepares, preparesBefore + 1)
     }
 
     func testSimulatedFirstScreenTimings() async throws {

@@ -12,7 +12,7 @@ enum ModelCatalog {
         case .anthropic: ["claude-haiku-5-5", "claude-sonnet-5-5"]
         case .openai, .chatgpt: ["gpt-6.1-terra", "gpt-6.2-sol"]
         case .deepseek: ["deepseek-flash"]
-        case .gemini: ["gemini-3.8-flash"]
+        case .gemini: ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash"]
         case .openrouter: ["anthropic/claude-sonnet-5.5", "google/gemini-3.8-flash"]
         case .custom: Set(provider.models(in: storage).map(\.id))
         }
@@ -55,7 +55,7 @@ enum ModelCatalog {
         let model = (CustomProviders.parse(id)?.model ?? id).lowercased()
         let name = model.split(separator: "/").last.map(String.init) ?? model
         guard !name.contains("preview"), !name.contains("exp"), name.range(of: #"\d{4}-?\d{2}-?\d{2}"#, options: .regularExpression) == nil else { return false }
-        return ["terra", "haiku", "sonnet", "flash"].contains { name.contains($0) }
+        return ["terra", "haiku", "sonnet", "flash", "hydrogen", "carbon"].contains { name.contains($0) }
     }
 
     /// The defaults an owner's saved choice has already seen: before this list was kept, the defaults of
@@ -64,6 +64,7 @@ enum ModelCatalog {
         if let saved = storage.defaults.stringArray(forKey: "models.introduced.\(provider.rawValue)") { return Set(saved) }
         switch provider {
         case .openai, .chatgpt: return ["gpt-6.1-terra"]
+        case .gemini: return ["gemini-3.8-flash"]
         default: return defaults(provider, storage: storage)
         }
     }
@@ -109,9 +110,9 @@ enum ModelCatalog {
         return (storage.defaults.stringArray(forKey: "models.reasoning.openrouter") ?? []).contains(id)
     }
 
-    /// No-thinking, fast models first: Terra, Haiku, Flash.
+    /// No-thinking, fast models first: Terra, Haiku, Flash, Hydrogen, Carbon.
     static func fast(_ id: String) -> Bool {
-        ["terra", "haiku", "flash", "mini"].contains { id.lowercased().contains($0) }
+        ["terra", "haiku", "flash", "mini", "hydrogen", "carbon"].contains { id.lowercased().contains($0) }
     }
 
     /// Reads the provider's model list with the owner's key (sent only to that provider).
@@ -136,7 +137,12 @@ enum ModelCatalog {
             request = self.request(provider, storage: storage)
         }
         guard let request else { throw provider == .chatgpt ? DiscoveryError.signIn : DiscoveryError.authentication }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response): (Data, URLResponse)
+        if provider == .gemini {
+            (data, response) = try await URLSession.shared.data(for: request, delegate: NoRedirectDelegate())
+        } else {
+            (data, response) = try await URLSession.shared.data(for: request)
+        }
         try Task.checkCancellation()
         // A list requested with a previous API key must not replace the current account's list.
         guard provider == .chatgpt || self.request(provider, storage: storage) == request else {
@@ -161,6 +167,10 @@ enum ModelCatalog {
             let voice = items.compactMap { $0["id"] as? String }.filter { $0.contains("realtime") && !$0.contains("transcribe") }.sorted()
             storage.defaults.set(voice, forKey: "models.listed.voice")
         }
+        if provider == .gemini {
+            let voice = geminiVoiceIDs(items)
+            storage.defaults.set(voice, forKey: "models.listed.voice.gemini")
+        }
         if provider == .openrouter {
             let reasoning = items.compactMap { item -> String? in
                 guard let id = item["id"] as? String, usable(id, provider),
@@ -184,10 +194,31 @@ enum ModelCatalog {
     static func listedIDs(_ items: [[String: Any]], _ provider: ModelProvider) -> [String] {
         items.compactMap { item -> String? in
             if let visibility = item["visibility"] as? String, visibility != "list" { return nil }
+            if provider == .gemini,
+               let methods = item["supportedGenerationMethods"] as? [String],
+               methods.contains("bidiGenerateContent"),
+               !methods.contains("generateContent") {
+                return nil
+            }
             return (item["slug"] as? String) ?? (item["id"] as? String) ?? (item["name"] as? String)
         }
         .map { $0.hasPrefix("models/") ? String($0.dropFirst(7)) : $0 }
         .filter { usable($0, provider) }
+    }
+
+    /// Gemini Live models discovered from `/v1beta/models`: models supporting `bidiGenerateContent`
+    /// while excluding translation-only and transcription-only endpoints.
+    static func geminiVoiceIDs(_ items: [[String: Any]]) -> [String] {
+        let ids = items.compactMap { item -> String? in
+            guard let methods = item["supportedGenerationMethods"] as? [String],
+                  methods.contains("bidiGenerateContent"),
+                  let raw = (item["name"] as? String) ?? (item["id"] as? String) else { return nil }
+            let id = raw.hasPrefix("models/") ? String(raw.dropFirst(7)) : raw
+            let lower = id.lowercased()
+            guard !id.isEmpty, !lower.contains("translate"), !lower.contains("transcribe") else { return nil }
+            return id
+        }
+        return Array(Set(ids)).sorted()
     }
 
     // MARK: Keeping lists current
@@ -370,10 +401,10 @@ enum ModelCatalog {
         Array(Set(ids.filter { $0.contains("realtime") && !$0.contains("transcribe") })).sorted()
     }
 
-    /// Chat models only: no embeddings, speech, images or moderation.
+    /// Chat models only: no embeddings, speech, live-only, images or moderation.
     private static func usable(_ id: String, _ provider: ModelProvider) -> Bool {
         let lower = id.lowercased()
-        let skip = ["embed", "audio", "realtime", "transcribe", "tts", "whisper", "image", "dall-e", "moderation", "search", "aqa", "imagen", "veo"]
+        let skip = ["embed", "audio", "realtime", "transcribe", "tts", "whisper", "image", "dall-e", "moderation", "search", "aqa", "imagen", "veo", "-live", "live-"]
         if skip.contains(where: lower.contains) { return false }
         switch provider {
         case .openai, .chatgpt: return lower.hasPrefix("gpt-") || lower.hasPrefix("o")
@@ -383,7 +414,7 @@ enum ModelCatalog {
         }
     }
 
-    private static func request(_ provider: ModelProvider, storage: PokiStorage = .live) -> URLRequest? {
+    static func request(_ provider: ModelProvider, storage: PokiStorage = .live) -> URLRequest? {
         let key = ModelKeys.key(provider, storage: storage)
         var request: URLRequest
         switch provider {
@@ -402,8 +433,9 @@ enum ModelCatalog {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         case .gemini:
             guard let key, var parts = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models") else { return nil }
-            parts.queryItems = [URLQueryItem(name: "key", value: key), URLQueryItem(name: "pageSize", value: "200")]
+            parts.queryItems = [URLQueryItem(name: "pageSize", value: "200")]
             request = URLRequest(url: parts.url!)
+            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         case .openrouter:
             request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/models")!)
             if let key { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
@@ -415,6 +447,11 @@ enum ModelCatalog {
         }
         request.timeoutInterval = 15
         return request
+    }
+
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? { nil }
     }
 
     /// The Codex client version Poki's list request names; Codex answers with the models that version
@@ -536,11 +573,12 @@ enum ModelCatalog {
 
     // MARK: Voice
 
-    /// Live voice models (Realtime): for OpenAI the built-in one and any the key's list adds, off at
-    /// first; for a custom provider the Realtime models its list names (the built-in one's name until it
-    /// has been read).
+    /// Live voice models: for OpenAI and Gemini the built-in defaults plus any models the key's list
+    /// discovers; for a custom provider the Realtime models its list names.
     static let voiceDefault = "gpt-live-1.1"
     static let voiceRealtime = "gpt-realtime-2.1"
+    static let voiceGeminiDefault = GeminiVoiceAdapter.defaultModel
+    static let voiceGeminiFallback = GeminiVoiceAdapter.fallbackModel
 
     static func voiceChoices(for account: VoiceAccount, storage: PokiStorage = .live) -> [ChatModelChoice] {
         switch account {
@@ -548,6 +586,14 @@ enum ModelCatalog {
             let listed = (storage.defaults.stringArray(forKey: "models.listed.voice") ?? []).filter { $0 != voiceDefault && $0 != voiceRealtime }
             return [ChatModelChoice(id: voiceDefault, name: "GPT-Live 1.1"), ChatModelChoice(id: voiceRealtime, name: "GPT Realtime 2.1")]
                 + listed.map { ChatModelChoice(id: $0, name: $0) }
+        case .gemini:
+            let builtIn = [
+                ChatModelChoice(id: voiceGeminiDefault, name: "Gemini 4 Live"),
+                ChatModelChoice(id: voiceGeminiFallback, name: "Gemini 3.8 Live"),
+            ]
+            let known = Set(builtIn.map(\.id))
+            let listed = (storage.defaults.stringArray(forKey: "models.listed.voice.gemini") ?? []).filter { !known.contains($0) }
+            return builtIn + listed.map { ChatModelChoice(id: $0, name: $0) }
         case .custom(let id):
             let listed = storage.defaults.stringArray(forKey: "models.listed.voice.custom.\(id.uuidString)") ?? []
             return (listed.isEmpty ? [voiceRealtime] : listed).map { ChatModelChoice(id: $0, name: $0) }
@@ -558,6 +604,7 @@ enum ModelCatalog {
         if let saved = storage.defaults.stringArray(forKey: "models.enabled.voice" + account.storeSuffix) { return Set(saved) }
         switch account {
         case .openai: return [voiceDefault]
+        case .gemini: return [voiceGeminiDefault, voiceGeminiFallback]
         case .custom: return Set(voiceChoices(for: account, storage: storage).prefix(1).map(\.id))
         }
     }
