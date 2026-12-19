@@ -18,6 +18,90 @@ final class VoiceModelTests: XCTestCase {
         XCTAssertTrue(TalkHereIntent.isDiscoverable)
     }
 
+    func testPendingLiveDecisionPreservesFirstAudioAndCaption() async {
+        let h = Harness()
+        await h.liveTalk()
+        defer { h.voice.stop() }
+        h.voice.signalGate = VoiceSignalGate { _ in 1 }
+        h.link.playLiveTurn("Read the news", delegation: "news", itemID: "one")
+        XCTAssertEqual(h.link.remoteVolume, 1)
+        h.link.play(["type": "session.output_transcript.delta", "delta": "First headline"])
+        await h.time.settle()
+        XCTAssertEqual(h.link.remoteVolume, 1)
+        XCTAssertTrue(h.voice.lines.contains { $0.role == .poki && $0.text == "First headline" })
+    }
+
+    func testOverlappingCodexSpeechAndEarlyReplyPreserveTranscriptOrder() async throws {
+        try await withChatGPTSelected { storage in
+            let codex = FakeSubscriptionVoice()
+            let h = Harness(codex: codex, storage: storage)
+            await h.connect()
+            defer { h.voice.stop() }
+            h.voice.signalGate = VoiceSignalGate { _ in 0.1 }
+            codex.userDelta("Open")
+            codex.userSaid("Open Notes")
+            codex.userDelta("Find")
+            codex.userSaid("Find my list")
+            codex.notify("thread/realtime/transcript/done", ["role": "assistant", "text": "Here it is"])
+            await h.time.settle()
+            XCTAssertEqual(h.link.remoteVolume, 1)
+            XCTAssertEqual(Array(h.voice.lines.map(\.text).suffix(3)), ["Open Notes", "Find my list", "Here it is"])
+        }
+    }
+
+    func testSignalBackendNeedsExplicitSelectionAndMatchingAccount() {
+        typealias Backend = VoiceSignalGate.Backend
+        XCTAssertNil(Backend.selected(arguments: [], subscription: false, hasKey: true))
+        let luna = ["-pokiVoiceSignal", "luna"]
+        XCTAssertNil(Backend.selected(arguments: luna, subscription: true, hasKey: true))
+        XCTAssertNil(Backend.selected(arguments: luna, subscription: false, hasKey: false))
+        XCTAssertEqual(Backend.selected(arguments: luna, subscription: false, hasKey: true), .luna)
+        XCTAssertNil(Backend.selected(arguments: ["-pokiVoiceSignal", "terra"], subscription: false, hasKey: true))
+    }
+
+    func testLiveIncidentalSpeechBlocksImmediateToolAndReplyButRepeatCanRun() async {
+        var executed: [String] = []
+        let h = Harness(phoneTool: { name, _ in executed.append(name); return ("ok", false, nil) })
+        await h.liveTalk()
+        defer { h.voice.stop() }
+        h.voice.signalGate = VoiceSignalGate { _ in 0.99 }
+        h.link.playLiveTurn("Open Maps", delegation: "first", itemID: "one")
+        h.link.call("first-call", "open_app", delegation: "first")
+        await h.time.settle()
+        h.link.play(["type": "session.output_transcript.delta", "delta": "Opening Maps"])
+        XCTAssertFalse(h.voice.lines.contains { $0.text == "Opening Maps" })
+        XCTAssertEqual(h.link.remoteVolume, 0)
+        XCTAssertTrue(executed.isEmpty)
+        h.link.playLiveTurn("Open Maps!", delegation: "again", startMS: 1500, endMS: 1900, itemID: "two")
+        h.link.call("second-call", "open_app", delegation: "again")
+        await h.time.settle()
+        XCTAssertEqual(h.link.remoteVolume, 1)
+        XCTAssertEqual(executed, ["open_app"])
+    }
+
+    func testCodexRevisesPartialAndBypassesControls() async throws {
+        try await withChatGPTSelected { storage in
+            let codex = FakeSubscriptionVoice()
+            let h = Harness(codex: codex, storage: storage, phoneTool: { _, _ in ("ok", false, nil) })
+            await h.connect()
+            defer { h.voice.stop() }
+            h.voice.signalGate = VoiceSignalGate { $0.transcript == "帮我打开地图" ? 0.2 : 1 }
+            codex.notify("thread/realtime/transcript/delta", ["role": "user", "delta": "帮我"])
+            await h.time.settle()
+            codex.userSaid("帮我打开地图")
+            await codex.assertTool("open_app", failed: false)
+            codex.userSaid("今晚八点气温下降")
+            await codex.assertTool("open_app", failed: true)
+            codex.userSaid("暂停操作")
+            await codex.assertTool("open_app", failed: true)
+            codex.userSaid("继续")
+            await codex.assertTool("open_app", failed: false)
+            codex.notify("poki/backend/turnStarted", [:])
+            codex.userSaid("stop")
+            await codex.assertTool("open_app", failed: true)
+        }
+    }
+
     func testAnEventFromTheFailedNetworkAttemptCannotInterruptTheRetrysReply() async throws {
         let h = Harness(failFirstNetworkPath: true)
         await h.talk()
