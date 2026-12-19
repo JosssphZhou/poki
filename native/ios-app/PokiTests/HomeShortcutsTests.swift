@@ -17,6 +17,27 @@ final class HomeShortcutsTests: XCTestCase {
 
     override func tearDown() async throws { AppLocalization.shared.preference = language }
 
+    func testManuallyAddedShortcutPersistsAcrossReloadAndCanBeForgotten() throws {
+        let suite = "HomeShortcutsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let initial = HomeShortcutStore(defaults: defaults)
+        initial.add(sentence: "  Open Notes, find my grocery list  ", app: "com.apple.mobilenotes")
+        initial.add(sentence: "  ", app: nil)
+
+        let reloaded = HomeShortcutStore(defaults: defaults)
+        let shortcut = try XCTUnwrap(reloaded.shortcuts.first { $0.prompt == "Open Notes, find my grocery list" })
+        XCTAssertEqual(shortcut.app, "com.apple.mobilenotes")
+        XCTAssertEqual(reloaded.edits.count, 1)
+        reloaded.forget(shortcut)
+
+        let afterRemoval = HomeShortcutStore(defaults: defaults)
+        XCTAssertFalse(afterRemoval.shortcuts.contains { $0.id == shortcut.id })
+        XCTAssertTrue(afterRemoval.edits.isEmpty)
+    }
+
+
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private func ago(_ hours: Double) -> Date { now.addingTimeInterval(-hours * 3600) }
 
