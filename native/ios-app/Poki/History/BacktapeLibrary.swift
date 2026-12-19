@@ -198,7 +198,7 @@ enum BacktapeApps {
         var merged: [(app: String, count: Int)] = []
         var places: [String: Int] = [:]
         for (app, count) in counts.sorted(by: { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }) {
-            let key = name(app).lowercased()
+            let key = app.lowercased()
             if let index = places[key] {
                 merged[index].count += count
             } else {
