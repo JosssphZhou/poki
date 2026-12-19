@@ -602,6 +602,9 @@ final class VoiceModel {
     private var callActions: [String: (index: Int, host: VoiceActionHost, observationSource: VoiceObservationSource, turn: Int)] = [:]
 
     private var link: VoiceConnection?
+    let video = LiveVideo()
+    private enum OfferRetry: Error { case audioOnly }
+    var canShareVideo: Bool { ready && connectionOpen && video.available }
     private var startupMode: VoiceStartupMode?
     private var startupTemplateVersion: String?
     var macForward = MacForwardRuntime()
@@ -1126,6 +1129,7 @@ final class VoiceModel {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.inBackground = true
+                self.video.enterBackground()
                 if self.dictation != nil, self.phase == .listening {
                     self.log.add("voice", "dictation idle in background: conversation ended")
                     self.stop()
@@ -1647,7 +1651,7 @@ final class VoiceModel {
             }
             return link
         }
-        func connect(_ link: VoiceConnection, _ token: VoiceBridge.Token, macSnapshot: MacForwardSessionSnapshot, direct: Bool) async throws {
+        func connect(_ link: VoiceConnection, _ token: VoiceBridge.Token, macSnapshot: MacForwardSessionSnapshot, direct: Bool, audioOnly: Bool = false) async throws {
             macForward.activateSession(macSnapshot)
             usesLive = token.live == true
             localTools = Set(token.local_tools)
@@ -1658,9 +1662,15 @@ final class VoiceModel {
             startupMode = mode
             startupTemplateVersion = templateVersion
             log.add("voice", VoiceBehaviorSpec.startupLogLine(templateVersion: templateVersion, mode: mode, commitState: rehearsing ? .queued : .submitted))
+            if microphone, appAudio == nil, !audioOnly, (subscription || token.model == "gpt-live-1.2") {
+                link.liveVideo = video
+            }
             if subscription {
                 try await link.connectLive(microphone: microphone, direct: direct) { sdp in
-                    try await codex.start(offer: sdp)
+                    do { return try await codex.start(offer: sdp) }
+                    catch let error as CodexVoice.Failure where (error == .unavailable || error == .ended) && sdp.contains("m=video ") {
+                        throw OfferRetry.audioOnly
+                    }
                 }
             } else if usesLive {
                 if let key { liveScreenDescription = { try await VoiceDirect.describeLiveScreen($0, apiKey: key) } }
@@ -1763,17 +1773,21 @@ final class VoiceModel {
             do {
                 let first = openingLink ?? makeLink(attempt: 1, direct: false)
                 try await connect(first, token, macSnapshot: macSnapshot, direct: false)
-            } catch VoiceError.noPath {
-                // No path opened: once more, off VPN interfaces (Poki's loopback, a proxy
-                // app) and with a fresh key, before telling the owner.
+            } catch {
+                let direct: Bool
+                switch error {
+                case OfferRetry.audioOnly: direct = false
+                case VoiceError.noPath: direct = true
+                default: throw error
+                }
                 guard isStillActive() else { return nil }
-                closeConnection("network path failed; retrying without VPN interfaces")
+                closeConnection(direct ? "network path failed; retrying without VPN interfaces" : "video offer rejected; retrying audio only")
                 ready = false
                 phase = .connecting
                 if subscription { codex.stop() }
                 token = try await configuration(macSnapshot: macSnapshot)
                 guard isStillActive() else { return nil }
-                let second = makeLink(attempt: 2, direct: true)
+                let second = makeLink(attempt: 2, direct: direct)
                 switch openingCapture {
                 case .webrtc(let capture):
                     second.useOpeningCapture(capture)
@@ -1782,7 +1796,7 @@ final class VoiceModel {
                 case nil:
                     second.useOpeningCapture(nil)
                 }
-                try await connect(second, token, macSnapshot: macSnapshot, direct: true)
+                try await connect(second, token, macSnapshot: macSnapshot, direct: direct, audioOnly: true)
             }
             guard liveCloseTimeout == nil, let link, isStillActive() else { return nil }
             connectionOpen = true
@@ -2073,6 +2087,7 @@ final class VoiceModel {
     }
 
     func stop(immediately: Bool) {
+        video.stop()
         if liveCloseTimeout != nil {
             if immediately {
                 finishLiveClose("immediate audio release")
@@ -2909,6 +2924,7 @@ final class VoiceModel {
         switch method {
         case "thread/realtime/closed", "thread/realtime/error":
             let needsSignIn = CodexVoice.failure(in: params, fallback: .ended) == .signIn
+            if !needsSignIn, !connectionOpen, link.liveVideo != nil, !video.available { return }
             closed("the ChatGPT voice session ended", session: number, confirmed: method == "thread/realtime/closed",
                    allowOpeningDictation: !needsSignIn)
             if needsSignIn {
@@ -4138,12 +4154,14 @@ final class VoiceModel {
                 endIfDone()
             }
         }
+        let videoGeneration = video.generation
         var result = await runPhoneToolResult(name, arguments: arguments, cancellation: operation)
         let stale = await reobserveFreshScreenIfStale(&result, cancellation: operation) { number == self.session }
         if stale.rejected {
             result.text += Self.screenFailureNote("Screenshot unavailable", reason: "stale pre-action screenshot rejected")
         }
         if number == session {
+            if !stale.rejected, !operation.isCancelled { video.offer(result, generation: videoGeneration) }
             let endMoment = time.moment()
             let snapshot = resolveTurnSnapshot(
                 callSession: number, turnForCall: turnForCall, targetForCall: targetForCall, hadPriorEffective: hadPriorEffective
@@ -4368,6 +4386,7 @@ final class VoiceModel {
                 if answer.failed { state = .failed }
             } else if local, Self.phoneTools.contains(call.name) {
                 dispatchMoment = time.moment()
+                let videoGeneration = video.generation
                 var answer = await runPhoneToolResult(call.name, arguments: call.arguments, cancellation: operation)
                 hostDurationMS = VoiceTurnTiming.elapsedMS(from: dispatchMoment, to: time.moment())
                 waitingForOwner = answer.waitingForOwner
@@ -4382,6 +4401,9 @@ final class VoiceModel {
                     call.session == self.session && !self.stopped(call)
                 }
                 staleRejected = stale.rejected
+                if call.session == session, !staleRejected, !stopped(call), !operation.isCancelled {
+                    video.offer(answer, generation: videoGeneration)
+                }
                 if let fresh = stale.fresh {
                     evidenceSourceAt = fresh.evidenceSourceAt ?? Self.parseReadTimestamp(in: fresh.text)
                     deviceGeneration = max(deviceGeneration, fresh.actionGeneration)

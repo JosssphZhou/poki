@@ -4,6 +4,7 @@ import WebRTC
 
 /// What VoiceModel talks through: a VoiceLink in the app, a recorded conversation in tests.
 protocol VoiceConnection: AnyObject, Sendable {
+    @MainActor var liveVideo: LiveVideo? { get set }
     @MainActor func connect(secret: String, base: URL?, microphone: Bool, direct: Bool) async throws
     @MainActor func connectLive(microphone: Bool, direct: Bool, exchange: (String) async throws -> String) async throws
     @MainActor func startOpeningCapture(session: Int) throws -> OpeningVoiceCapture?
@@ -24,6 +25,7 @@ protocol VoiceConnection: AnyObject, Sendable {
 }
 
 extension VoiceConnection {
+    @MainActor var liveVideo: LiveVideo? { get { nil } set {} }
     func connectLive(microphone: Bool, direct: Bool, exchange: (String) async throws -> String) async throws { throw VoiceError.noWebRTC }
     func startOpeningCapture(session: Int) throws -> OpeningVoiceCapture? { nil }
     func useOpeningCapture(_ capture: OpeningVoiceCapture?) {}
@@ -83,6 +85,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     private var channel: RTCDataChannel?
     @MainActor private var localAudioTrack: RTCAudioTrack?
     @MainActor private var localAudioSender: RTCRtpSender?
+    @MainActor var liveVideo: LiveVideo?
     @MainActor private var holdsAudioSession = false
     @MainActor private var openingCapture: OpeningVoiceCapture?
     @MainActor private var diagnostics: (@MainActor (String) -> Void)?
@@ -254,6 +257,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
             receiveOnly.direction = .recvOnly
             peer.addTransceiver(of: .audio, init: receiveOnly)
         }
+        liveVideo?.prepare(peer: peer, factory: factory)
         let channel = peer.dataChannel(forLabel: "oai-events", configuration: RTCDataChannelConfiguration())
         channel?.delegate = self
         self.channel = channel
@@ -278,6 +282,8 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         let size = parsedSize.map(String.init) ?? "none named"
         await MainActor.run { AppLog.shared.add("voice", "data channel max-message-size: \(size)") }
         try await runPeerStep { peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer), completionHandler: $0) }
+        try ensureNotYieldedOrClosed()
+        liveVideo?.negotiated(answer)
         let deadline = Date().addingTimeInterval(12)
         while channel?.readyState != .open {
             try ensureNotYieldedOrClosed()
@@ -460,6 +466,8 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
 
     @MainActor
     func close() {
+        liveVideo?.close()
+        liveVideo = nil
         let pendingStats: [CheckedContinuation<RemoteSpeechSample, Never>] = lock.withLock {
             closing = true
             audioReleased = true

@@ -216,6 +216,8 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
     @MainActor var remoteSpeechSampleOverride: RemoteSpeechSample?
     @MainActor private(set) var releasedAudioCapture = false
     @MainActor var failNetworkPath = false
+    @MainActor var liveVideo: LiveVideo?
+    @MainActor private(set) var liveDirect: Bool?
     var failSend = false
     var shouldSend: (([String: Any]) -> Bool)?
     var acknowledgesImages = true
@@ -249,7 +251,8 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
     @MainActor func connectLive(microphone: Bool, direct: Bool, exchange: (String) async throws -> String) async throws {
         attachRecordingIfNeeded()
         if failNetworkPath { throw VoiceError.noPath("failed") }
-        liveAnswer = try await exchange("sdp-offer")
+        liveDirect = direct
+        liveAnswer = try await exchange(liveVideo == nil ? "sdp-offer" : "sdp-offer\r\nm=video 9 UDP/TLS/RTP/SAVPF 96")
         transportOpened = true
     }
 
@@ -563,6 +566,7 @@ final class FakeSubscriptionVoice: SubscriptionVoice {
     private var onTool: ((String, String) async -> PhoneAnswer)?
     private(set) var prepareCount = 0
     private(set) var startCount = 0
+    var videoFailure: CodexVoice.Failure?
     var onPrepare: (@MainActor () async -> Void)?
 
     func prepare(onEvent: @escaping (String, [String: Any]) -> Void, onTool: @escaping (String, String) async -> PhoneAnswer) async throws {
@@ -574,6 +578,7 @@ final class FakeSubscriptionVoice: SubscriptionVoice {
 
     func start(offer: String) async throws -> String {
         startCount += 1
+        if offer.contains("m=video "), let videoFailure { throw videoFailure }
         return "fixture-sdp-answer"
     }
 
