@@ -458,7 +458,14 @@ enum VoiceTurnTiming {
             }
             if usedLiveVision || screen.liveDescription != nil { return .phoneTreeAndLiveVision }
             if screen.headerLines.contains(where: { $0.lowercased().contains("taken apart from the runner") }) { return .phoneHostScreenshot }
-            if output.contains("read from the picture") { return .phoneScreenshotOCR }
+            if output.split(whereSeparator: \.isNewline).contains(where: { line in
+                let text = line.trimmingCharacters(in: .whitespaces)
+                return text.range(of: #"^elements \(\d+, read from the picture because "#, options: .regularExpression) != nil
+                    || text.range(
+                        of: #"^(?:found by scroll_to: )?[+~ ]*\d+\s+\w+\s+"[^\n]*"\s+\[[^\]]+\][^"]* \(read from the picture\)(?: \(keyboard key\))?(?: \(tap \d+\))?$"#,
+                        options: .regularExpression
+                    ) != nil
+            }) { return .phoneScreenshotOCR }
             if hasScreen { return .phoneTreeAndScreenshot }
             if screen.appHeader != nil || !screen.elements.isEmpty || screen.hasScreenChangedTrue {
                 return .phoneAccessibilityTree
