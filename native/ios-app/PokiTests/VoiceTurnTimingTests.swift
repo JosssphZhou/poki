@@ -635,3 +635,30 @@ final class VoiceTurnTimingTests: XCTestCase {
         }
     }
 }
+
+
+final class VoiceObservationSourceTests: XCTestCase {
+    func testOnlyRenderedOCRMetadataIdentifiesPictureText() {
+        func source(_ output: String) -> VoiceObservationSource {
+            VoiceTurnTiming.observationSource(
+                name: "look", actionHost: .phoneLocal, state: .done,
+                output: output, hasScreen: true, usedLiveVision: false
+            )
+        }
+
+        XCTAssertEqual(source("""
+        elements (1):
+        1 StaticText "read from the picture" [0,0,100,30]
+        """), .phoneTreeAndScreenshot)
+        XCTAssertEqual(source("""
+        elements (1): ([collapsed] = one element whose parts are not in the tree; full=true adds the text read from the picture inside it)
+        1 Cell "Label" [0,0,100,30] [collapsed]
+        """), .phoneTreeAndScreenshot)
+        XCTAssertEqual(source("app: Example   read: ok; no text read from the picture"), .phoneTreeAndScreenshot)
+        XCTAssertEqual(source("""
+        elements (1):
+        1 StaticText "Label" [0,0,100,30] (read from the picture)
+        """), .phoneScreenshotOCR)
+        XCTAssertEqual(source("elements (1), read from the picture because the element tree did not come in time; a number taps the text's centre):"), .phoneScreenshotOCR)
+    }
+}
