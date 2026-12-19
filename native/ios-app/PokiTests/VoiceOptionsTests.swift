@@ -18,44 +18,13 @@ final class VoiceOptionsTests: XCTestCase {
     }
 
     private func runCodexStartVoice(in storage: PokiStorage) async throws -> String? {
-        var emit: (@MainActor (String) -> Void)?
-        var sent: [[String: Any]] = []
-        func push(_ payload: [String: Any]) {
-            guard let bytes = try? JSONSerialization.data(withJSONObject: payload) else { return }
-            let text = String(decoding: bytes, as: UTF8.self)
-            Task { @MainActor in emit?(text) }
-        }
-        let codex = CodexVoice(
-            startBridge: { _, next in
-                emit = next
-                return true
-            },
-            sendBridge: { text in
-                guard let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return false }
-                sent.append(object)
-                guard let method = object["method"] as? String, let id = object["id"] else { return true }
-                switch method {
-                case "account/read":
-                    push(["id": id, "result": ["account": ["type": "chatgpt"]]])
-                case "thread/start":
-                    push(["id": id, "result": ["thread": ["id": "thr-voice-test"]]])
-                case "thread/realtime/start":
-                    push(["id": id, "result": [:]])
-                    push(["method": "thread/realtime/sdp", "params": ["threadId": "thr-voice-test", "sdp": "sdp-answer"]])
-                default:
-                    push(["id": id, "result": [:]])
-                }
-                return true
-            },
-            storage: storage
-        )
-        defer { codex.stop() }
-        try await codex.prepare(onEvent: { _, _ in }, onTool: { _, _ in ("ok", false, nil) })
-        let answer = try await codex.start(offer: "v=0")
-        XCTAssertEqual(answer, "sdp-answer")
-        let realtimeStart = try XCTUnwrap(sent.first { $0["method"] as? String == "thread/realtime/start" })
-        let params = try XCTUnwrap(realtimeStart["params"] as? [String: Any])
-        return params["voice"] as? String
+        let mock = CodexBridgeMock(storage: storage, threadID: "thr-voice-test", sdpAnswer: "sdp-answer")
+        defer { mock.codex.stop() }
+        try await mock.codex.prepare(onEvent: { _, _ in }, onTool: { _, _ in ("ok", false, nil) })
+        let sdp = try await mock.codex.start(offer: "v=0")
+        XCTAssertEqual(sdp, "sdp-answer")
+        let realtimeStart = try XCTUnwrap(mock.sentRequest(method: "thread/realtime/start"))
+        return try XCTUnwrap(realtimeStart["params"] as? [String: Any])["voice"] as? String
     }
 
     private func sessionVoice(in storage: PokiStorage) -> String? {
@@ -63,26 +32,30 @@ final class VoiceOptionsTests: XCTestCase {
         return ((session["audio"] as? [String: Any])?["output"] as? [String: Any])?["voice"] as? String
     }
 
+    private func assertNoBannedSymbols(_ text: String, context: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(text.isEmpty, context, file: file, line: line)
+        for symbol in ["——", "—", "§", "·", "•", "・"] {
+            XCTAssertFalse(text.contains(symbol), "\(context) has \(symbol): \(text)", file: file, line: line)
+        }
+    }
+
     func testRealtimeAPIOfficialVoicesMatchSpecification() {
-        let options = LiveVoiceRoute.realtimeAPI.options
         XCTAssertEqual(
-            options.map(\.rawValue),
+            LiveVoiceRoute.realtimeAPI.options.map(\.rawValue),
             ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"]
         )
         XCTAssertEqual(LiveVoiceRoute.realtimeAPI.defaultVoice, .marin)
     }
 
     func testChatGPTOfficialVoicesMatchCodexV3Specification() {
-        let options = LiveVoiceRoute.chatgpt.options
         XCTAssertEqual(
-            options.map(\.rawValue),
+            LiveVoiceRoute.chatgpt.options.map(\.rawValue),
             ["cove", "juniper", "maple", "spruce", "ember", "vale", "breeze", "arbor", "sol"]
         )
         XCTAssertEqual(LiveVoiceRoute.chatgpt.defaultVoice, .cove)
     }
 
     func testLocalizedVoiceNamesAndPersonalitiesCoverAllLanguagesWithoutBannedPunctuation() {
-        let bannedSymbols = ["——", "—", "§", "·", "•", "・"]
         let uiKeys: [String.LocalizationValue] = [
             "Speaking Voice",
             "Choose Voice",
@@ -98,20 +71,10 @@ final class VoiceOptionsTests: XCTestCase {
         for option in LiveVoiceOption.allCases {
             englishNames[option] = option.displayName
             englishTraits[option] = option.personality
-            XCTAssertFalse(option.displayName.isEmpty, option.rawValue)
-            XCTAssertFalse(option.personality.isEmpty, option.rawValue)
-            for symbol in bannedSymbols {
-                XCTAssertFalse(option.displayName.contains(symbol), "\(option.rawValue) en name has \(symbol)")
-                XCTAssertFalse(option.personality.contains(symbol), "\(option.rawValue) en trait has \(symbol)")
-            }
+            assertNoBannedSymbols(option.displayName, context: "\(option.rawValue) en name")
+            assertNoBannedSymbols(option.personality, context: "\(option.rawValue) en trait")
         }
-        for key in uiKeys {
-            let text = AppLocalization.text(LocalizedStringResource(key))
-            XCTAssertFalse(text.isEmpty)
-            for symbol in bannedSymbols {
-                XCTAssertFalse(text.contains(symbol), "en UI key has \(symbol): \(text)")
-            }
-        }
+        for key in uiKeys { assertNoBannedSymbols(AppLocalization.text(LocalizedStringResource(key)), context: "en UI key") }
 
         for language in ["zh-Hans", "zh-Hant"] {
             AppLocalization.shared.preference = language
@@ -123,23 +86,13 @@ final class VoiceOptionsTests: XCTestCase {
                 let trait = option.personality
                 let englishName = englishNames[option] ?? ""
                 let englishTrait = englishTraits[option] ?? ""
-                XCTAssertFalse(name.isEmpty, "\(option.rawValue) \(language)")
-                XCTAssertFalse(trait.isEmpty, "\(option.rawValue) \(language)")
+                assertNoBannedSymbols(name, context: "\(option.rawValue) \(language) name")
+                assertNoBannedSymbols(trait, context: "\(option.rawValue) \(language) trait")
                 XCTAssertNotEqual(name, englishName, "\(option.rawValue) \(language) name should be localized")
                 XCTAssertTrue(name.contains(englishName), "\(option.rawValue) \(language) name should keep official name \(englishName): \(name)")
                 XCTAssertNotEqual(trait, englishTrait, "\(option.rawValue) \(language) personality should be localized")
-                for symbol in bannedSymbols {
-                    XCTAssertFalse(name.contains(symbol), "\(option.rawValue) \(language) name has \(symbol)")
-                    XCTAssertFalse(trait.contains(symbol), "\(option.rawValue) \(language) trait has \(symbol)")
-                }
             }
-            for key in uiKeys {
-                let text = AppLocalization.text(LocalizedStringResource(key))
-                XCTAssertFalse(text.isEmpty, language)
-                for symbol in bannedSymbols {
-                    XCTAssertFalse(text.contains(symbol), "\(language) UI key has \(symbol): \(text)")
-                }
-            }
+            for key in uiKeys { assertNoBannedSymbols(AppLocalization.text(LocalizedStringResource(key)), context: "\(language) UI key") }
         }
     }
 
@@ -159,10 +112,8 @@ final class VoiceOptionsTests: XCTestCase {
         let origRealtime = UserDefaults.standard.object(forKey: LiveVoiceRoute.realtimeAPI.storageKey)
         let origChatGPT = UserDefaults.standard.object(forKey: LiveVoiceRoute.chatgpt.storageKey)
         defer {
-            if let origRealtime { UserDefaults.standard.set(origRealtime, forKey: LiveVoiceRoute.realtimeAPI.storageKey) }
-            else { UserDefaults.standard.removeObject(forKey: LiveVoiceRoute.realtimeAPI.storageKey) }
-            if let origChatGPT { UserDefaults.standard.set(origChatGPT, forKey: LiveVoiceRoute.chatgpt.storageKey) }
-            else { UserDefaults.standard.removeObject(forKey: LiveVoiceRoute.chatgpt.storageKey) }
+            UserDefaults.standard.set(origRealtime, forKey: LiveVoiceRoute.realtimeAPI.storageKey)
+            UserDefaults.standard.set(origChatGPT, forKey: LiveVoiceRoute.chatgpt.storageKey)
             if let vaultBackup { try? Keychain.write(vaultBackup, account: "settings.v1") }
             else { Keychain.delete("settings.v1") }
         }
@@ -179,18 +130,14 @@ final class VoiceOptionsTests: XCTestCase {
 
     func testInvalidOrCrossRouteValuesFallBackSmoothlyToValidRouteDefaults() {
         let storage = isolated.storage
-
-        XCTAssertEqual(VoiceCatalog.resolve("  CORAL ", for: .realtimeAPI), .coral)
-        XCTAssertEqual(VoiceCatalog.resolve(" Juniper ", for: .chatgpt), .juniper)
-        XCTAssertEqual(VoiceCatalog.resolve("cove", for: .realtimeAPI), .marin)
-        XCTAssertEqual(VoiceCatalog.resolve("onyx", for: .realtimeAPI), .marin)
-        XCTAssertEqual(VoiceCatalog.resolve("", for: .realtimeAPI), .marin)
-        XCTAssertEqual(VoiceCatalog.resolve(nil, for: .realtimeAPI), .marin)
-        XCTAssertEqual(VoiceCatalog.resolve("marin", for: .chatgpt), .cove)
-        XCTAssertEqual(VoiceCatalog.resolve("coral", for: .chatgpt), .cove)
-        XCTAssertEqual(VoiceCatalog.resolve("legacy-invalid", for: .chatgpt), .cove)
-        XCTAssertEqual(VoiceCatalog.resolve(nil, for: .chatgpt), .cove)
-
+        let resolveCases: [(String?, LiveVoiceRoute, LiveVoiceOption)] = [
+            ("  CORAL ", .realtimeAPI, .coral), (" Juniper ", .chatgpt, .juniper),
+            ("cove", .realtimeAPI, .marin), ("onyx", .realtimeAPI, .marin), ("", .realtimeAPI, .marin), (nil, .realtimeAPI, .marin),
+            ("marin", .chatgpt, .cove), ("coral", .chatgpt, .cove), ("legacy-invalid", .chatgpt, .cove), (nil, .chatgpt, .cove),
+        ]
+        for (raw, route, expected) in resolveCases {
+            XCTAssertEqual(VoiceCatalog.resolve(raw, for: route), expected)
+        }
         for bad in ["cove", "juniper", "onyx", "fable", ""] {
             storage.defaults.set(bad, forKey: LiveVoiceRoute.realtimeAPI.storageKey)
             XCTAssertEqual(VoiceCatalog.voice(for: .realtimeAPI, in: storage), .marin, bad)
@@ -213,13 +160,8 @@ final class VoiceOptionsTests: XCTestCase {
         VoiceDirect.set(.openai, on: true, storage: storage)
         VoiceCatalog.setVoice(.coral, for: .realtimeAPI, in: storage)
 
-        let voiceModel = VoiceModel(
-            clearTap: { _, _, _ in .clear },
-            phoneTool: { _, _, _ in ("", false, nil) },
-            codex: CodexVoice(storage: storage),
-            storage: storage
-        )
-
+        let voiceModel = VoiceModel(clearTap: { _, _, _ in .clear }, phoneTool: { _, _, _ in ("", false, nil) },
+                                    codex: CodexVoice(storage: storage), storage: storage)
         XCTAssertFalse(voiceModel.usesChatGPTSubscription)
         XCTAssertEqual(VoiceDirect.account(in: storage), .openai)
         XCTAssertEqual(sessionVoice(in: storage), "coral")
@@ -234,12 +176,12 @@ final class VoiceOptionsTests: XCTestCase {
         try isolated.seedCodexCredential()
         ModelKeys.setSelectedProvider(.chatgpt, in: storage)
         XCTAssertTrue(voiceModel.usesChatGPTSubscription)
-        let defaultChatGPTVoice = try await runCodexStartVoice(in: storage)
-        XCTAssertEqual(defaultChatGPTVoice, "cove")
+        let initialVoice = try await runCodexStartVoice(in: storage)
+        XCTAssertEqual(initialVoice, "cove")
 
         VoiceCatalog.setVoice(.breeze, for: .chatgpt, in: storage)
-        let selectedChatGPTVoice = try await runCodexStartVoice(in: storage)
-        XCTAssertEqual(selectedChatGPTVoice, "breeze")
+        let updatedVoice = try await runCodexStartVoice(in: storage)
+        XCTAssertEqual(updatedVoice, "breeze")
 
         ModelKeys.setSelectedProvider(.openai, in: storage)
         XCTAssertFalse(voiceModel.usesChatGPTSubscription)
@@ -250,7 +192,6 @@ final class VoiceOptionsTests: XCTestCase {
         let storage = isolated.storage
         try ModelKeys.save("sk-openai-test", for: .openai, storage: storage)
         VoiceDirect.set(.openai, on: true, storage: storage)
-
         XCTAssertEqual(sessionVoice(in: storage), "marin")
 
         VoiceCatalog.setVoice(.ballad, for: .realtimeAPI, in: storage)
@@ -266,43 +207,35 @@ final class VoiceOptionsTests: XCTestCase {
     }
 
     func testExchangeLiveOfferSendsSelectedVoiceAndSanitizesUnsupportedValues() async throws {
-        URLProtocol.registerClass(OpenAIStub.self)
-        defer { URLProtocol.unregisterClass(OpenAIStub.self) }
-        let storage = isolated.storage
-
-        func capturedVoice() -> String? {
-            ((OpenAIStub.session?["audio"] as? [String: Any])?["output"] as? [String: Any])?["voice"] as? String
+        try await withURLProtocols([OpenAIStub.self]) {
+            let storage = isolated.storage
+            let cases: [(apply: () -> Void, expected: String)] = [
+                ({}, "marin"),
+                ({ VoiceCatalog.setVoice(.sage, for: .realtimeAPI, in: storage) }, "sage"),
+                ({ storage.defaults.set("cove", forKey: LiveVoiceRoute.realtimeAPI.storageKey) }, "marin"),
+                ({ storage.defaults.set("onyx", forKey: LiveVoiceRoute.realtimeAPI.storageKey) }, "marin"),
+            ]
+            for entry in cases {
+                entry.apply()
+                _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test", storage: storage)
+                let voice = ((OpenAIStub.session?["audio"] as? [String: Any])?["output"] as? [String: Any])?["voice"] as? String
+                XCTAssertEqual(voice, entry.expected)
+            }
         }
-
-        _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test", storage: storage)
-        XCTAssertEqual(capturedVoice(), "marin")
-
-        VoiceCatalog.setVoice(.sage, for: .realtimeAPI, in: storage)
-        _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test", storage: storage)
-        XCTAssertEqual(capturedVoice(), "sage")
-
-        storage.defaults.set("cove", forKey: LiveVoiceRoute.realtimeAPI.storageKey)
-        _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test", storage: storage)
-        XCTAssertEqual(capturedVoice(), "marin")
-
-        storage.defaults.set("onyx", forKey: LiveVoiceRoute.realtimeAPI.storageKey)
-        _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test", storage: storage)
-        XCTAssertEqual(capturedVoice(), "marin")
     }
 
     func testCodexVoiceStartSendsSelectedChatGPTVoiceAndSanitizesUnsupportedValues() async throws {
         let storage = isolated.storage
         try isolated.seedCodexCredential()
-
-        let defaultVoice = try await runCodexStartVoice(in: storage)
-        XCTAssertEqual(defaultVoice, "cove")
-
-        VoiceCatalog.setVoice(.juniper, for: .chatgpt, in: storage)
-        let selectedVoice = try await runCodexStartVoice(in: storage)
-        XCTAssertEqual(selectedVoice, "juniper")
-
-        storage.defaults.set("marin", forKey: LiveVoiceRoute.chatgpt.storageKey)
-        let fallbackVoice = try await runCodexStartVoice(in: storage)
-        XCTAssertEqual(fallbackVoice, "cove")
+        let cases: [(apply: () -> Void, expected: String)] = [
+            ({}, "cove"),
+            ({ VoiceCatalog.setVoice(.juniper, for: .chatgpt, in: storage) }, "juniper"),
+            ({ storage.defaults.set("marin", forKey: LiveVoiceRoute.chatgpt.storageKey) }, "cove"),
+        ]
+        for entry in cases {
+            entry.apply()
+            let voice = try await runCodexStartVoice(in: storage)
+            XCTAssertEqual(voice, entry.expected)
+        }
     }
 }

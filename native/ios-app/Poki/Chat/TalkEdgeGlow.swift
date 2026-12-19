@@ -55,39 +55,51 @@ struct TalkEdgeGlowContent: View {
     var reduceMotion: Bool
 
     @State private var gradientStops: [Gradient.Stop] = TalkEdgeGlowContent.generateGradientStops()
-    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var scenePhase
+
+    private static let rasterShrink: CGFloat = 4
+    private var strain: DeviceStrain { DeviceStrain.shared }
+    private var conserveGPU: Bool { strain.conservingGPU }
+    private var shouldAnimate: Bool { !reduceMotion && !strain.resting && scenePhase == .active }
 
     var body: some View {
         GeometryReader { geometry in
-            let corner: CGFloat = sizeClass == .regular ? 18 : 55
+            let shrink = Self.rasterShrink
+            let scaledSize = CGSize(width: max(1, geometry.size.width / shrink), height: max(1, geometry.size.height / shrink))
+            let corner: CGFloat = (sizeClass == .regular ? 18 : 55) / shrink
+            let scaledSpread = spread / shrink
             ZStack {
-                if lowPower {
-                    EffectNoBlur(gradientStops: gradientStops, width: 6 * spread, corner: corner, size: geometry.size)
-                    Effect(gradientStops: gradientStops, width: 10 * spread, blur: 6 * spread, corner: corner, size: geometry.size)
+                if conserveGPU {
+                    EffectNoBlur(gradientStops: gradientStops, width: 6 * scaledSpread, corner: corner, size: scaledSize)
+                    Effect(gradientStops: gradientStops, width: 10 * scaledSpread, blur: 6 * scaledSpread, corner: corner, size: scaledSize)
                 } else {
-                    EffectNoBlur(gradientStops: gradientStops, width: 6 * spread, corner: corner, size: geometry.size)
-                    Effect(gradientStops: gradientStops, width: 9 * spread, blur: 4 * spread, corner: corner, size: geometry.size)
-                    Effect(gradientStops: gradientStops, width: 11 * spread, blur: 12 * spread, corner: corner, size: geometry.size)
-                    Effect(gradientStops: gradientStops, width: 15 * spread, blur: 15 * spread, corner: corner, size: geometry.size)
+                    EffectNoBlur(gradientStops: gradientStops, width: 6 * scaledSpread, corner: corner, size: scaledSize)
+                    Effect(gradientStops: gradientStops, width: 10 * scaledSpread, blur: 6 * scaledSpread, corner: corner, size: scaledSize)
+                    Effect(gradientStops: gradientStops, width: 15 * scaledSpread, blur: 14 * scaledSpread, corner: corner, size: scaledSize)
                 }
             }
-            .drawingGroup() // Composite layers into a single render pass
+            .frame(width: scaledSize.width, height: scaledSize.height)
+            .drawingGroup() // Composite reduced-resolution glow layers in one pass
             .mask(LinearGradient(stops: [.init(color: .clear, location: 0.72), .init(color: .white, location: 0.96)],
                                  startPoint: .top, endPoint: .bottom))
+            .scaleEffect(shrink, anchor: .topLeading)
         }
         .opacity(strength)
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .task(id: reduceMotion) {
-            guard !reduceMotion else { return }
-            // A preference change or disappearance cancels this view-owned loop.
+        .task(id: "\(shouldAnimate)|\(conserveGPU)") {
+            guard shouldAnimate else { return }
+            // Keep one non-overlapping glow transition in flight instead of stacking overlapping
+            // full-screen offscreen blurs every 0.5s, and pause automatically in background or thermal strain.
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(lowPower ? 1.0 : 0.5)) }
+                let interval = conserveGPU ? 1.8 : 1.2
+                let duration = conserveGPU ? 1.5 : 1.0
+                do { try await Task.sleep(for: .seconds(interval)) }
                 catch { return }
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: lowPower ? 1.5 : 1.0)) {
+                withAnimation(.easeInOut(duration: duration)) {
                     gradientStops = Self.generateGradientStops()
                 }
             }

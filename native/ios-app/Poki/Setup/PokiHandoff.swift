@@ -26,23 +26,36 @@ enum PokiHandoff {
         let agree: (P256.KeyAgreement.PublicKey) throws -> SharedSecret
     }
 
+    private static let keyLock = NSLock()
+    nonisolated(unsafe) private static var cachedPhoneKey: PhoneKey?
+
     static func phoneKey() -> PhoneKey? {
+        if let hit = keyLock.withLock({ cachedPhoneKey }) { return hit }
+        let resolved: PhoneKey
         if let stored = try? Keychain.read(keyAccount), let kind = stored.first {
             let body = stored.dropFirst()
             if kind == 1, let key = try? SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: body) {
-                return PhoneKey(publicKey: key.publicKey) { try key.sharedSecretFromKeyAgreement(with: $0) }
+                resolved = PhoneKey(publicKey: key.publicKey) { try key.sharedSecretFromKeyAgreement(with: $0) }
+            } else if kind == 0, let key = try? P256.KeyAgreement.PrivateKey(rawRepresentation: body) {
+                resolved = PhoneKey(publicKey: key.publicKey) { try key.sharedSecretFromKeyAgreement(with: $0) }
+            } else if SecureEnclave.isAvailable, let key = try? SecureEnclave.P256.KeyAgreement.PrivateKey() {
+                try? Keychain.write(Data([1]) + key.dataRepresentation, account: keyAccount)
+                resolved = PhoneKey(publicKey: key.publicKey) { try key.sharedSecretFromKeyAgreement(with: $0) }
+            } else {
+                let key = P256.KeyAgreement.PrivateKey()
+                try? Keychain.write(Data([0]) + key.rawRepresentation, account: keyAccount)
+                resolved = PhoneKey(publicKey: key.publicKey) { try key.sharedSecretFromKeyAgreement(with: $0) }
             }
-            if kind == 0, let key = try? P256.KeyAgreement.PrivateKey(rawRepresentation: body) {
-                return PhoneKey(publicKey: key.publicKey) { try key.sharedSecretFromKeyAgreement(with: $0) }
-            }
-        }
-        if SecureEnclave.isAvailable, let key = try? SecureEnclave.P256.KeyAgreement.PrivateKey() {
+        } else if SecureEnclave.isAvailable, let key = try? SecureEnclave.P256.KeyAgreement.PrivateKey() {
             try? Keychain.write(Data([1]) + key.dataRepresentation, account: keyAccount)
-            return PhoneKey(publicKey: key.publicKey) { try key.sharedSecretFromKeyAgreement(with: $0) }
+            resolved = PhoneKey(publicKey: key.publicKey) { try key.sharedSecretFromKeyAgreement(with: $0) }
+        } else {
+            let key = P256.KeyAgreement.PrivateKey()
+            try? Keychain.write(Data([0]) + key.rawRepresentation, account: keyAccount)
+            resolved = PhoneKey(publicKey: key.publicKey) { try key.sharedSecretFromKeyAgreement(with: $0) }
         }
-        let key = P256.KeyAgreement.PrivateKey()
-        try? Keychain.write(Data([0]) + key.rawRepresentation, account: keyAccount)
-        return PhoneKey(publicKey: key.publicKey) { try key.sharedSecretFromKeyAgreement(with: $0) }
+        keyLock.withLock { cachedPhoneKey = resolved }
+        return resolved
     }
 
     struct Imported: Codable, Equatable { let key_id: String; let provider: String; let at: String }
@@ -62,6 +75,7 @@ enum PokiHandoff {
             try ModelKeys.save(opened.secret, for: provider)
             ModelKeys.selectedProvider = provider
             Keychain.delete(keyAccount)
+            keyLock.withLock { cachedPhoneKey = nil }
             let imported = Imported(key_id: id, provider: provider.rawValue, at: ISO8601DateFormatter().string(from: Date()))
             UserDefaults.standard.set(try? JSONEncoder().encode(imported), forKey: importedKey)
             return "took the \(provider.rawValue) key Poki Setup sealed to this phone"
@@ -90,18 +104,24 @@ enum PokiHandoff {
             hello["update"] = update
         }
         if let imported, let data = try? JSONEncoder().encode(imported), let object = try? JSONSerialization.jsonObject(with: data) { hello["imported"] = object }
-        guard let content = try? JSONSerialization.data(withJSONObject: hello, options: [.sortedKeys]), content != lastWritten else { return }
+        guard let content = try? JSONSerialization.data(withJSONObject: hello, options: [.sortedKeys]),
+              keyLock.withLock({ content != lastWritten }) else { return }
         hello["at"] = ISO8601DateFormatter().string(from: Date())
         guard let data = try? JSONSerialization.data(withJSONObject: hello, options: [.sortedKeys]) else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        if (try? data.write(to: helloFile, options: .atomic)) != nil { lastWritten = content }
+        if (try? data.write(to: helloFile, options: .atomic)) != nil {
+            keyLock.withLock { lastWritten = content }
+        }
     }
 
     /// Tests: back to a phone that never talked to the installer.
     static func forget() {
         Keychain.delete(keyAccount)
         UserDefaults.standard.removeObject(forKey: importedKey)
-        lastWritten = nil
+        keyLock.withLock {
+            cachedPhoneKey = nil
+            lastWritten = nil
+        }
         try? FileManager.default.removeItem(at: helloFile)
         try? FileManager.default.removeItem(at: sealedKeyFile)
     }

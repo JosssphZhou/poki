@@ -7,11 +7,14 @@ enum LiveVoiceRoute: String, CaseIterable, Hashable, Sendable {
     case realtimeAPI
     /// ChatGPT account direct live voice via `CodexVoice` (`codex-rs` realtime v3).
     case chatgpt
+    /// Gemini Live WebSocket API (`BidiGenerateContent`) via Google AI Studio API key.
+    case gemini
 
     var defaultVoice: LiveVoiceOption {
         switch self {
         case .realtimeAPI: .marin
         case .chatgpt: .cove
+        case .gemini: .kore
         }
     }
 
@@ -24,6 +27,7 @@ enum LiveVoiceRoute: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .realtimeAPI: "voice.speaker"
         case .chatgpt: "voice.speaker.chatgpt"
+        case .gemini: "voice.speaker.gemini"
         }
     }
 }
@@ -53,6 +57,16 @@ enum LiveVoiceOption: String, CaseIterable, Identifiable, Hashable, Sendable {
     case arbor
     case sol
 
+    // Gemini Live prebuilt voices (curated set from Google AI Studio BidiGenerateContent catalog).
+    case kore
+    case puck
+    case charon
+    case fenrir
+    case aoede
+    case leda
+    case zephyr
+    case orus
+
     private struct Spec {
         let route: LiveVoiceRoute
         let name: LocalizedStringResource
@@ -80,11 +94,25 @@ enum LiveVoiceOption: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .breeze: Spec(route: .chatgpt, name: "Breeze", personality: "Animated and earnest")
         case .arbor: Spec(route: .chatgpt, name: "Arbor", personality: "Easygoing and versatile")
         case .sol: Spec(route: .chatgpt, name: "Sol", personality: "Savvy and relaxed")
+        case .kore: Spec(route: .gemini, name: "Kore", personality: "Firm and clear")
+        case .puck: Spec(route: .gemini, name: "Puck", personality: "Upbeat and lively")
+        case .charon: Spec(route: .gemini, name: "Charon", personality: "Informative and steady")
+        case .fenrir: Spec(route: .gemini, name: "Fenrir", personality: "Excitable and bold")
+        case .aoede: Spec(route: .gemini, name: "Aoede", personality: "Breezy and conversational")
+        case .leda: Spec(route: .gemini, name: "Leda", personality: "Youthful and bright")
+        case .zephyr: Spec(route: .gemini, name: "Zephyr", personality: "Bright and warm")
+        case .orus: Spec(route: .gemini, name: "Orus", personality: "Firm and composed")
         }
     }
 
     var id: String { rawValue }
     var route: LiveVoiceRoute { spec.route }
+    var apiName: String {
+        switch route {
+        case .gemini: rawValue.prefix(1).uppercased() + rawValue.dropFirst()
+        case .realtimeAPI, .chatgpt: rawValue
+        }
+    }
     var displayName: String { AppLocalization.text(spec.name) }
     var personality: String { AppLocalization.text(spec.personality) }
 }

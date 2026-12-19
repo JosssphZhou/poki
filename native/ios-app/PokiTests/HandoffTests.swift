@@ -7,23 +7,25 @@ import XCTest
 /// the phone's key, and Poki turning on by itself after a Poki Setup install.
 @MainActor
 final class HandoffTests: XCTestCase {
-    private var saved: (provider: Any?, wantsOn: Any?, openai: String?)!
+    private var defaultsSnapshot: DefaultsSnapshot?
+    private var savedOpenAIKey: String?
 
     override func setUp() async throws {
-        saved = (UserDefaults.standard.object(forKey: "chat.provider"), UserDefaults.standard.object(forKey: "wantsOn"), ModelKeys.key(.openai))
+        defaultsSnapshot = DefaultsSnapshot(keys: ["chat.provider", "wantsOn"])
+        savedOpenAIKey = ModelKeys.key(.openai)
         PokiHandoff.forget()
     }
 
     override func tearDown() async throws {
         PokiHandoff.forget()
         try? FileManager.default.removeItem(at: SelfSigner.handedIdentity)
-        UserDefaults.standard.set(saved.provider, forKey: "chat.provider")
-        UserDefaults.standard.set(saved.wantsOn, forKey: "wantsOn")
-        if let key = saved.openai { try ModelKeys.save(key, for: .openai) } else { ModelKeys.remove(.openai) }
+        defaultsSnapshot?.restore()
+        defaultsSnapshot = nil
+        if let key = savedOpenAIKey { try ModelKeys.save(key, for: .openai) } else { ModelKeys.remove(.openai) }
     }
 
     private func hello() throws -> [String: Any] {
-        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: PokiHandoff.helloFile)) as? [String: Any])
+        try TestJSON.decodeObject(Data(contentsOf: PokiHandoff.helloFile))
     }
 
     /// What src/install/model-key.mjs writes, made here with the same construction.
@@ -35,12 +37,12 @@ final class HandoffTests: XCTestCase {
         let key = try sender.sharedSecretFromKeyAgreement(with: publicKey)
             .hkdfDerivedSymmetricKey(using: SHA256.self, salt: epk + publicKey.x963Representation, sharedInfo: Data(ModelKeySeal.schema.utf8), outputByteCount: 32)
         let aad = Data(["schema", "key_id", "provider", "bundle_id", "expires_at"].map { header[$0]! }.joined(separator: "\n").utf8)
-        let box = try AES.GCM.seal(try JSONSerialization.data(withJSONObject: ["secret": secret]), using: key, authenticating: aad)
+        let box = try AES.GCM.seal(try TestJSON.encodeObject(["secret": secret]), using: key, authenticating: aad)
         var envelope = header
         envelope["epk"] = epk.base64URL
         envelope["nonce"] = Data(box.nonce).base64URL
         envelope["ct"] = (box.ciphertext + box.tag).base64URL
-        return try JSONSerialization.data(withJSONObject: envelope)
+        return try TestJSON.encodeObject(envelope)
     }
 
     /// A model key the installer sealed to this phone is taken once: it becomes the chat's key, the file
@@ -52,7 +54,7 @@ final class HandoffTests: XCTestCase {
         } catch {
             throw XCTSkip("this test host has no keychain (an unsigned build): \(error)")
         }
-        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        let model = TestAppFactory.makeApp()
         model.handoffTick()
         let offer = try XCTUnwrap(try hello()["model_key"] as? [String: String])
         let publicKey = try P256.KeyAgreement.PublicKey(x963Representation: XCTUnwrap(Data(base64URL: XCTUnwrap(offer["public_key"]))))
@@ -81,7 +83,7 @@ final class HandoffTests: XCTestCase {
     /// The hello tells the installer whether the local connection answers, and the one sentence for the
     /// person when it does not.
     func testTheHelloSaysWhetherTheLocalConnectionAnswers() throws {
-        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        let model = TestAppFactory.makeApp()
         model.loopback.simulate(.off)
         model.handoffTick()
         let off = try XCTUnwrap(try hello()["loopback"] as? [String: Any])
@@ -97,14 +99,14 @@ final class HandoffTests: XCTestCase {
     /// turns on by itself. Without Poki Setup's install, a new Poki waits for the owner.
     func testAPokiSetupInstallTurnsPokiOnByItself() throws {
         UserDefaults.standard.removeObject(forKey: "wantsOn")
-        XCTAssertFalse(AppModel(launcher: FakeLauncher(), pairer: FakePairing()).wantsOn)
+        XCTAssertFalse(TestAppFactory.makeApp().wantsOn)
 
         try FileManager.default.createDirectory(at: SelfSigner.handedIdentity.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: SelfSigner.handedIdentity)
         UserDefaults.standard.removeObject(forKey: "wantsOn")
-        XCTAssertTrue(AppModel(launcher: FakeLauncher(), pairer: FakePairing()).wantsOn)
+        XCTAssertTrue(TestAppFactory.makeApp().wantsOn)
 
         UserDefaults.standard.set(false, forKey: "wantsOn")
-        XCTAssertFalse(AppModel(launcher: FakeLauncher(), pairer: FakePairing()).wantsOn, "an owner who turned Poki off keeps it off")
+        XCTAssertFalse(TestAppFactory.makeApp().wantsOn, "an owner who turned Poki off keeps it off")
     }
 }

@@ -46,8 +46,16 @@ struct CapsuleField: UIViewRepresentable {
         view.accessibilityIdentifier = "capsule.field"
         view.accessibilityLabel = AppLocalization.text(LocalizedStringResource("Message Poki"))
         view.updateFont(for: UIContentSizeCategory(typeSize))
-        view.setPlain(text)
+        context.coordinator.updateText(text, in: view)
+        view.onCompositionEnd = { [weak coordinator = context.coordinator, weak view] in
+            guard let coordinator, let view else { return }
+            coordinator.finishInput(in: view)
+        }
         mentions?.view = view
+        editorBridge?.view = view
+        editorBridge?.onExternalWrite = { [weak coordinator = context.coordinator] in
+            coordinator?.clearPendingPublishedEchoes()
+        }
         let swipe = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.swiped(_:)))
         swipe.delegate = context.coordinator
         swipe.cancelsTouchesInView = false
@@ -58,21 +66,13 @@ struct CapsuleField: UIViewRepresentable {
     func updateUIView(_ view: CapsuleTextView, context: Context) {
         context.coordinator.parent = self
         mentions?.view = view
-        view.updateFont(for: UIContentSizeCategory(typeSize))
-        view.accessibilityLabel = AppLocalization.text(LocalizedStringResource("Message Poki"))
-        // A write from outside (a recommendation, dictation, app insertion, Send emptying the field):
-        // render it whole, keeping an explicit cursor target when provided. Never while the keyboard is
-        // composing: an update that came with the binding a keystroke behind (the mention list appearing,
-        // say) rewrote the field and committed the pending Pinyin as Latin letters ("tai" became
-        // "ttaiai"). Outside writes do not happen mid-composition, and the binding catches up on the
-        // next change.
-        if view.markedTextRange == nil, view.plainText != text {
-            if let target = editorBridge?.consumePendingCursor() {
-                view.setPlain(text, cursorUTF16: target)
-            } else {
-                view.setPlain(text)
-            }
+        editorBridge?.view = view
+        editorBridge?.onExternalWrite = { [weak coordinator = context.coordinator] in
+            coordinator?.clearPendingPublishedEchoes()
         }
+        view.updateFont(for: UIContentSizeCategory(typeSize))
+        context.coordinator.updateAccessibilityLabel(in: view)
+        context.coordinator.updateText(text, in: view)
         if focused, !view.isFirstResponder {
             DispatchQueue.main.async { view.becomeFirstResponder() }
         } else if !focused, view.isFirstResponder {
@@ -82,25 +82,97 @@ struct CapsuleField: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: CapsuleTextView, context: Context) -> CGSize? {
         let width = proposal.width ?? 280
-        let fit = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let font = view.font ?? CapsuleTextView.bodyFont
+        let singleLine = (font.lineHeight + view.textContainerInset.top + view.textContainerInset.bottom).rounded(.up)
+        if view.textStorage.length == 0 {
+            return CGSize(width: width, height: min(singleLine, max(maxHeight, singleLine)))
+        }
+        let fit = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let most = (font.lineHeight * CGFloat(maxLines) + view.textContainerInset.top + view.textContainerInset.bottom).rounded(.up)
-        return CGSize(width: width, height: min(fit, most, max(maxHeight, font.lineHeight + view.textContainerInset.top + view.textContainerInset.bottom)))
+        return CGSize(width: width, height: min(fit, most, max(maxHeight, singleLine)))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: CapsuleField
+        /// Last `text` value received from SwiftUI `updateUIView`. Comparing incoming updates
+        /// against this (instead of locally-mutated text) ensures unrelated SwiftUI re-renders
+        /// carrying the prior binding value during IME composition never look like external writes.
+        private var lastBindingText: String?
+        /// Pending genuine external text update waiting for active IME composition to finish.
+        private var pendingExternalText: String?
+        /// Values recently published from this text view whose asynchronous SwiftUI `updateUIView`
+        /// echo has not yet caught up. A lagged echo must not overwrite ongoing IME composition.
+        private var pendingPublishedEchoes: [String] = []
         /// The message was scrolled away from its first line when the swipe began.
         private var startedScrolled = false
+        private var lastAccessibilityLanguage: String?
 
         init(parent: CapsuleField) { self.parent = parent }
+
+        func updateAccessibilityLabel(in view: CapsuleTextView) {
+            let language = AppLocalization.language
+            guard lastAccessibilityLanguage != language else { return }
+            lastAccessibilityLanguage = language
+            view.accessibilityLabel = AppLocalization.text(LocalizedStringResource("Message Poki"))
+        }
+
+        func clearPendingPublishedEchoes() {
+            pendingPublishedEchoes.removeAll()
+            lastBindingText = nil
+        }
+
+        func updateText(_ text: String, in view: CapsuleTextView) {
+            if lastBindingText == text {
+                applyPendingText(in: view)
+                return
+            }
+            lastBindingText = text
+            if let echoIndex = pendingPublishedEchoes.lastIndex(of: text) {
+                pendingPublishedEchoes.removeFirst(echoIndex + 1)
+                return
+            }
+            pendingPublishedEchoes.removeAll()
+            pendingExternalText = text
+            applyPendingText(in: view)
+        }
+
+        private func applyPendingText(in view: CapsuleTextView) {
+            guard view.markedTextRange == nil, let text = pendingExternalText else { return }
+            pendingExternalText = nil
+            view.setPlain(text, cursorUTF16: parent.editorBridge?.consumePendingCursor())
+        }
+
+        func finishInput(in view: CapsuleTextView) {
+            guard view.markedTextRange == nil else { return }
+            if pendingExternalText != nil {
+                applyPendingText(in: view)
+            } else {
+                publishText(from: view)
+            }
+            view.reconcile()
+        }
+
+        private func publishText(from view: CapsuleTextView) {
+            guard pendingExternalText == nil else { return }
+            let plain = view.plainText
+            if parent.text != plain {
+                pendingPublishedEchoes.append(plain)
+                if pendingPublishedEchoes.count > 64 {
+                    pendingPublishedEchoes.removeFirst(pendingPublishedEchoes.count - 64)
+                }
+                parent.text = plain
+            }
+        }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             if text == "\n" {
                 guard textView.markedTextRange == nil else { return true }
-                if let view = textView as? CapsuleTextView { parent.text = view.plainText }
+                if let view = textView as? CapsuleTextView {
+                    applyPendingText(in: view)
+                    publishText(from: view)
+                }
                 parent.onSubmit()
                 return false
             }
@@ -109,8 +181,15 @@ struct CapsuleField: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             guard let view = textView as? CapsuleTextView else { return }
-            view.reconcile()
-            if parent.text != view.plainText { parent.text = view.plainText }
+            if view.markedTextRange == nil, pendingExternalText != nil {
+                DispatchQueue.main.async { [weak self, weak view] in
+                    guard let view else { return }
+                    self?.finishInput(in: view)
+                }
+            } else {
+                view.reconcile()
+                publishText(from: view)
+            }
             parent.mentions?.update(view.mentionQuery())
             mentionReadiness(view)
         }
@@ -219,10 +298,21 @@ final class CapsuleScroll {
     var scrolledDown = false
 }
 
-/// Coordinates cursor-aware app capsule insertions with `CapsuleTextView`.
+/// Coordinates cursor-aware app capsule insertions and IME composition checks with `CapsuleTextView`.
+@MainActor
 final class CapsuleEditorBridge {
     var plainCursorUTF16: Int?
     private var pendingCursorUTF16: Int?
+    weak var view: CapsuleTextView?
+    var onExternalWrite: (() -> Void)?
+
+    var isComposingMarkedText: Bool {
+        view?.markedTextRange != nil
+    }
+
+    func willReplaceTextExternally() {
+        onExternalWrite?()
+    }
 
     func scheduleCursor(_ utf16Offset: Int) {
         pendingCursorUTF16 = utf16Offset
@@ -244,8 +334,10 @@ final class CapsuleTextView: UITextView {
     private var requestedCategory: UIContentSizeCategory?
     private var needsFontRefresh = false
     private var needsIconRefresh = false
+    var onCompositionEnd: (() -> Void)?
 
     func updateFont(for category: UIContentSizeCategory) {
+        if requestedCategory == category, !needsFontRefresh { return }
         requestedCategory = category
         refreshFont()
     }
@@ -258,8 +350,9 @@ final class CapsuleTextView: UITextView {
         let next = Self.textFont(compatibleWith: traits)
         guard needsFontRefresh || font != next else { return }
         needsFontRefresh = false
+        let selection = plainSelection
         font = next
-        redraw()
+        redraw(selection: selection)
         invalidateIntrinsicContentSize()
     }
 
@@ -272,7 +365,10 @@ final class CapsuleTextView: UITextView {
         }
         // An icon arrived or the installed apps changed: the capsules are pictures, so they are made again.
         iconsChanged = NotificationCenter.default.addObserver(forName: AppIconStore.changed, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.redraw() }
+            MainActor.assumeIsolated {
+                guard let self, self.textStorage.length > 0 else { return }
+                self.redraw()
+            }
         }
     }
 
@@ -284,6 +380,14 @@ final class CapsuleTextView: UITextView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Not implemented") }
+
+    override func unmarkText() {
+        let wasComposing = markedTextRange != nil
+        super.unmarkText()
+        if wasComposing {
+            DispatchQueue.main.async { [weak self] in self?.onCompositionEnd?() }
+        }
+    }
 
     override var keyCommands: [UIKeyCommand]? {
         let newline = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(insertLineBreak))
@@ -304,16 +408,21 @@ final class CapsuleTextView: UITextView {
     /// The field's text with each capsule read back as the words it stands for.
     var plainText: String { Self.plain(textStorage, in: NSRange(location: 0, length: textStorage.length)) }
 
-    /// Replaces everything with `plain`, placing the caret at `cursorUTF16` (or the end when nil).
     func setPlain(_ plain: String, cursorUTF16: Int? = nil) {
-        textStorage.setAttributedString(render(CapsuleText.segments(plain)))
+        guard markedTextRange == nil else { return }
+        let current = plainText
+        guard current != plain || cursorUTF16 != nil else { return }
+        let selection: NSRange
         if let cursorUTF16 {
-            let clamped = max(0, min(cursorUTF16, plain.utf16.count))
-            selectedRange = NSRange(location: storageOffset(clamped), length: 0)
+            selection = NSRange(location: max(0, min(cursorUTF16, plain.utf16.count)), length: 0)
         } else {
-            selectedRange = NSRange(location: textStorage.length, length: 0)
+            selection = Self.rebase(plainSelection, from: current, to: plain)
         }
-        typingAttributes = baseAttributes
+        if current != plain {
+            render(CapsuleText.segments(plain), selecting: selection)
+        } else {
+            selectPlain(selection)
+        }
     }
 
     /// After every edit: names that are now whole become capsules, and capsules whose words are no
@@ -328,28 +437,61 @@ final class CapsuleTextView: UITextView {
         }
         let wanted = CapsuleText.segments(plainText)
         guard wanted != segments() else { return }
-        replaceKeepingSelection(with: wanted)
+        render(wanted, selecting: plainSelection)
     }
 
-    private func redraw() {
+    private func redraw(selection: NSRange? = nil) {
         guard markedTextRange == nil else { needsIconRefresh = true; return }
         needsIconRefresh = false
-        replaceKeepingSelection(with: CapsuleText.segments(plainText))
+        render(CapsuleText.segments(plainText), selecting: selection ?? plainSelection)
     }
 
-    private func replaceKeepingSelection(with wanted: [CapsuleText.Segment]) {
+    private var plainSelection: NSRange {
         let selection = selectedRange
+        guard selection.location != NSNotFound else { return NSRange(location: plainText.utf16.count, length: 0) }
         let start = plainOffset(selection.location)
-        let end = plainOffset(selection.location + selection.length)
-        textStorage.beginEditing()
-        textStorage.setAttributedString(render(wanted))
-        textStorage.endEditing()
-        let from = storageOffset(start), to = storageOffset(end)
+        let end = plainOffset(NSMaxRange(selection))
+        return NSRange(location: start, length: end - start)
+    }
+
+    private func selectPlain(_ selection: NSRange) {
+        let from = storageOffset(selection.location), to = storageOffset(NSMaxRange(selection))
         selectedRange = NSRange(location: from, length: max(0, to - from))
         typingAttributes = baseAttributes
     }
 
+    private static func rebase(_ selection: NSRange, from old: String, to new: String) -> NSRange {
+        let prefix = zip(old, new).lazy.prefix { $0.0.utf16.elementsEqual($0.1.utf16) }.count
+        let suffix = zip(old.dropFirst(prefix).reversed(), new.dropFirst(prefix).reversed())
+            .lazy.prefix { $0.0.utf16.elementsEqual($0.1.utf16) }.count
+        let start = old.prefix(prefix).utf16.count
+        let oldEnd = old.dropLast(suffix).utf16.count
+        let newEnd = new.dropLast(suffix).utf16.count
+        func offset(_ position: Int, movesAfterInsertion: Bool) -> Int {
+            if position < start || (position == start && !movesAfterInsertion) { return position }
+            if position >= oldEnd { return position + newEnd - oldEnd }
+            return start
+        }
+        let lower = offset(selection.location, movesAfterInsertion: true)
+        let upper = offset(NSMaxRange(selection), movesAfterInsertion: selection.length == 0)
+        return NSRange(location: lower, length: max(0, upper - lower))
+    }
+
     // MARK: Plain text in and out
+
+    private func render(_ segments: [CapsuleText.Segment], selecting selection: NSRange) {
+        let attributed = render(segments)
+        textStorage.beginEditing()
+        if attributed.string.utf16.elementsEqual(textStorage.string.utf16) {
+            attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length)) { attributes, range, _ in
+                textStorage.setAttributes(attributes, range: range)
+            }
+        } else {
+            textStorage.setAttributedString(attributed)
+        }
+        textStorage.endEditing()
+        selectPlain(selection)
+    }
 
     private func render(_ segments: [CapsuleText.Segment]) -> NSAttributedString {
         let out = NSMutableAttributedString()

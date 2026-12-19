@@ -59,6 +59,7 @@ struct ChatView: View {
 
     /// The message field has the keyboard.
     @State private var writing = false
+    @State private var prepareTask: Task<Void, Never>?
     @State private var composerSettingsPresented = false
     /// Plus's sheet is up: apps, photos, files and connectors.
     @State private var adding = false
@@ -69,6 +70,7 @@ struct ChatView: View {
     @State private var restarts = 0
     /// The page's height, for how far your first words rise.
     @State private var pageHeight: CGFloat = 0
+    @State private var shownCache = ShownEntriesCache()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.coveredByDrawer) private var coveredByDrawer
@@ -93,7 +95,7 @@ struct ChatView: View {
 
     /// The conversation without the greeting's lines, which the home page said itself.
     private var shown: [ChatEntry] {
-        Self.transcriptEntries(chat.entries, revealed: searchJump?.entryID ?? revealedSearchEntryID)
+        shownCache.entries(from: chat.entries, revealed: searchJump?.entryID ?? revealedSearchEntryID)
     }
 
     private static func containsSearchEntry(_ entries: [ChatEntry], id: UUID?) -> Bool {
@@ -237,13 +239,14 @@ struct ChatView: View {
                                       scrollReplyQuestion = nil
                                       chat.send(text, attachments: attachments, replyingTo: reply)
                                   }, stop: chat.stop, openVoice: openVoice, openChatGPTSignIn: openChatGPTSignIn, openVoiceKey: openVoiceKey,
-                                  openModel: openModel, noticeHeight: max(120, pageHeight * 0.6))
+                                  openModel: openModel, onDraftActivityChanged: { chat.setDraftActivity($0) },
+                                  noticeHeight: max(120, pageHeight * 0.6))
                     .logStartupAppearance(.composer)
             }
             .padding(.horizontal, 18).padding(.top, 6).padding(.bottom, 10)
             .frame(maxWidth: 720) }
         }
-        .background { HomeBackdrop(home: home, working: busy, frozen: bare) }
+        .background { HomeBackdrop(home: home, working: busy, frozen: bare, paused: writing || voice.isOn) }
         .overlayPreferenceValue(PicturePlaceKey.self) { anchors in
             GeometryReader { proxy in
                 if !bare {
@@ -266,9 +269,17 @@ struct ChatView: View {
         #endif
         // The bear says hi as a talk begins.
         .onChange(of: voice.isOn) { _, on in if on { pokes += 1 } }
-        .onChange(of: writing) { _, focused in if focused { model.prepareForTask() } }
-        .onChange(of: draft.wrappedValue) { _, text in
-            chat.setDraftActivity(!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .onChange(of: writing) { _, focused in
+            prepareTask?.cancel()
+            prepareTask = nil
+            FramePacingProbe.shared.markPhase(focused ? "composer_focused" : "composer_unfocused")
+            guard focused else { return }
+            // Defer runner warm-up until the keyboard slide-up spring settles so frame 0 stays hitch-free.
+            prepareTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, writing else { return }
+                model.prepareForTask()
+            }
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { pageHeight = $0 }
         .animation(.snappy, value: voice.isOn)
@@ -738,6 +749,26 @@ struct TranscriptLayout {
                 afterSeparator = false
             }
         }
+    }
+}
+
+/// Caches the filtered transcript array so identical `chat.entries` buffers preserve array identity
+/// and keep `TranscriptLayoutCache.isTriviallyIdentical` hitting across unrelated view updates.
+final class ShownEntriesCache {
+    private var source: [ChatEntry] = []
+    private var revealed: UUID?
+    private var hasCached = false
+    private var cached: [ChatEntry] = []
+
+    func entries(from entries: [ChatEntry], revealed: UUID?) -> [ChatEntry] {
+        if hasCached, self.revealed == revealed, source.isTriviallyIdentical(to: entries) {
+            return cached
+        }
+        source = entries
+        self.revealed = revealed
+        hasCached = true
+        cached = ChatView.transcriptEntries(entries, revealed: revealed)
+        return cached
     }
 }
 
@@ -1540,6 +1571,7 @@ struct ComposerInputView: View {
     /// Settings, where the OpenAI key that Talk with Poki needs is added (or Live Voice turned on).
     var openVoiceKey: () -> Void = {}
     var openModel: () -> Void = {}
+    var onDraftActivityChanged: ((Bool) -> Void)? = nil
     @State private var taskSettings = ComposerTaskSettings.Kind.simulatorPreview
     @State private var modelPreviewSelection = ComposerTaskSettings.ModelSelection.simulatorPreview
     @State private var resumeEditing: Bool = false
@@ -1624,27 +1656,22 @@ struct ComposerInputView: View {
     private var talking: Bool { voice.talkState.map { !$0.isFailed } ?? false }
 
     private static let voiceKeyNotice = "voice.key"
-    private static let voiceFailedNotice = "voice.failed"
     private static let fileNotice = "composer.file"
     private static let dictationNotice = "composer.dictation"
 
     /// Talk with Poki with no voice key (or Live Voice off): what it is missing, and where to add it.
     private func postVoiceKeyNotice() {
-        let off = ModelKeys.hasKey(.openai) && VoiceDirect.account == nil
+        let off = (ModelKeys.hasKey(.openai) || ModelKeys.hasKey(.gemini)) && VoiceDirect.account == nil
         notices.post(Notice(id: Self.voiceKeyNotice, style: .warning,
                             title: AppLocalization.text(off ? LocalizedStringResource("Live Voice Is Off") : LocalizedStringResource("No Voice Key Set Up")),
                             message: AppLocalization.text(off ? LocalizedStringResource("Turn it on in Settings. Dictate works without it.")
-                                                              : LocalizedStringResource("Talk needs an OpenAI key. Dictate works without one.")),
+                                                              : LocalizedStringResource("Talk needs ChatGPT, an OpenAI key, or a Gemini key. Dictate works without one.")),
                             actionTitle: AppLocalization.text(off ? LocalizedStringResource("Open Settings") : LocalizedStringResource("Add Key"))),
                      action: { needsKey = false; openVoiceKey() }, onDismiss: { needsKey = false })
     }
 
-    /// A talk that broke: it ends at once (the field comes back), and why it broke, with Try Again,
-    /// waits in the notice slot.
     private func showVoiceFailure(_ state: TalkState) {
-        notices.post(Notice(id: Self.voiceFailedNotice, style: .error, title: state.word, message: state.reason,
-                            actionTitle: AppLocalization.text(LocalizedStringResource("Try Again"))),
-                     action: { openVoice() })
+        notices.postVoiceFailure(state, openPoki: { focused = true }, retry: openVoice)
         voice.dismissProblem()
         #if DEBUG && targetEnvironment(simulator)
         voice.staged = nil
@@ -1669,8 +1696,10 @@ struct ComposerInputView: View {
                 if !isSettingsPreview, talking, let talk = voice.talkState {
                     ScrollView {
                         Group {
-                            TalkBar(state: talk, since: talkStarted, muted: voice.muted, toggleMute: { voice.muted.toggle() },
-                                    interrupt: voice.stopTalking, end: voice.stop,
+                            TalkBar(state: talk, since: talkStarted, muted: voice.muted,
+                                    liveCaption: voice.fastVoiceLiveCaption,
+                                    toggleMute: { voice.muted.toggle() },
+                                    interrupt: voice.stopTalking, end: { voice.stop() },
                                     retry: {
                                         let needsSignIn = voice.needsChatGPTSignIn
                                         voice.dismissProblem()
@@ -1765,6 +1794,7 @@ struct ComposerInputView: View {
         .onChange(of: talking) { _, talking in if talking { focused = false; needsKey = false } }
         // A suggestion picked or a task starting puts the key's message away.
         .onChange(of: input) { _, text in if !text.isEmpty, !dictation.on { needsKey = false } }
+        .onChange(of: hasText, initial: true) { _, active in onDraftActivityChanged?(active) }
         // The keyboard asked for (a suggestion, New Conversation) while the talk's bar stands in the
         // field's place has no field to go to; over the key's message it brings the field back.
         .onChange(of: focused) { _, now in
@@ -2275,6 +2305,7 @@ struct ComposerInputView: View {
             return
         }
         guard !running || answering && hasText, canSend else { return }
+        guard !editorBridge.isComposingMarkedText else { return }
         problem = nil
         dictation.cancel(model)
         let text = input
@@ -2286,6 +2317,7 @@ struct ComposerInputView: View {
         photoAssets = [:]
         sends += 1
         sent = (text, Date())
+        editorBridge.willReplaceTextExternally()
         input = ""
         // Once more after the keyboard has settled, for a commit that arrives in pieces.
         // A new conversation or another send owns a different draft by then.
@@ -2297,7 +2329,10 @@ struct ComposerInputView: View {
             #endif
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, attachmentDraft.generation == generation else { return }
-            if input == text { input = "" }
+            if input == text {
+                editorBridge.willReplaceTextExternally()
+                input = ""
+            }
         }
     }
 }
@@ -2407,7 +2442,7 @@ struct LiveVoiceTranscript: View {
     var body: some View {
         if voice.isOn || !voice.lines.isEmpty {
             let lines = voice.lines
-            VStack(spacing: 4) {
+            LazyVStack(spacing: 4) {
                 Label(voice.isOn ? LocalizedStringKey("Talk with Poki") : LocalizedStringKey("Voice conversation"), systemImage: "waveform")
                     .font(.allo(.caption, .medium)).foregroundStyle(ChatColor.secondary)
                     .padding(.top, 12).padding(.bottom, 4).frame(maxWidth: .infinity)
@@ -2426,7 +2461,7 @@ struct LiveVoiceTranscript: View {
                     MessageBubble(direction: .outgoing, text: AppLocalization.text(LocalizedStringResource("Listening…")), tail: true).opacity(hearing)
                 }
             }
-            .animation(PlanMotion.enter, value: voice.lines)
+            .animation(PlanMotion.enter, value: voice.lines.count)
         }
     }
 }

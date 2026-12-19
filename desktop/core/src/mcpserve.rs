@@ -25,7 +25,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(200);
 /// How the phone is reached now, and its MCP session there.
 enum Way {
     Local(Link),
-    Relay { url: String, token: String },
+    Relay { url: String, token: String, http: reqwest::Client },
     /// PokiCore on this Mac for an iOS Simulator (`poki-core-mac`, one JSON-RPC message per line).
     Simulator { io: Mutex<(tokio::process::ChildStdin, tokio::io::Lines<BufReader<tokio::process::ChildStdout>>)>, _child: tokio::process::Child },
 }
@@ -364,8 +364,7 @@ async fn send_on(phone: &Phone, body: &Value) -> std::result::Result<(Value, Opt
             let a = link.request(&headers, &body.to_string(), CALL_TIMEOUT).await?;
             (a.status, a.headers.get("mcp-session-id").cloned(), a.body)
         }
-        Way::Relay { url, token } => {
-            let http = reqwest::Client::builder().timeout(CALL_TIMEOUT).build().map_err(|e| (false, e.into()))?;
+        Way::Relay { url, token, http } => {
             let mut req = http.post(url).bearer_auth(token).body(body.to_string());
             for (k, v) in &headers { req = req.header(k.as_str(), v.as_str()); }
             // A failed connect never reached the phone; any other error may have (a timeout after the send).
@@ -403,7 +402,16 @@ fn simulator_way() -> Result<Way> {
     let mut child = tokio::process::Command::new(path).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn()?;
     let stdin = child.stdin.take().ok_or_else(|| Error::msg("no stdin"))?;
     let stdout = child.stdout.take().ok_or_else(|| Error::msg("no stdout"))?;
-    Ok(Way::Simulator { io: Mutex::new((stdin, BufReader::new(stdout).lines())), _child: child })
+    Ok(Way::Simulator { io: Mutex::new((stdin, BufReader::with_capacity(128 * 1024, stdout).lines())), _child: child })
+}
+
+fn relay_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(CALL_TIMEOUT)
+        .tcp_nodelay(true)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .build()
+        .map_err(Into::into)
 }
 
 /// The relay, through the first connector link the person added, signed in as Poki Setup does in
@@ -411,7 +419,7 @@ fn simulator_way() -> Result<Way> {
 async fn relay_way() -> Result<Way> {
     let link = mcp::all()?.into_iter().next().ok_or_else(|| Error::msg("No connector link is saved on this computer."))?;
     let token = mcp::access_token(&link.url, "poki-mcp").await?;
-    Ok(Way::Relay { url: link.url, token })
+    Ok(Way::Relay { url: link.url, token, http: relay_http_client()? })
 }
 
 #[cfg(test)]
@@ -435,7 +443,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_relay_that_cannot_be_reached_reports_nothing_sent() {
-        let relay = |url: String| Phone { way: Arc::new(Way::Relay { url, token: "t".into() }), session: None, tools: vec![], instructions: None };
+        let relay = |url: String| Phone { way: Arc::new(Way::Relay { url, token: "t".into(), http: relay_http_client().unwrap() }), session: None, tools: vec![], instructions: None };
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call"});
         // Nothing listens on this port: the connect fails, so the call never reached the phone and may be retried.
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -458,10 +466,59 @@ mod tests {
             let response = format!("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
             stream.write_all(response.as_bytes()).await.unwrap();
         });
-        let phone = Phone { way: Arc::new(Way::Relay { url, token: "expired".into() }), session: None, tools: vec![], instructions: None };
+        let phone = Phone { way: Arc::new(Way::Relay { url, token: "expired".into(), http: relay_http_client().unwrap() }), session: None, tools: vec![], instructions: None };
         let answer = send_on(&phone, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call"})).await;
         assert!(matches!(answer, Err((false, _))), "the relay refused the token before the phone saw the call");
         relay.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn relay_reuses_persistent_http_connection_across_calls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_server = accepts.clone();
+        let server = tokio::spawn(async move {
+            let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: keep-alive\r\nContent-Length: {}\r\n\r\n{}",
+                reply.len(),
+                reply
+            );
+            for _ in 0..5 {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                accepts_server.fetch_add(1, Ordering::SeqCst);
+                let resp = resp.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    loop {
+                        match sock.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                if sock.write_all(resp.as_bytes()).await.is_err() { break; }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let phone = Phone {
+            way: Arc::new(Way::Relay { url: format!("http://127.0.0.1:{port}/mcp"), token: "t".into(), http: relay_http_client().unwrap() }),
+            session: Some("s1".into()),
+            tools: vec![],
+            instructions: None,
+        };
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call"});
+        for _ in 0..5 {
+            let (val, _) = send_on(&phone, &body).await.unwrap();
+            assert_eq!(val["result"]["ok"], true);
+        }
+        server.abort();
+        assert_eq!(accepts.load(Ordering::SeqCst), 1, "all 5 relay calls must reuse a single pooled keep-alive TCP connection");
     }
 
     #[test]

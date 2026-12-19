@@ -100,14 +100,14 @@ final class ModelListsTests: XCTestCase {
     }
 
     func testCodexModelsRequestNamesTheWorkspace() throws {
-        let token = Self.jwt(["https://api.openai.com/auth": ["chatgpt_account_id": "workspace-1"], "exp": 4_102_444_800])
+        let token = try TestKeychain.makeJWT(payload: ["https://api.openai.com/auth": ["chatgpt_account_id": "workspace-1"], "exp": 4_102_444_800], alg: "none", typ: nil)
         let request = try XCTUnwrap(ModelCatalog.codexModelsRequest(accessToken: token))
         XCTAssertEqual(request.url?.host, "chatgpt.com")
         XCTAssertEqual(request.url?.path, "/backend-api/codex/models")
         XCTAssertEqual(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.name, "client_version")
         XCTAssertEqual(request.value(forHTTPHeaderField: "chatgpt-account-id"), "workspace-1")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
-        XCTAssertNil(ModelCatalog.codexModelsRequest(accessToken: Self.jwt(["exp": 4_102_444_800])))
+        XCTAssertNil(ModelCatalog.codexModelsRequest(accessToken: try TestKeychain.makeJWT(payload: ["exp": 4_102_444_800], alg: "none", typ: nil)))
     }
 
     func testListIsStaleWhenMissingOrADayOld() {
@@ -209,17 +209,8 @@ final class ModelListsTests: XCTestCase {
         XCTAssertEqual(line, "version = \"\(ModelCatalog.codexClientVersion)\"")
     }
 
-    func testAWorkspaceTokenWithANullFedrampClaimStillNamesTheWorkspace() {
-        let token = Self.jwt(["https://api.openai.com/auth": ["chatgpt_account_id": "workspace-2", "chatgpt_account_is_fedramp": NSNull()], "exp": 4_102_444_800])
+    func testAWorkspaceTokenWithANullFedrampClaimStillNamesTheWorkspace() throws {
+        let token = try TestKeychain.makeJWT(payload: ["https://api.openai.com/auth": ["chatgpt_account_id": "workspace-2", "chatgpt_account_is_fedramp": NSNull()], "exp": 4_102_444_800], alg: "none", typ: nil)
         XCTAssertEqual(CodexAccount.chatGPTAccountID(token), "workspace-2")
-    }
-
-    private static func jwt(_ claims: [String: Any]) -> String {
-        func part(_ object: Any) -> String {
-            let data = try! JSONSerialization.data(withJSONObject: object)
-            return data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
-                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        }
-        return "\(part(["alg": "none"])).\(part(claims)).c2ln"
     }
 }

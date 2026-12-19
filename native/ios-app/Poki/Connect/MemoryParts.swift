@@ -238,12 +238,11 @@ struct UsedIn: View {
     }
 }
 
-/// A grey capsule (TaskCard's quiet capsule), or Poki's blue one for Save.
+/// A grey capsule (TaskCard's quiet capsule).
 struct MemoryPill: View {
     var title: LocalizedStringKey
     var symbol: String? = nil
     var tint: Color = Color(.label)
-    var solid = false
     var action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
@@ -253,12 +252,10 @@ struct MemoryPill: View {
                 if let symbol { Image(systemName: symbol).font(.system(size: 13, weight: .semibold)) }
                 Text(title).font(.allo(.subheadline, .semibold)).lineLimit(1)
             }
-            .foregroundStyle(solid ? Color.white : tint)
+            .foregroundStyle(tint)
             .frame(maxWidth: .infinity, minHeight: 42)
-            // A solid pill that cannot be pressed pales its ground only, as the design draws it: faded
-            // whole, its white words all but vanished into the pale blue.
-            .background(solid ? Tint.blue.opacity(isEnabled ? 1 : 0.25) : Color(.tertiarySystemFill), in: .capsule)
-            .opacity(solid || isEnabled ? 1 : 0.3)
+            .background(Color(.tertiarySystemFill), in: .capsule)
+            .opacity(isEnabled ? 1 : 0.3)
         }
         // Not `.plain`: that halves a disabled button whole, words and all.
         .buttonStyle(PressedDimStyle())

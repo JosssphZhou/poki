@@ -21,7 +21,7 @@ final class SetupSettingsTests: XCTestCase {
 
     @MainActor
     func testPairingDoesNotHandOffToSettingsWithoutAWorkingConnection() async {
-        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        let model = TestAppFactory.makeApp()
         model.loopback.simulate(.noAnswer)
 
         let started = await model.startPairing()
@@ -35,19 +35,15 @@ final class SetupSettingsTests: XCTestCase {
 
     @MainActor
     func testImportAfterFailedPairingShowsSavedFileWithoutRetryOrVerification() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let suite = "SetupSettingsTests.\(folder.lastPathComponent)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let path = folder.appendingPathComponent("pairing.plist")
-        let storage = PokiStorage(defaults: defaults, appGroupDefaults: defaults, keychainService: suite,
-                                  codexService: suite, codexHome: folder, pairingFileURL: path)
+        let isolated = try IsolatedTestStorage(prefix: "SetupSettingsTests")
+        let storage = isolated.storage
+        let path = isolated.pairingFileURL
         defer {
             SetupVault.forget(storage: storage)
-            defaults.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: folder)
+            try? isolated.tearDown()
         }
 
-        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), storage: storage)
+        let model = TestAppFactory.makeApp(storage: storage)
         model.loopback.simulate(.noAnswer)
         _ = await model.startPairing()
         guard case .failed? = model.pairing else { return XCTFail("Expected a failed pairing attempt") }
@@ -112,7 +108,7 @@ final class SetupSettingsTests: XCTestCase {
     /// the Settings home has a row for the same page.
     @MainActor
     func testSetupSettingsPageListsTheWholeSetup() async throws {
-        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        let model = TestAppFactory.makeApp()
         let chat = ChatModel(app: model)
         let elements = try await renderElements(
             NavigationStack { SetupSettingsPage(path: .constant(NavigationPath())) }
@@ -136,7 +132,7 @@ final class SetupSettingsTests: XCTestCase {
     /// The loopback step page keeps its Loopback Shortcut section, whichever way it is opened.
     @MainActor
     func testLoopbackStepPageKeepsTheLoopbackShortcut() async throws {
-        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        let model = TestAppFactory.makeApp()
         let loopbackElements = try await renderElements(
             NavigationStack { SetupStepPage(step: .loopback, hero: false).settingsPage() }
                 .environment(model),
@@ -152,7 +148,7 @@ final class SetupSettingsTests: XCTestCase {
     /// R3: Guided manual steps keep only the bottom primary Open Settings button; settings subpages keep the in-card row.
     @MainActor
     func testGuidedManualStepsHideDuplicateOpenSettingsRow() async throws {
-        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        let model = TestAppFactory.makeApp()
         for step: SetupStep in [.developerMode, .automation] {
             let guided = try await renderElements(
                 NavigationStack { SetupStepPage(step: step, hero: true).settingsPage() }
@@ -186,47 +182,22 @@ final class SetupSettingsTests: XCTestCase {
         _ view: V,
         waitForLabelContaining: String
     ) async throws -> [NSObject] {
-        let accessibility = try XCTUnwrap(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW))
-        defer { dlclose(accessibility) }
-        let isEnabled = unsafeBitCast(try XCTUnwrap(dlsym(accessibility, "_AXSAutomationEnabled")), to: (@convention(c) () -> Int32).self)
-        let setEnabled = unsafeBitCast(try XCTUnwrap(dlsym(accessibility, "_AXSSetAutomationEnabled")), to: (@convention(c) (Int32) -> Void).self)
-        let previous = isEnabled()
-        setEnabled(1)
-        defer { setEnabled(previous) }
+        let accessibility = try AutomationAccessibilityScope()
+        defer { accessibility.restore() }
 
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
+        let host = TestWindowHost()
+        defer { host.hide() }
         // Tall frame ensures every List section is materialized in the viewport.
-        window.frame = CGRect(x: 0, y: 0, width: scene.screen.bounds.width, height: 2400)
-        window.rootViewController = UIHostingController(rootView: view.environment(\.accessibilityEnabled, true))
-        window.makeKeyAndVisible()
-        window.layoutIfNeeded()
-        defer { window.isHidden = true }
-        UIAccessibility.post(notification: .screenChanged, argument: window.rootViewController?.view)
+        let window = try host.show(
+            view,
+            frame: CGRect(x: 0, y: 0, width: scene.screen.bounds.width, height: 2400)
+        )
 
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            Self.all(in: window).contains { $0.accessibilityLabel?.contains(waitForLabelContaining) == true }
+            TestAccessibility.allElements(in: window).contains { $0.accessibilityLabel?.contains(waitForLabelContaining) == true }
         }, object: nil)
         await fulfillment(of: [ready], timeout: 5)
-        return Self.all(in: window)
-    }
-
-    @MainActor
-    private static func all(in root: NSObject) -> [NSObject] {
-        var pending = [root], found: [NSObject] = []
-        var visited = Set<ObjectIdentifier>()
-        while let item = pending.popLast() {
-            guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
-            found.append(item)
-            if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
-            if let children = item.accessibilityElements { pending.append(contentsOf: children.compactMap { $0 as? NSObject }) }
-            let count = item.accessibilityElementCount()
-            if count > 0 && count < 1000 {
-                for index in 0..<count {
-                    if let child = item.accessibilityElement(at: index) as? NSObject { pending.append(child) }
-                }
-            }
-        }
-        return found
+        return TestAccessibility.allElements(in: window)
     }
 }

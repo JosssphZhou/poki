@@ -6,11 +6,7 @@ import XCTest
 private final class ActivationTrace: NSObject, RTCAudioSessionDelegate {
     private let lock = NSLock()
     private var events: [Bool] = []
-
-    func audioSession(_ session: RTCAudioSession, willSetActive active: Bool) {
-        lock.withLock { events.append(active) }
-    }
-
+    func audioSession(_ session: RTCAudioSession, willSetActive active: Bool) { lock.withLock { events.append(active) } }
     var changes: [Bool] { lock.withLock { events } }
 }
 
@@ -19,26 +15,15 @@ final class VoiceLinkAudioTests: XCTestCase {
     func testChatStartsOpeningCaptureBeforeAnUnavailableBridgeRejectsTheTalk() async throws {
         let storage = try IsolatedTestStorage(prefix: "chat-voice")
         defer { try? storage.tearDown() }
-        URLProtocol.registerClass(BridgeTroubleStub.self)
-        defer { URLProtocol.unregisterClass(BridgeTroubleStub.self) }
-        var startedMicrophone = false
-        let voice = VoiceModel(clearTap: { _, _, _ in .clear }, phoneTool: { _, _, _ in ("", false, nil) },
-                               connection: { event, closed in
-                                   let connection = FakeConnection()
-                                   connection.onEvent = event
-                                   connection.onClosed = closed
-                                   connection.onBeforeStartOpeningCapture = { startedMicrophone = true }
-                                   return connection
-                               }, recentAppAudio: { nil }, storage: storage.storage)
-        XCTAssertTrue(voice.setBridge(BridgeTroubleStub.gone))
-        RootView.openLiveVoice(voice, prepare: {})
-        let rejected = expectation(for: NSPredicate { _, _ in
-            if case .lost = voice.phase { return true }
-            return false
-        }, evaluatedWith: nil)
-        await fulfillment(of: [rejected], timeout: 5)
-        XCTAssertTrue(startedMicrophone, "A slow or unavailable bridge must not delay opening capture")
-        XCTAssertFalse(voice.isOn)
+        await withURLProtocols([BridgeTroubleStub.self]) {
+            var startedMicrophone = false
+            let h = VoiceHarness(onBeforeStartOpeningCapture: { startedMicrophone = true }, storage: storage.storage, setDefaultBridge: false)
+            XCTAssertTrue(h.voice.setBridge(BridgeTroubleStub.gone))
+            RootView.openLiveVoice(h.voice, prepare: {})
+            await waitForCondition(timeout: 5) { if case .lost = h.voice.phase { return true }; return false }
+            XCTAssertTrue(startedMicrophone, "A slow or unavailable bridge must not delay opening capture")
+            XCTAssertFalse(h.voice.isOn)
+        }
     }
 
     @MainActor
@@ -124,29 +109,34 @@ final class VoiceLinkAudioTests: XCTestCase {
     }
 
     func testParseMaxMessageSizeAndScreenBudgetRespectNegotiatedSDPLimit() {
-        let withSize = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=max-message-size:16384\r\n"
-        XCTAssertEqual(VoiceLink.parseMaxMessageSize(in: withSize), 16_384)
-        XCTAssertEqual(VoiceScreen.base64Limit(forMaxMessageBytes: 16_384), 12_384)
+        let cases: [(sdp: String, parsed: Int?, budget: Int?)] = [
+            ("v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=max-message-size:16384\r\n", 16_384, 12_384),
+            ("v=0\r\na=max-message-size:262144\r\n", 262_144, VoiceScreen.limit),
+            ("v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n", nil, VoiceScreen.limit),
+            ("v=0\r\na=max-message-size:0\r\n", nil, nil),
+        ]
+        for entry in cases {
+            let parsed = VoiceLink.parseMaxMessageSize(in: entry.sdp)
+            XCTAssertEqual(parsed, entry.parsed)
+            if let budget = entry.budget { XCTAssertEqual(VoiceScreen.base64Limit(forMaxMessageBytes: parsed), budget) }
+        }
+    }
 
-        let largeSize = "v=0\r\na=max-message-size:262144\r\n"
-        XCTAssertEqual(VoiceLink.parseMaxMessageSize(in: largeSize), 262_144)
-        XCTAssertEqual(VoiceScreen.base64Limit(forMaxMessageBytes: 262_144), VoiceScreen.limit)
-
-        let missing = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
-        XCTAssertNil(VoiceLink.parseMaxMessageSize(in: missing))
-        XCTAssertEqual(VoiceScreen.base64Limit(forMaxMessageBytes: nil), VoiceScreen.limit)
-
-        let zero = "v=0\r\na=max-message-size:0\r\n"
-        XCTAssertNil(VoiceLink.parseMaxMessageSize(in: zero))
+    @MainActor
+    func testVoiceSocketLinkMicrophoneSessionConfiguresPlayAndRecordVoiceChatAndMonoInput() throws {
+        let audio = AVAudioSession.sharedInstance()
+        try VoiceSocketLink.configureMicrophoneAudioSession(audio, deactivateFirst: true)
+        defer { try? audio.setActive(false) }
+        XCTAssertEqual(audio.category, .playAndRecord)
+        XCTAssertEqual(audio.mode, .voiceChat)
+        if audio.maximumInputNumberOfChannels >= 1 {
+            XCTAssertEqual(audio.preferredInputNumberOfChannels, 1, "VoiceSocketLink must prefer mono input to avoid multi-channel capture")
+        }
     }
 
     @MainActor
     private func connectToUnavailableEndpoint(_ link: VoiceLink) async {
-        do {
-            try await link.connect(secret: "test", base: URL(string: "poki-test://realtime")!)
-            XCTFail("The call request should fail locally")
-        } catch {
-            XCTAssertEqual((error as? URLError)?.code, .unsupportedURL)
-        }
+        do { try await link.connect(secret: "test", base: URL(string: "poki-test://realtime")!); XCTFail("The call request should fail locally") }
+        catch { XCTAssertEqual((error as? URLError)?.code, .unsupportedURL) }
     }
 }
