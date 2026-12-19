@@ -451,7 +451,8 @@ final class AppModel {
          systemVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
          requiresDiskImageCheck: Bool? = nil, imageMounted: @escaping () -> Bool = { AppModel.localDDIMounted },
          localVPNAvailable: Bool? = nil, codex: (any SubscriptionVoice)? = nil, storage: PokiStorage? = nil,
-         loopback monitor: LoopbackMonitor? = nil, prepareDiskImageOnLaunch: Bool = true) {
+         loopback monitor: LoopbackMonitor? = nil, prepareDiskImageOnLaunch: Bool = true,
+         activity: ActivityController? = nil) {
         let resolvedStorage = storage ?? .live
         self.storage = resolvedStorage
         self.loopback = monitor ?? LoopbackMonitor()
@@ -465,7 +466,7 @@ final class AppModel {
         self.pairingFileSeen = FileManager.default.fileExists(atPath: resolvedStorage.pairingFileURL.path)
         self.localVPNAvailableOverride = localVPNAvailable
         self.imageMounted = imageMounted
-        let activity = ActivityController()
+        let activity = activity ?? ActivityController()
         self.activity = activity
         ActivityController.endAll(excluding: { [weak activity] in
             await MainActor.run { activity?.currentActivityID }
@@ -3048,7 +3049,8 @@ final class AppModel {
         handoffDone(id: id)
     }
 
-    private func handoffDone(id: String) {
+    func handoffDone(id: String) {
+        guard activity.state.handoff?.id == id else { return }
         log.add("handoff", "done by the owner: \(id)")
         if id == Self.runnerPasscodeHandoff {
             // The runner's own launch: the launcher notices by itself when the runner answers.
