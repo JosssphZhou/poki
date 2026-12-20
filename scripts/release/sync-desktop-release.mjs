@@ -33,10 +33,11 @@ function gh(...args) {
 function findBuild(platform, sha) {
   const path = `repos/${repo}/actions/workflows/${platform.workflow}/runs?event=push&head_sha=${sha}&per_page=100`;
   const { workflow_runs: runs } = JSON.parse(gh('api', path));
-  const run = runs.find(r => r.head_branch === tag && r.event === 'push' &&
+  const taggedRuns = runs.filter(r => r.head_branch === tag && r.event === 'push' &&
     r.head_sha === sha && r.head_repository?.full_name === repo && r.path === `.github/workflows/${platform.workflow}`);
-  if (run?.status === 'completed' && run.conclusion === 'success') return run.id;
-  if (process.env.SOURCE_SHA && (!run || run.status !== 'completed')) return null;
+  const successful = taggedRuns.find(run => run.status === 'completed' && run.conclusion === 'success');
+  if (successful) return successful.id;
+  if (process.env.SOURCE_SHA && (!taggedRuns.length || taggedRuns.some(run => run.status !== 'completed'))) return null;
   throw new Error(`No successful ${platform.workflow} build for ${tag} at ${sha}`);
 }
 
