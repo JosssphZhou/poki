@@ -49,6 +49,8 @@ function describe(file, name) {
 function prepare(version, build, ids, temp, output) {
   mkdirSync(output, { recursive: true });
   if (readdirSync(output).length) throw new Error('Use an empty output directory');
+  const prepared = join(temp, 'prepared');
+  mkdirSync(prepared);
   const installers = platforms.map(({ workflow, artifact, suffix }, i) => {
     const dir = join(temp, workflow);
     gh('run', 'download', String(ids[i]), '--name', artifact, '--dir', dir);
@@ -59,15 +61,21 @@ function prepare(version, build, ids, temp, output) {
     if (files.length !== 1 || !files[0].isFile() || !allowed.includes(files[0].name)) {
       throw new Error(`Expected one ${name} or its unnumbered build artifact in ${artifact}`);
     }
-    const file = join(output, name);
+    const file = join(prepared, name);
     copyFileSync(join(dir, files[0].name), file);
     return describe(file, name);
   });
   const sums = installers.map(a => `${a.digest.slice(7)}  ${a.name}\n`).join('');
-  const file = join(output, manifest);
+  const file = join(prepared, manifest);
   writeFileSync(file, sums);
+  const verified = [...installers, describe(file, manifest)];
+  const exported = verified.map(asset => {
+    const dest = join(output, asset.name);
+    copyFileSync(asset.file, dest);
+    return { ...asset, file: dest };
+  });
   process.stdout.write(sums);
-  return [...installers, describe(file, manifest)];
+  return exported;
 }
 
 function view(ref) {

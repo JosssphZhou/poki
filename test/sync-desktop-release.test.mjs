@@ -289,3 +289,12 @@ for (const [scenario, fault, message] of [
     assert.equal(retry.result, 'tag=' + tag + '\n');
   });
 }
+
+test('a bad second artifact leaves the output empty for retry', t => {
+  const { state, run } = fixture(t);
+  state.artifacts[12].files = { [windows]: '' };
+  const result = run({ dry: true });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Empty asset/);
+  assert.deepEqual(readdirSync(result.output), []);
+});
