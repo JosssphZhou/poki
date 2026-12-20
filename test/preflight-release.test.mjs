@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -67,9 +67,9 @@ printf '[package]\\nname = "idevice"\\nversion = "1.0.0"\\n' > "$dir/Cargo.toml"
     '.github/workflows/prealpha.yml', '.github/workflows/ios-app.yml', gym]) {
     put(file, '# Example only: /Applications/Xcode_1.0.app\nrun: echo ok\n');
   }
-  function run(args, exitCode) {
+  function run(args, exitCode, env = {}) {
     const result = spawnSync(process.execPath, [script, ...args], {
-      cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
+      cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}`, ...env },
     });
     assert.equal(result.status, exitCode, result.stderr + result.stdout);
     return args.includes('--json') ? JSON.parse(result.stdout) : result.stdout + result.stderr;
@@ -170,4 +170,26 @@ test('offline preflight rejects a cached launcher checkout that fails pinned-sou
   const report = run([...beta, '--offline', '--json'], 1);
   const check = report.checks.find(item => item.name === 'Cargo locks');
   assert.match(check.failures[0].error, /wrong revision/);
+});
+
+test('offline preflight validates the launcher repo even when called from a Git hook', t => {
+  const { root, put, run } = fixture(t);
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const cache = '.deps/idevice-launcher';
+  const cached = join(root, cache);
+  put(cache + '/idevice/Cargo.toml', '[package]\nname = "idevice"\nversion = "1.0.0"\n');
+  put(cache + '/idevice/src/lib.rs', '');
+  put(cache + '/pin-check.txt', 'patched\n');
+  for (const [cwd, message] of [[root, 'Poki commit'], [cached, 'Launcher commit']]) {
+    git(cwd, 'init', '-q');
+    git(cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-qm', message);
+  }
+  put('bin/setup', `revision=${git(cached, 'rev-parse', 'HEAD')}\n`);
+  put('native/patches/test.patch', 'diff --git a/pin-check.txt b/pin-check.txt\n--- a/pin-check.txt\n+++ b/pin-check.txt\n@@ -1 +1 @@\n-original\n+patched\n');
+  copyFileSync(join(repo, 'native/launcher/fetch-idevice.sh'), join(root, 'native/launcher/fetch-idevice.sh'));
+  const result = run([...beta, '--offline', '--json'], 0, {
+    GIT_DIR: join(root, '.git'), GIT_WORK_TREE: root, GIT_INDEX_FILE: join(root, '.git/index'),
+  });
+  assert.equal(result.checks.find(item => item.name === 'Cargo locks').status, 'PASS');
 });
