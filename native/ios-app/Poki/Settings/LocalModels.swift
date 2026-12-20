@@ -174,7 +174,7 @@ struct DownloadedModelDetail: View {
             Section {
                 LabeledContent("Type", value: choice.name)
                 LabeledContent("Connection", value: AppLocalization.text("On This iPhone"))
-                LabeledContent("Size", value: ByteCountFormatter.string(fromByteCount: choice.bytes, countStyle: .file))
+                LabeledContent("Size", value: (choice.files.isEmpty ? "≈ " : "") + ByteCountFormatter.string(fromByteCount: choice.bytes, countStyle: .file))
                 LabeledContent("Requires", value: AppLocalization.text("iPhone with 6 GB of Memory"))
                 // A download that stopped: how much of it is already here.
                 if stoppedPart {
