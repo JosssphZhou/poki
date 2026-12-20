@@ -36,7 +36,7 @@ final class BacktapeModel {
     }
 
     /// A model the owner can pick. Each is pinned to one revision so every phone gets the same files.
-    struct Choice: Identifiable, Equatable {
+    struct Choice: Identifiable, Equatable, Codable {
         let id: String
         let name: String
         let repo: String
@@ -46,7 +46,7 @@ final class BacktapeModel {
         var bytes: Int64 { sizes.reduce(0, +) }
     }
 
-    /// Both Apache 2.0, 4-bit, from mlx-community on Hugging Face (the owner, 2026-11-15: let people
+    /// All Apache 2.0, 4-bit, from mlx-community on Hugging Face (the owner, 2026-11-15: let people
     /// choose between Qwen 3 and Qwen 3.5).
     static let choices: [Choice] = [
         Choice(
@@ -62,6 +62,11 @@ final class BacktapeModel {
             files: ["config.json", "tokenizer_config.json", "chat_template.jinja", "model.safetensors.index.json",
                     "vocab.json", "tokenizer.json", "model.safetensors"],
             sizes: [3_113, 1_139, 7_755, 81_722, 6_722_759, 19_989_343, 1_722_271_785]
+        ),
+        // Estimate for the picker only. Resolve exact sizes before downloading.
+        Choice(
+            id: "qwen3_4b", name: "Qwen 3 4B", repo: "mlx-community/Qwen3-4B-4bit",
+            revision: "qwen3-4b-mlx", files: [], sizes: [2_300_000_000]
         ),
     ]
 
@@ -122,7 +127,7 @@ final class BacktapeModel {
         choice = Self.choices.first { $0.id == keptID } ?? Self.choices[0]
         if FileManager.default.fileExists(atPath: folder.appendingPathComponent(".complete").path) { state = .ready }
         // A download the app was closed in the middle of: its whole files are still there.
-        kept = state == .ready ? choice.bytes : wholeBytes()
+        kept = wholeBytes()
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -172,7 +177,7 @@ final class BacktapeModel {
             // Another model was picked meanwhile: that pick already reset everything.
             guard self.choice == picked else { return }
             self.job = nil
-            self.kept = stop == nil ? picked.bytes : self.wholeBytes()
+            self.kept = self.wholeBytes()
             if stop == nil {
                 self.state = .ready
                 LocalModels.downloadFinished()
@@ -187,7 +192,50 @@ final class BacktapeModel {
     }
 
     /// The whole files of the picked model on the phone, in bytes.
+    private var manifestURL: URL { folder.appendingPathComponent("poki-manifest.json") }
+
+    private var localManifest: Choice? {
+        if !choice.files.isEmpty { return choice }
+        guard let data = try? Data(contentsOf: manifestURL),
+              let saved = try? JSONDecoder().decode(Choice.self, from: data),
+              saved.id == choice.id, saved.repo == choice.repo else { return nil }
+        return saved
+    }
+
+    private func downloadManifest() async throws -> Choice {
+        if let saved = localManifest { return saved }
+        struct Metadata: Decodable {
+            struct File: Decodable { let rfilename: String; let size: Int64? }
+            let sha: String
+            let siblings: [File]
+        }
+        let selection = choice
+        let url = URL(string: "https://huggingface.co/api/models/\(selection.repo)?blobs=true")!
+        let (data, response) = try await URLSession.shared.data(from: url)
+        try Task.checkCancellation()
+        guard choice == selection else { throw CancellationError() }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let info = try? JSONDecoder().decode(Metadata.self, from: data),
+              info.sha.count == 40, info.sha.allSatisfy({ $0.isHexDigit }) else {
+            throw URLError(.badServerResponse)
+        }
+        let required = ["config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"]
+        let optional = ["added_tokens.json", "special_tokens_map.json", "merges.txt", "vocab.json",
+                        "model.safetensors.index.json", "chat_template.jinja"]
+        let files = optional.filter { name in info.siblings.contains { $0.rfilename == name } } + required
+        let sizes: [Int64] = try files.map { name in
+            guard let n = info.siblings.first(where: { $0.rfilename == name })?.size,
+                  n > 0, n < 5_000_000_000 else { throw URLError(.cannotParseResponse) }
+            return n
+        }
+        let result = Choice(id: selection.id, name: selection.name, repo: selection.repo,
+                            revision: info.sha, files: files, sizes: sizes)
+        try JSONEncoder().encode(result).write(to: manifestURL, options: .atomic)
+        return result
+    }
+
     private func wholeBytes() -> Int64 {
+        guard let choice = localManifest else { return 0 }
         let manager = FileManager.default
         var sum: Int64 = 0
         for (name, bytes) in zip(choice.files, choice.sizes) {
@@ -237,22 +285,28 @@ final class BacktapeModel {
     /// Files that are already whole are kept, so a broken download goes on where it stopped.
     private func fetch() async throws {
         let manager = FileManager.default
-        let picked = choice, folder = self.folder, total = picked.bytes
+        let picked = choice, folder = self.folder
         try manager.createDirectory(at: folder, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         var kept = Self.base
         try? kept.setResourceValues(values)
 
+        let manifest = try await downloadManifest()
+        try Task.checkCancellation()
+        let total = manifest.bytes
+        if let free = Self.freeBytes, free < total - wholeBytes() + 200_000_000 {
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
         var done: Int64 = 0
-        for (name, bytes) in zip(picked.files, picked.sizes) {
+        for (name, bytes) in zip(manifest.files, manifest.sizes) {
             try Task.checkCancellation()
             let file = (name: name, bytes: bytes)
             let target = folder.appendingPathComponent(file.name)
             let size = (try? manager.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.int64Value
             if size != file.bytes {
                 try? manager.removeItem(at: target)
-                let url = URL(string: "https://huggingface.co/\(picked.repo)/resolve/\(picked.revision)/\(file.name)")!
+                let url = URL(string: "https://huggingface.co/\(picked.repo)/resolve/\(manifest.revision)/\(file.name)")!
                 let watch = BacktapeDownloadWatch()
                 let before = done
                 // The meter wakes from its sleep when it is cancelled and only runs again after the
