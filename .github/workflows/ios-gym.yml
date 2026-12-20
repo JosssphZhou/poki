@@ -40,10 +40,14 @@ jobs:
         run: brew install xcodegen && xcodegen generate --spec native/ios-gym/project.yml
       - name: Build for the simulator
         run: |
-          set -o pipefail
+          set -euo pipefail
+          mkdir -p build
           xcodebuild build -project native/ios-gym/PokiGym.xcodeproj -scheme PokiGym -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build/gym \
-            CODE_SIGNING_ALLOWED=NO | grep -E "error:|warning: unre|BUILD (SUCCEEDED|FAILED)" || true
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/gym-build.log | awk '/error:|warning: unre|BUILD (SUCCEEDED|FAILED)/' || {
+              tail -80 build/gym-build.log
+              exit 1
+            }
           test -d build/gym/Build/Products/Debug-iphonesimulator/PokiGym.app
           (cd build/gym/Build/Products/Debug-iphonesimulator && zip -qr "$GITHUB_WORKSPACE/PokiGym.app.zip" PokiGym.app)
       - name: Open every scenario on the simulator
