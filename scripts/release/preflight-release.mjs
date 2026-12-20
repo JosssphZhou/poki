@@ -112,6 +112,8 @@ function metadata(manifest, offline, cwd = root) {
 function launcherMetadata(offline) {
   const manifest = 'native/launcher/Cargo.toml';
   if (existsSync(join(root, '.deps/idevice-launcher/idevice/Cargo.toml'))) {
+    // The helper takes its read-only verification path for an existing checkout.
+    run('bash', ['native/launcher/fetch-idevice.sh']);
     return metadata(manifest, offline);
   }
   if (offline) throw new Error('Missing .deps/idevice-launcher. Prepare the pinned dependency before running offline.');

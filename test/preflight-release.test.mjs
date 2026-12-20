@@ -161,3 +161,13 @@ test('rejects invalid versions, channels and options with exit code 2', t => {
     assert.ok(run([...args, '--json'], 2).error);
   }
 });
+
+test('offline preflight rejects a cached launcher checkout that fails pinned-source validation', t => {
+  const { put, run } = fixture(t);
+  put('.deps/idevice-launcher/idevice/Cargo.toml', '[package]\nname = "idevice"\nversion = "1.0.0"\n');
+  put('.deps/idevice-launcher/idevice/src/lib.rs', '');
+  put('native/launcher/fetch-idevice.sh', '#!/bin/sh\necho "cached launcher has the wrong revision" >&2\nexit 1\n');
+  const report = run([...beta, '--offline', '--json'], 1);
+  const check = report.checks.find(item => item.name === 'Cargo locks');
+  assert.match(check.failures[0].error, /wrong revision/);
+});
