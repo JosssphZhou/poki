@@ -36,6 +36,21 @@ final class CustomEndpointCompatibilityTests: XCTestCase {
         }
     }
 
+    func testCustomToolPrefixIsStableWithAndWithoutMetadata() throws {
+        let address = "https://gateway.test/v1/chat/completions"
+        let tools = #"[{"type":"function","function":{"name":"z","parameters":{"properties":{"z":{},"a":{}}}}},{"type":"function","function":{"name":"a"}}]"#
+        let sorted = #"[{"function":{"name":"z","parameters":{"properties":{"a":{},"z":{}}}},"type":"function"},{"function":{"name":"a"},"type":"function"}]"#
+        let expected = Data(#"{"tools":\#(sorted)}"#.utf8)
+        for metadata in ["", #""store":false,"prompt_cache_key":"fixture","#] {
+            var original = URLRequest(url: try XCTUnwrap(URL(string: address)))
+            original.httpBody = Data(#"{\#(metadata)"tools":\#(tools)}"#.utf8)
+            original.setValue("0", forHTTPHeaderField: "Content-Length")
+            let scoped = CustomEndpointClient.scopedForDestination(original)
+            XCTAssertEqual(scoped.httpBody, expected)
+            XCTAssertEqual(scoped.value(forHTTPHeaderField: "Content-Length"), "\(expected.count)")
+        }
+    }
+
     func testStoreAndCacheKeyAreRemovedTogether() throws {
         let original = try request("https://api.mistral.ai/v1/chat/completions", fields: [
             "store": false, "prompt_cache_key": "chat-fixture", "model": "mistral-large-4",
