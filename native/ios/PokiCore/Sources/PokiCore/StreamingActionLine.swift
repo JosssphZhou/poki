@@ -253,7 +253,8 @@ public struct SingleLineActionParser: Sendable {
             if let quoted = unquote(rest), !quoted.isEmpty {
                 return .action(raw: line, doAction: ["launch": .string(quoted)], targetDescription: nil)
             }
-            guard !rest.isEmpty, !rest.contains(where: \.isWhitespace) else {
+            guard !rest.isEmpty, !rest.contains(where: \.isWhitespace),
+                  !["\"", "'", "“"].contains(where: rest.hasPrefix) else {
                 return .rejected(raw: line, reason: "launch requires a single bundle id or quoted app name")
             }
             return .action(raw: line, doAction: ["launch": .string(rest)], targetDescription: nil)
@@ -404,14 +405,9 @@ public struct SingleLineActionParser: Sendable {
     }
 
     private func unquote(_ s: String) -> String? {
-        let trimmed = s.trimmingCharacters(in: .whitespaces)
-        guard trimmed.count >= 2 else { return nil }
-        let first = trimmed.first!
-        let last = trimmed.last!
-        guard (first == "\"" && last == "\"") || (first == "'" && last == "'") || (first == "“" && last == "”") else {
-            return nil
-        }
-        return unescape(String(trimmed.dropFirst().dropLast()))
+        guard let (value, remainder) = extractLeadingQuoted(s),
+              remainder.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return value
     }
 
     private func extractLeadingQuoted(_ s: String) -> (String, String)? {
@@ -443,8 +439,5 @@ public struct SingleLineActionParser: Sendable {
         return nil
     }
 
-    private func unescape(_ s: String) -> String {
-        s.replacingOccurrences(of: "\\\"", with: "\"")
-            .replacingOccurrences(of: "\\\\", with: "\\")
-    }
+
 }
