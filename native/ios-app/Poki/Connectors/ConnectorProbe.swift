@@ -101,7 +101,9 @@ struct ConnectorProbe: Equatable {
         let json = text.split(separator: "\n").first { $0.hasPrefix("data:") }.map { String($0.dropFirst(5)) } ?? text
         guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
               let result = object["result"] as? [String: Any], let info = result["serverInfo"] as? [String: Any] else { return nil }
-        let name = (info["title"] as? String) ?? (info["name"] as? String)
+        let name = (info["title"] as? String).flatMap {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+            } ?? (info["name"] as? String)
         return name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? name : nil
     }
 
@@ -132,7 +134,8 @@ struct ConnectorProbe: Equatable {
         guard let http = response as? HTTPURLResponse else { throw Failure.unreachable }
         switch http.statusCode {
         case 200..<300:
-            probe.serverName = serverName(fromInitialize: body)
+            guard let name = serverName(fromInitialize: body) else { throw Failure.notMCP(http.statusCode) }
+            probe.serverName = name
             await progress(.server, http.statusCode)
             await progress(.signInSettings, 0)
             await progress(.provider, 0)
