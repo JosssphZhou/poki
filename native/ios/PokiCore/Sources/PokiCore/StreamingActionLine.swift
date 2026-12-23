@@ -156,7 +156,7 @@ public struct SingleLineActionParser: Sendable {
         guard !doneSeen, !chunk.isEmpty else { return [] }
         buffer.append(chunk)
         var results: [ParsedActionLine] = []
-        while let newline = buffer.firstIndex(of: "\n") {
+        while let newline = buffer.firstIndex(where: \.isNewline) {
             let rawLine = String(buffer[..<newline]).trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
             buffer = String(buffer[buffer.index(after: newline)...])
             if let parsed = parseOne(rawLine) {
