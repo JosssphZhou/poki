@@ -43,7 +43,8 @@ enum BacktapeWriter {
         let long = entries.count > 1 && (entries.last!.at.timeIntervalSince(entries.first!.at)).magnitude > 20 * 3600
         var text = ""
         for index in 0..<take {
-            let entry = entries[index * entries.count / take]
+            let sample = take == 1 ? 0 : index * (entries.count - 1) / (take - 1)
+            let entry = entries[sample]
             let time = entry.at.formatted(date: long ? .abbreviated : .omitted, time: .shortened)
             if let by = entry.by {
                 // A step Poki took, for the owner or for an outside agent (BacktapeActivity).
