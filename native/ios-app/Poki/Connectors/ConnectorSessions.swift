@@ -12,11 +12,47 @@ actor MCPSessions {
     nonisolated static let client = McpImplementation(name: "Poki", version: "1.0.0")
 
     private var clients: [UUID: McpClient] = [:]
+    private struct Connecting {
+        let id: UUID
+        let task: Task<McpClient, Error>
+    }
+    private var connecting: [UUID: Connecting] = [:]
 
     /// The account's client, connected; the tools it offers are saved on `MCPConnectors`.
     func client(for account: MCPConnectorAccount, connector: MCPConnector) async throws -> McpClient {
-        if let client = clients[account.id], await client.isConnected() { return client }
+        if let pending = connecting[account.id] {
+            return try await connected(pending, for: account.id)
+        }
+        if let client = clients[account.id], await client.isConnected(), clients[account.id] === client { return client }
+        // The isConnected await may have admitted another caller.
+        if let pending = connecting[account.id] {
+            return try await connected(pending, for: account.id)
+        }
         clients[account.id] = nil
+        let pending = Connecting(id: UUID(), task: Task { try await self.open(account, connector: connector) })
+        connecting[account.id] = pending
+        do {
+            let client = try await connected(pending, for: account.id)
+            if connecting[account.id]?.id == pending.id {
+                clients[account.id] = client
+                connecting[account.id] = nil
+            }
+            return client
+        } catch {
+            if connecting[account.id]?.id == pending.id { connecting[account.id] = nil }
+            throw error
+        }
+    }
+
+    private func connected(_ pending: Connecting, for account: UUID) async throws -> McpClient {
+        let client = try await pending.task.value
+        guard connecting[account]?.id == pending.id || clients[account] === client else {
+            throw CancellationError()
+        }
+        return client
+    }
+
+    private func open(_ account: MCPConnectorAccount, connector: MCPConnector) async throws -> McpClient {
         guard let url = URL(string: connector.url) else { throw MCPConnectorError.badAddress }
         let auth: (any McpAuthProvider)?
         // A custom connector's own request headers, their values from the keychain.
@@ -41,9 +77,14 @@ actor MCPSessions {
         }
         let transport = StreamableHTTPTransport(url: url, headers: headers, authProvider: auth, openGetStream: false)
         let client = McpClient(requestTimeoutMs: 60_000, clientInfo: Self.client)
-        try await client.connect(transport: transport)
-        clients[account.id] = client
-        return client
+        do {
+            try await client.connect(transport: transport)
+            try Task.checkCancellation()
+            return client
+        } catch {
+            await client.close()
+            throw error
+        }
     }
 
     /// Connects and lists the account's tools.
@@ -81,8 +122,9 @@ actor MCPSessions {
     }
 
     func close(_ account: UUID) async {
-        await clients[account]?.close()
-        clients[account] = nil
+        connecting.removeValue(forKey: account)?.task.cancel()
+        let client = clients.removeValue(forKey: account)
+        await client?.close()
     }
 
     nonisolated static var metadata: McpOAuthClientMetadata {
