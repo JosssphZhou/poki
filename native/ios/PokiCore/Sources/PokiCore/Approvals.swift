@@ -114,27 +114,25 @@ public struct SensitivityRules: Sendable, Equatable {
         "historial de pagos", "historial de pago",
         "ajustes de pago", "configuración de pago", "configuracion de pago",
     ]
-    /// Strict token allowlist for pure browsing, navigation, and settings accessibility identifiers
-    /// (such as `paymentHistoryButton`, `paymentSettings`, or `payment_methods_row`).
-    /// Page-context nouns like `detail`/`details`/`info` and all payment/purchase/deletion action
-    /// verbs are excluded so compound action identifiers (e.g. `order_details_pay_now`,
-    /// `product_details_buy_now`, `invoice_detail.pay`, `payment_methods_pay_now`) always require approval.
-    private static let pureBrowseIdentifierNouns: Set<String> = [
-        "history", "settings", "setting", "preferences", "preference", "methods", "method",
+    /// Exact ordered browsing, navigation, and settings phrases allowed in accessibility identifiers
+    /// after stripping leading/trailing UI chrome wrappers (such as `button`, `row`, or `cell`).
+    /// Ordering is preserved instead of using an unordered token bag so compound action identifiers
+    /// combining navigation nouns with action verbs (e.g. `payment_method_purchase_button`,
+    /// `paymentMethodPurchaseButton`, `payment_methods_purchase_button`,
+    /// `payment_settings_purchase_button`, `order_details_pay_now`, `product_details_buy_now`,
+    /// `invoice_detail.pay`) never match and always require approval.
+    private static let exactBrowseIdentifierPhrases: Set<String> = [
+        "payment history", "payments history",
+        "purchase history", "purchases history",
+        "payment settings", "payment setting", "payments settings",
+        "payment preferences", "payment preference",
+        "payment methods", "payments methods",
     ]
-    private static let pureBrowseIdentifierSubjects: Set<String> = [
-        "payment", "payments", "purchase", "purchases", "billing", "card", "cards",
-        "wallet", "account", "subscription", "subscriptions", "saved", "manage", "my",
-    ]
-    private static let pureBrowseIdentifierChrome: Set<String> = [
+    private static let browseIdentifierChromeTokens: Set<String> = [
         "button", "btn", "row", "cell", "item", "link", "tab", "section", "menu",
         "nav", "navigation", "entry", "tile", "view", "bar", "header", "icon",
         "label", "title", "list", "page", "screen", "option", "options", "container",
     ]
-    private static let pureBrowseIdentifierAllowedTokens: Set<String> =
-        pureBrowseIdentifierNouns
-            .union(pureBrowseIdentifierSubjects)
-            .union(pureBrowseIdentifierChrome)
 
     private static func isExactPaymentBrowseLabel(_ text: String) -> Bool {
         let collapsed = text
@@ -146,11 +144,15 @@ public struct SensitivityRules: Sendable, Equatable {
     }
 
     private static func isNonActionBrowseIdentifier(_ normalizedID: String) -> Bool {
-        let tokens = normalizedID.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        var tokens = normalizedID.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        while let first = tokens.first, browseIdentifierChromeTokens.contains(first) {
+            tokens.removeFirst()
+        }
+        while let last = tokens.last, browseIdentifierChromeTokens.contains(last) {
+            tokens.removeLast()
+        }
         guard !tokens.isEmpty else { return false }
-        let tokenSet = Set(tokens)
-        guard !tokenSet.isDisjoint(with: pureBrowseIdentifierNouns) else { return false }
-        return tokenSet.isSubset(of: pureBrowseIdentifierAllowedTokens)
+        return exactBrowseIdentifierPhrases.contains(tokens.joined(separator: " "))
     }
 
     private static func containsCJK(_ text: String) -> Bool {

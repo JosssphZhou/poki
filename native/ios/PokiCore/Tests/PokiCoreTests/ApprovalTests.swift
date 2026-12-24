@@ -465,6 +465,10 @@ final class BatchApprovalAndSensitivityTests: XCTestCase {
             ("Confirm", "invoice_detail.pay", "pay"),
             ("Confirm", "payment_method_pay_now", "pay"),
             ("Confirm", "payment_methods_pay_now", "pay"),
+            ("Confirm", "payment_method_purchase_button", "payment"),
+            ("Confirm", "paymentMethodPurchaseButton", "payment"),
+            ("Confirm", "payment_methods_purchase_button", "payment"),
+            ("Confirm", "payment_settings_purchase_button", "payment"),
             ("Confirm", "payment_settings_subscribe", "payment"),
             ("Confirm", "subscription_details_subscribe_now", "subscribe"),
             ("Confirm", "confirmPaymentButton", "payment"),
@@ -512,7 +516,15 @@ final class BatchApprovalAndSensitivityTests: XCTestCase {
     /// modes without sending a tap, while pure navigation entries remain tappable without prompts.
     func testCoreTapOnDetailScreenPaymentIdentifiersBlocksInConfirmAndNeverAsk() async throws {
         for mode in [ApprovalMode.confirm, ApprovalMode.off] {
-            for identifier in ["order_details_pay_now", "product_details_buy_now", "invoice_detail.pay"] {
+            for identifier in [
+                "order_details_pay_now",
+                "product_details_buy_now",
+                "invoice_detail.pay",
+                "payment_method_purchase_button",
+                "paymentMethodPurchaseButton",
+                "payment_methods_purchase_button",
+                "payment_settings_purchase_button",
+            ] {
                 let wda = FakeWDA()
                 wda.set("GET /wda/activeAppInfo") { _ in
                     (200, ["value": ["bundleId": "com.example.shop", "name": "Shop"]])
