@@ -103,8 +103,7 @@ final class HistoryReconnect: ObservableObject {
         let queue = queue
         listener.newConnectionHandler = { [weak model] connection in
             connection.start(queue: queue)
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
-                let first = data.flatMap { String(data: $0, encoding: .utf8) }?.split(separator: "\r\n").first ?? ""
+            HistoryReconnectRequest.read(from: connection) { first in
                 let route = HistoryReconnectRoute.parse(String(first))
                 let reconnects = route == .reconnect
                 let readies = route == .ready
@@ -151,5 +150,33 @@ enum HistoryReconnectRoute: String {
               parts[2] == "HTTP/1.0" || parts[2] == "HTTP/1.1" else { return nil }
         let path = parts[1].split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0]
         return Self(rawValue: String(path))
+    }
+}
+
+/// TCP delivers arbitrary chunks, not complete HTTP request lines.
+final class HistoryReconnectRequest {
+    private let connection: NWConnection
+    private let completion: (String) -> Void
+    private var buffer = Data()
+
+    private init(connection: NWConnection, completion: @escaping (String) -> Void) {
+        self.connection = connection
+        self.completion = completion
+    }
+
+    static func read(from connection: NWConnection, completion: @escaping (String) -> Void) {
+        HistoryReconnectRequest(connection: connection, completion: completion).receive()
+    }
+
+    private func receive() {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096 - buffer.count) { [self] data, _, ended, error in
+            if let data { buffer.append(data) }
+            if let end = buffer.range(of: Data("\r\n".utf8)), end.lowerBound <= 4094 {
+                completion(String(data: buffer[..<end.lowerBound], encoding: .utf8) ?? "")
+                return
+            }
+            guard error == nil, !ended, buffer.count < 4096 else { completion(""); return }
+            receive()
+        }
     }
 }
