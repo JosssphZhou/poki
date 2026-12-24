@@ -38,7 +38,7 @@ enum LocalModelErrorDiagnosticLog {
 
     static func scrubErrorText(_ raw: String, apiKey: String? = nil) -> String {
         var text = raw
-        if let apiKey, apiKey.count >= 6 {
+        if let apiKey, !apiKey.isEmpty {
             text = text.replacingOccurrences(of: apiKey, with: "[redacted]")
         }
         text = VoiceDirect.scrubSecrets(text)
@@ -50,7 +50,7 @@ enum LocalModelErrorDiagnosticLog {
         )
         // Redact sensitive header echoes (Authorization, x-api-key, Cookie).
         text = text.replacingOccurrences(
-            of: #"(?i)\b((?:authorization|x-api-key|api-key|cookie)\s*[:=]\s*)[^\s,;\"']+"#,
+            of: #"(?im)\b((?:authorization|x-api-key|api-key|cookie)["']?\s*[:=]\s*)[^\r\n]+"#,
             with: "$1[redacted]",
             options: .regularExpression
         )
