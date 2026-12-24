@@ -450,4 +450,130 @@ final class BatchApprovalAndSensitivityTests: XCTestCase {
         XCTAssertTrue(pending.reason.contains("sending a message"), pending.reason)
         XCTAssertTrue(wda.bodies("POST /wda/tap").isEmpty)
     }
+
+    /// Compound action identifiers containing page-context or settings nouns alongside explicit
+    /// payment or deletion verbs must still require approval in both normal and Never Ask modes,
+    /// while pure navigation/settings identifiers paired with benign visible labels stay allowed.
+    func testCompoundActionIdentifiersWithBrowseNounsRequireApproval() {
+        let rules = SensitivityRules()
+        let offRules = rules.asked(.off)
+        let shop = Foreground(bundleID: "com.example.shop", name: "Shop")
+
+        let guardedPaymentCases: [(label: String, identifier: String, expectedWord: String)] = [
+            ("Confirm", "order_details_pay_now", "pay"),
+            ("Confirm", "product_details_buy_now", "buy"),
+            ("Confirm", "invoice_detail.pay", "pay"),
+            ("Confirm", "payment_method_pay_now", "pay"),
+            ("Confirm", "payment_methods_pay_now", "pay"),
+            ("Confirm", "payment_settings_subscribe", "payment"),
+            ("Confirm", "subscription_details_subscribe_now", "subscribe"),
+            ("Confirm", "confirmPaymentButton", "payment"),
+        ]
+        for item in guardedPaymentCases {
+            let button = Element(type: "Button", label: item.label, value: nil, identifier: item.identifier,
+                                 frame: Rect(x: 16, y: 700, width: 358, height: 44), depth: 1, node: 2, end: 2)
+            for (modeName, activeRules) in [("confirm", rules), ("off", offRules)] {
+                let why = activeRules.reason(touching: button, typing: false, app: shop, secureOnScreen: false, in: [button])
+                XCTAssertEqual(why, "a payment (\"\(item.expectedWord)\")", "\(modeName): \(item.label) / \(item.identifier)")
+            }
+        }
+
+        let menu = Element(type: "Menu", label: nil, value: nil, identifier: nil,
+                           frame: Rect(x: 160, y: 200, width: 200, height: 120), depth: 1, node: 2, end: 3)
+        let okDelete = Element(type: "MenuItem", label: "OK", value: nil, identifier: "deleteButton",
+                               frame: Rect(x: 160, y: 244, width: 200, height: 44), depth: 2, node: 3, end: 3)
+        for (modeName, activeRules) in [("confirm", rules), ("off", offRules)] {
+            let why = activeRules.reason(touching: okDelete, typing: false, app: shop, secureOnScreen: false, in: [menu, okDelete])
+            XCTAssertEqual(why, "deleting (\"delete\")", "\(modeName): OK / deleteButton")
+        }
+
+        let deleteMethod = Element(type: "MenuItem", label: "OK", value: nil, identifier: "payment_methods_delete_button",
+                                   frame: Rect(x: 160, y: 244, width: 200, height: 44), depth: 2, node: 3, end: 3)
+        for (modeName, activeRules) in [("confirm", rules), ("off", offRules)] {
+            let why = activeRules.reason(touching: deleteMethod, typing: false, app: shop, secureOnScreen: false, in: [menu, deleteMethod])
+            XCTAssertNotNil(why, "\(modeName): OK / payment_methods_delete_button")
+        }
+
+        for (type, visibleLabel, identifier) in [
+            ("Button", "History", "paymentHistoryButton"),
+            ("Button", "Settings", "paymentSettings"),
+            ("Button", "History", "purchaseHistory"),
+            ("Button", "Methods", "payment_methods_row"),
+            ("Cell", "Methods", "payment_methods_row"),
+        ] {
+            let control = Element(type: type, label: visibleLabel, value: nil, identifier: identifier,
+                                  frame: Rect(x: 16, y: 200, width: 200, height: 44), depth: 1, node: 2, end: 2)
+            XCTAssertNil(rules.reason(touching: control, typing: false, app: shop, secureOnScreen: false, in: [control]), "\(type) \(visibleLabel) / \(identifier)")
+        }
+    }
+
+    /// End-to-end core check: tapping a generic "Confirm" button whose accessibility identifier
+    /// combines a detail-screen prefix with a payment verb must block in both normal and Never Ask
+    /// modes without sending a tap, while pure navigation entries remain tappable without prompts.
+    func testCoreTapOnDetailScreenPaymentIdentifiersBlocksInConfirmAndNeverAsk() async throws {
+        for mode in [ApprovalMode.confirm, ApprovalMode.off] {
+            for identifier in ["order_details_pay_now", "product_details_buy_now", "invoice_detail.pay"] {
+                let wda = FakeWDA()
+                wda.set("GET /wda/activeAppInfo") { _ in
+                    (200, ["value": ["bundleId": "com.example.shop", "name": "Shop"]])
+                }
+                let root: JSON = [
+                    "type": "XCUIElementTypeApplication",
+                    "label": "Shop",
+                    "rect": ["x": 0, "y": 0, "width": 390, "height": 844],
+                    "children": [
+                        [
+                            "type": "XCUIElementTypeButton",
+                            "label": "Confirm",
+                            "name": .string(identifier),
+                            "rect": ["x": 16, "y": 740, "width": 358, "height": 48],
+                            "children": [],
+                        ],
+                    ],
+                ]
+                wda.set("GET /source") { _ in (200, ["value": root]) }
+
+                let (core, _, _) = makeCore(wda) {
+                    $0.approvalWait = 0
+                    $0.approvalMode = { mode }
+                }
+                _ = await core.call("look", [:])
+                let result = await core.call("do", ["actions": [["tap": 1]]])
+                XCTAssertTrue(result.text.contains("approval_required"), "\(mode) \(identifier): \(result.text)")
+                let pending = try XCTUnwrap(core.pendingApproval, "\(mode) \(identifier)")
+                XCTAssertFalse(pending.stopsWhenOff, "\(mode) \(identifier)")
+                XCTAssertTrue(pending.reason.contains("a payment"), "\(mode) \(identifier): \(pending.reason)")
+                XCTAssertTrue(wda.bodies("POST /wda/tap").isEmpty, "\(mode) \(identifier)")
+            }
+        }
+
+        for (label, identifier) in [("History", "paymentHistoryButton"), ("Methods", "payment_methods_row")] {
+            let wda = FakeWDA()
+            wda.set("GET /wda/activeAppInfo") { _ in
+                (200, ["value": ["bundleId": "com.example.shop", "name": "Shop"]])
+            }
+            let root: JSON = [
+                "type": "XCUIElementTypeApplication",
+                "label": "Shop",
+                "rect": ["x": 0, "y": 0, "width": 390, "height": 844],
+                "children": [
+                    [
+                        "type": "XCUIElementTypeButton",
+                        "label": .string(label),
+                        "name": .string(identifier),
+                        "rect": ["x": 16, "y": 200, "width": 200, "height": 44],
+                        "children": [],
+                    ],
+                ],
+            ]
+            wda.set("GET /source") { _ in (200, ["value": root]) }
+
+            let (core, _, _) = makeCore(wda) { $0.approvalWait = 0 }
+            _ = await core.call("look", [:])
+            let result = await core.call("do", ["actions": [["tap": 1]]])
+            XCTAssertFalse(result.text.contains("approval_required"), "\(label) / \(identifier): \(result.text)")
+            XCTAssertNil(core.pendingApproval, "\(label) / \(identifier)")
+            XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, "\(label) / \(identifier)")
+        }
+    }
 }

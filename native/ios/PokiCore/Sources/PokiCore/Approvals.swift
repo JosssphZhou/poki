@@ -114,14 +114,27 @@ public struct SensitivityRules: Sendable, Equatable {
         "historial de pagos", "historial de pago",
         "ajustes de pago", "configuración de pago", "configuracion de pago",
     ]
-    private static let nonActionIdentifierTokens: Set<String> = [
-        "history", "settings", "setting", "preferences", "preference",
-        "methods", "details", "detail", "info", "help", "faq", "about",
+    /// Strict token allowlist for pure browsing, navigation, and settings accessibility identifiers
+    /// (such as `paymentHistoryButton`, `paymentSettings`, or `payment_methods_row`).
+    /// Page-context nouns like `detail`/`details`/`info` and all payment/purchase/deletion action
+    /// verbs are excluded so compound action identifiers (e.g. `order_details_pay_now`,
+    /// `product_details_buy_now`, `invoice_detail.pay`, `payment_methods_pay_now`) always require approval.
+    private static let pureBrowseIdentifierNouns: Set<String> = [
+        "history", "settings", "setting", "preferences", "preference", "methods", "method",
     ]
-    private static let actionCommitIdentifierTokens: Set<String> = [
-        "confirm", "submit", "checkout", "delete", "remove", "erase", "reset",
-        "send", "post", "reply", "call", "transfer",
+    private static let pureBrowseIdentifierSubjects: Set<String> = [
+        "payment", "payments", "purchase", "purchases", "billing", "card", "cards",
+        "wallet", "account", "subscription", "subscriptions", "saved", "manage", "my",
     ]
+    private static let pureBrowseIdentifierChrome: Set<String> = [
+        "button", "btn", "row", "cell", "item", "link", "tab", "section", "menu",
+        "nav", "navigation", "entry", "tile", "view", "bar", "header", "icon",
+        "label", "title", "list", "page", "screen", "option", "options", "container",
+    ]
+    private static let pureBrowseIdentifierAllowedTokens: Set<String> =
+        pureBrowseIdentifierNouns
+            .union(pureBrowseIdentifierSubjects)
+            .union(pureBrowseIdentifierChrome)
 
     private static func isExactPaymentBrowseLabel(_ text: String) -> Bool {
         let collapsed = text
@@ -133,9 +146,11 @@ public struct SensitivityRules: Sendable, Equatable {
     }
 
     private static func isNonActionBrowseIdentifier(_ normalizedID: String) -> Bool {
-        let tokens = Set(normalizedID.lowercased().split(whereSeparator: \.isWhitespace).map(String.init))
-        guard !tokens.isDisjoint(with: nonActionIdentifierTokens) else { return false }
-        return tokens.isDisjoint(with: actionCommitIdentifierTokens)
+        let tokens = normalizedID.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return false }
+        let tokenSet = Set(tokens)
+        guard !tokenSet.isDisjoint(with: pureBrowseIdentifierNouns) else { return false }
+        return tokenSet.isSubset(of: pureBrowseIdentifierAllowedTokens)
     }
 
     private static func containsCJK(_ text: String) -> Bool {
