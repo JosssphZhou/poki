@@ -111,24 +111,41 @@ enum MCPConnectorError: LocalizedError {
 
 /// MCP's OAuth in the system's sign-in sheet: the server's page opens, and its redirect to
 /// `poki://connector/callback` comes back here.
+private final class MCPAuthCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<URL, Error>?
+
+    init(_ continuation: CheckedContinuation<URL, Error>) { self.continuation = continuation }
+
+    func finish(_ result: Result<URL, Error>) {
+        let pending = lock.withLock {
+            let pending = continuation
+            continuation = nil
+            return pending
+        }
+        pending?.resume(with: result)
+    }
+}
+
 @MainActor
 final class MCPSignInSheet: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
 
     func present(_ url: URL) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
+            let completion = MCPAuthCompletion(continuation)
             let session = ASWebAuthenticationSession(url: url, callback: .customScheme("poki")) { callback, error in
-                if let callback { continuation.resume(returning: callback); return }
+                if let callback { completion.finish(.success(callback)); return }
                 let failure: any Error = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
                     ? MCPConnectorError.cancelled : (error ?? MCPConnectorError.cancelled)
-                continuation.resume(throwing: failure)
+                completion.finish(.failure(failure))
             }
             session.presentationContextProvider = self
             session.prefersEphemeralWebBrowserSession = false
             self.session = session
             if !session.start() {
                 self.session = nil
-                continuation.resume(throwing: MCPConnectorError.cancelled)
+                completion.finish(.failure(MCPConnectorError.cancelled))
             }
         }
     }

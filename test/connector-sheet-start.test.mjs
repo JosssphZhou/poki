@@ -12,7 +12,7 @@ test('connector-sheet-start regression in production Swift', {skip: process.plat
  const dir = await mkdtemp(join(tmpdir(), 'poki-connector-sheet-start-'));
  t.after(() => rm(dir, {recursive:true, force:true}));
  let source = await readFile(join(root, 'native/ios-app/Poki/Connectors/ConnectorSessions.swift'), 'utf8');
- source = 'import Foundation\n' + source.slice(source.indexOf('@MainActor\nfinal class MCPSignInSheet'),source.indexOf('/// The presenter PiSwiftMCP'));
+ source = 'import Foundation\n' + source.slice(source.indexOf('private final class MCPAuthCompletion') >= 0 ? source.indexOf('private final class MCPAuthCompletion') : source.indexOf('@MainActor\nfinal class MCPSignInSheet'),source.indexOf('/// The presenter PiSwiftMCP'));
  await writeFile(join(dir, 'Source.swift'), source);
  const bin = join(dir, 'check');
  await exec('swiftc', ['-parse-as-library', join(dir, 'Source.swift'), join(root, 'test/fixtures/connector-sheet-start/Support.swift'), join(root, 'test/fixtures/connector-sheet-start/main.swift'), '-o', bin], {timeout:180000});
