@@ -60,8 +60,15 @@ struct ConnectorsView: View {
 
     private func row(_ connector: MCPConnector) -> some View {
         let count = store.accounts(of: connector).count
-        let value: String? = count == 0 ? nil : AppLocalization.text(LocalizedStringResource("^[\(count) Account](inflect: true)"))
-        return ConnectorRow(connector: connector, title: connector.name, value: value)
+        let warns = count == 0 && store.signInProblems[connector.id] != nil
+        let value: String? = if count > 0 {
+            AppLocalization.text(LocalizedStringResource("^[\(count) Account](inflect: true)"))
+        } else if warns {
+            AppLocalization.text(LocalizedStringResource("Needs Attention"))
+        } else {
+            nil
+        }
+        return ConnectorRow(connector: connector, title: connector.name, value: value, warns: warns)
     }
 }
 
@@ -214,7 +221,7 @@ struct ConnectorDetailView: View {
                     .settingsHeader()
                 } footer: {
                     Group {
-                        if let problem { Text(problem).foregroundStyle(Tint.red) }
+                        if let problem = problem ?? store.signInProblems[connector.id] { Text(problem).foregroundStyle(Tint.red) }
                         else if let about = connector.about { Text(LocalizedStringKey(about)) }
                     }
                     .settingsFooter()
@@ -261,6 +268,7 @@ struct ConnectorDetailView: View {
     private func add(_ connector: MCPConnector) async {
         working = true
         problem = nil
+        store.clearSignInProblem(connector.id)
         defer { working = false }
         do {
             _ = try await MCPSignIn.add(connector, token: token)
