@@ -38,9 +38,6 @@ enum LocalModelErrorDiagnosticLog {
 
     static func scrubErrorText(_ raw: String, apiKey: String? = nil) -> String {
         var text = raw
-        if let apiKey, !apiKey.isEmpty {
-            text = text.replacingOccurrences(of: apiKey, with: "[redacted]")
-        }
         text = VoiceDirect.scrubSecrets(text)
         // Redact sensitive URL query values (api_key, key, token, access_token, auth, secret, sig).
         text = text.replacingOccurrences(
@@ -54,6 +51,10 @@ enum LocalModelErrorDiagnosticLog {
             with: "$1[redacted]",
             options: .regularExpression
         )
+        // Preserve credential field names until structured redaction has consumed their values.
+        if let apiKey, !apiKey.isEmpty {
+            text = text.replacingOccurrences(of: apiKey, with: "[redacted]")
+        }
         text = text
             .split(whereSeparator: { $0.isNewline || $0 == "\r" })
             .map { $0.trimmingCharacters(in: .whitespaces) }

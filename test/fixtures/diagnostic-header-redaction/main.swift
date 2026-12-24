@@ -7,6 +7,10 @@ import Foundation
   }
   let out = LocalModelErrorDiagnosticLog.scrubErrorText("failed for abc", apiKey:"abc")
   precondition(!out.contains("abc"), "Short custom key remained")
+  for (key,raw,secret) in [("oo","Cookie: sid=session-alpha-123","session-alpha-123"),("key","x-api-key: header-fixture-secret","header-fixture-secret"),("token","https://fixture.invalid/?token=query-fixture-secret","query-fixture-secret")] {
+   let scrubbed=LocalModelErrorDiagnosticLog.scrubErrorText(raw,apiKey:key)
+   precondition(!scrubbed.contains(secret),"Key replacement damaged credential labels: \(scrubbed)")
+  }
   print("PASS: diagnostic-header-redaction")
  }
 }
