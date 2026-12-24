@@ -1920,9 +1920,16 @@ final class Computer: @unchecked Sendable {
             }
         }
 
+        let isPureEscapeAction = actions.count == 1 && (
+            singleKind == .launch || (singleKind == .button && actions[0]["button"]?.text?.lowercased() == "home")
+        )
         // A runner still finishing a request this side gave up on gets nothing new: what is sent now
-        // would wait its turn and run late, after the model had moved on.
-        if await !runner.waitUntilFree(timeout: min(config.actionCap, until - now() - config.readTimeout - 0.5)), let busy = runner.busyWith {
+        // would wait its turn and run late, after the model had moved on. Pure escape actions on an
+        // in-process runner held only by a read-only query bypass this gate so LocalRunner can switch
+        // away from an unresponsive foreground app without waiting 60 s.
+        if !(isPureEscapeAction && runner.canBypassStallForEscape),
+           await !runner.waitUntilFree(timeout: min(config.actionCap, until - now() - config.readTimeout - 0.5)),
+           let busy = runner.busyWith {
             if fastVoiceDirect { return ToolResult(text: "not_sent: runner busy with \(busy).", jpeg: nil, isError: true) }
             return await withPicture("not_sent: the runner is still finishing an earlier \(busy); nothing was sent. Call look again in a few seconds; it answers when the runner is through, or after the restart.", timeout: until - now() - 0.5, isErrorWithoutPicture: false)
         }
@@ -4166,7 +4173,8 @@ final class Computer: @unchecked Sendable {
                 cancelPreparedCapture()
                 if runner.stalledSnapshot(error) {
                     result.reading = await runner.recoverSnapshot(started: started, until: until - 0.3, format: config.treeFormat,
-                                                                  expectedApp: bundleID, wantPicture: wantPicture)
+                                                                  expectedApp: bundleID, wantPicture: wantPicture,
+                                                                  unresponsiveApp: runner.unresponsiveForegroundApp(error))
                     result.reason = "launch snapshot stalled"
                     return result
                 }
