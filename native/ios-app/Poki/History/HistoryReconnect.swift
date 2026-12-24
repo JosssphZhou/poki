@@ -105,8 +105,9 @@ final class HistoryReconnect: ObservableObject {
             connection.start(queue: queue)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
                 let first = data.flatMap { String(data: $0, encoding: .utf8) }?.split(separator: "\r\n").first ?? ""
-                let reconnects = first.hasPrefix("GET /reconnect") || first.hasPrefix("POST /reconnect")
-                let readies = first.hasPrefix("GET /ready") || first.hasPrefix("POST /ready")
+                let route = HistoryReconnectRoute.parse(String(first))
+                let reconnects = route == .reconnect
+                let readies = route == .ready
                 let asks = reconnects || readies
                 Task { @MainActor in
                     var body = "not found"
@@ -136,5 +137,19 @@ final class HistoryReconnect: ObservableObject {
         }
         listener.start(queue: queue)
         self.listener = listener
+    }
+}
+
+/// Exact request targets used by the local shortcut, rather than arbitrary prefix matches.
+enum HistoryReconnectRoute: String {
+    case ready = "/ready"
+    case reconnect = "/reconnect"
+
+    static func parse(_ line: String) -> Self? {
+        let parts = line.split(separator: " ")
+        guard parts.count == 3, parts[0] == "GET" || parts[0] == "POST",
+              parts[2] == "HTTP/1.0" || parts[2] == "HTTP/1.1" else { return nil }
+        let path = parts[1].split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0]
+        return Self(rawValue: String(path))
     }
 }
