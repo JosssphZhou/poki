@@ -416,7 +416,7 @@ public struct PromptDecider: Decider {
 
     public init(name: String, maxState: Int = 6000, patience: Double = 8, ask: @escaping Ask) {
         self.name = name
-        self.maxState = maxState
+        self.maxState = max(0, maxState)
         self.patience = patience
         self.ask = ask
     }
