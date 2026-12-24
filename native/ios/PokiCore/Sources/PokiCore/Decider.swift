@@ -298,8 +298,8 @@ public struct SystemOneDecider: Decider {
                 for entry in a["probabilities"]?.array ?? [] {
                     if let value = entry["value"]?.string, let p = entry["probability"]?.double { probabilities[value] = p }
                 }
-                guard let confidence = a["confidence"]?.double ?? probabilities[choice] else { throw DeciderError("\"\(q.id)\" came without a confidence") }
-                out[q.id] = DecisionAnswer(choice: choice, confidence: min(1, max(0, confidence)), probabilities: probabilities)
+                guard let confidence = a["confidence"]?.double ?? probabilities[choice], (0...1).contains(confidence) else { throw DeciderError("\"\(q.id)\" came without a confidence") }
+                out[q.id] = DecisionAnswer(choice: choice, confidence: confidence, probabilities: probabilities)
             }
         }
         return out
@@ -354,8 +354,8 @@ public struct SystemOneDecider: Decider {
                 var probabilities: [String: Double] = [:]
                 for (k, v) in a["probabilities"]?.object ?? [:] { if let p = v.double { probabilities[k] = p } }
                 // Confidence when the provider gives it, else the pick's own probability.
-                guard let confidence = a["confidence"]?.double ?? probabilities[choice] else { throw DeciderError("\"\(q.id)\" came without a confidence") }
-                out[q.id] = DecisionAnswer(choice: choice, confidence: min(1, max(0, confidence)), probabilities: probabilities)
+                guard let confidence = a["confidence"]?.double ?? probabilities[choice], (0...1).contains(confidence) else { throw DeciderError("\"\(q.id)\" came without a confidence") }
+                out[q.id] = DecisionAnswer(choice: choice, confidence: confidence, probabilities: probabilities)
             }
         }
         return out
