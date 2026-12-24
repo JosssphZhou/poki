@@ -126,7 +126,10 @@ final class MCPSignInSheet: NSObject, ASWebAuthenticationPresentationContextProv
             session.presentationContextProvider = self
             session.prefersEphemeralWebBrowserSession = false
             self.session = session
-            session.start()
+            if !session.start() {
+                self.session = nil
+                continuation.resume(throwing: MCPConnectorError.cancelled)
+            }
         }
     }
 
