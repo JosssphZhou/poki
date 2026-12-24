@@ -278,6 +278,7 @@ enum PageReader {
   // contain it (with the heading above each, for context). `changes` (after a tap or typing on the same
   // page) puts the lines that were not there before first, such as a search field that just opened.
   function read({ find = '', offset = 0, budget = 9000, changes = false } = {}) {
+    offset = Number.isFinite(offset) ? Math.max(0, Math.trunc(offset)) : 0;
     const started = performance.now();
     const page = collect();
     // An open consent banner, by the choice that dismisses it: its reject choice, else its accept or close.
