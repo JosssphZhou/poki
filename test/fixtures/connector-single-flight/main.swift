@@ -17,6 +17,20 @@ import Foundation
   for _ in 0..<10000 {if await ConnectControl.shared.count >= 2 {break};await Task.yield()}
   await sessions.close(account.id);await ConnectControl.shared.release()
   do {_ = try await closing.value;preconditionFailure("Closed connection was revived")}catch is CancellationError {}
+  let retrySessions=MCPSessions();let retryAccount=MCPConnectorAccount(id:UUID())
+  let expired=McpClient(requestTimeoutMs:1,clientInfo:McpImplementation(name:"fixture",version:"1"));expired.expiresCalls=true;expired.markReady()
+  await retrySessions.seedResolvedPending(retryAccount.id,client:expired)
+  let oldCount=await ConnectControl.shared.count
+  let retry=Task {try await retrySessions.call("fixture",arguments:[:],account:retryAccount,connector:connector,signal:nil)}
+  let simultaneous=Task {try await retrySessions.call("fixture",arguments:[:],account:retryAccount,connector:connector,signal:nil)}
+  for _ in 0..<10000 {if await ConnectControl.shared.count > oldCount {break};await Task.yield()}
+  await ConnectControl.shared.release();_ = try await retry.value;_ = try await simultaneous.value
+  let calls=await ConnectControl.shared.calls
+  let fresh=calls.filter{$0 != expired.identifier}
+  precondition(fresh.count==2 && Set(fresh).count==1,"Concurrent expiry did not share one fresh session")
+  let finalCount=await ConnectControl.shared.count
+  precondition(finalCount==oldCount+1,"Concurrent expiry opened duplicate retry sessions")
+  await retrySessions.close(retryAccount.id)
   print("PASS: connector-single-flight")
  }
 }

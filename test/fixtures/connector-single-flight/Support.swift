@@ -17,16 +17,32 @@ struct McpSessionExpiredError:Error {}
 enum MCPConnectorError:Error {case badAddress,signedOut;static func words(_ error:Error)->String{"failure"}}
 @MainActor final class MCPConnectors {static let shared=MCPConnectors();func reached(_ id:UUID,tools:[String]){};func failed(_ id:UUID,_ words:String){}}
 actor ConnectControl {
- static let shared=ConnectControl();var count=0;var waiting:[CheckedContinuation<Void,Never>]=[]
+ static let shared=ConnectControl();var count=0;var calls:[UUID]=[];var waiting:[CheckedContinuation<Void,Never>]=[]
  func begin() async {count += 1;await withCheckedContinuation{waiting.append($0)}}
+ func recordCall(_ id:UUID) {calls.append(id)}
  func release(){let all=waiting;waiting=[];for c in all{c.resume()}}
 }
 final class McpClient:@unchecked Sendable {
+ let identifier=UUID()
+ var expiresCalls=false
+ private var didExpire=false
  private let lock=NSLock();private var connected=false
  init(requestTimeoutMs:Int,clientInfo:McpImplementation){}
+ func markReady() {lock.withLock{connected=true}}
  func isConnected() async->Bool {lock.withLock{connected}}
  func connect(transport:StreamableHTTPTransport) async throws {await ConnectControl.shared.begin();lock.withLock{connected=true}}
  func close() async {lock.withLock{connected=false}}
  func listAllTools() async throws->[String]{[]}
- func callTool(name:String,arguments:[String:AnyCodable],signal:CancellationToken?) async throws->McpToolResult{McpToolResult()}
+ func callTool(name:String,arguments:[String:AnyCodable],signal:CancellationToken?) async throws->McpToolResult {
+  await ConnectControl.shared.recordCall(identifier)
+  let expire=lock.withLock {if expiresCalls {didExpire=true;return true};return false}
+  if expire {throw McpSessionExpiredError()}
+  return McpToolResult()
+ }
+}
+
+extension MCPSessions {
+ func seedResolvedPending(_ account:UUID,client:McpClient) {
+  connecting[account]=Connecting(id:UUID(),task:Task {client})
+ }
 }

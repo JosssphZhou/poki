@@ -33,10 +33,6 @@ actor MCPSessions {
         connecting[account.id] = pending
         do {
             let client = try await connected(pending, for: account.id)
-            if connecting[account.id]?.id == pending.id {
-                clients[account.id] = client
-                connecting[account.id] = nil
-            }
             return client
         } catch {
             if connecting[account.id]?.id == pending.id { connecting[account.id] = nil }
@@ -48,6 +44,10 @@ actor MCPSessions {
         let client = try await pending.task.value
         guard connecting[account]?.id == pending.id || clients[account] === client else {
             throw CancellationError()
+        }
+        if connecting[account]?.id == pending.id {
+            clients[account] = client
+            connecting[account] = nil
         }
         return client
     }
@@ -102,16 +102,15 @@ actor MCPSessions {
 
     func call(_ tool: String, arguments: [String: AnyCodable], account: MCPConnectorAccount, connector: MCPConnector,
               signal: CancellationToken?) async throws -> McpToolResult {
+        let current = try await client(for: account, connector: connector)
         do {
-            return try await client(for: account, connector: connector).callTool(name: tool, arguments: arguments, signal: signal)
+            return try await current.callTool(name: tool, arguments: arguments, signal: signal)
         } catch where Self.retriesOnFreshSession(error) {
-            // Once more on a fresh connection: the server ended the session, so the call never ran.
-            clients[account.id] = nil
+            // A late expiry must not discard a newer connection opened by another caller.
+            if clients[account.id] === current { clients[account.id] = nil }
             return try await client(for: account, connector: connector).callTool(name: tool, arguments: arguments, signal: signal)
         } catch {
-            // A timeout, a server error or a cancel may come after the tool ran: sending it again could
-            // write twice. The connection is dropped so the next call starts clean.
-            if !(error is CancellationError) { clients[account.id] = nil }
+            if !(error is CancellationError), clients[account.id] === current { clients[account.id] = nil }
             throw error
         }
     }

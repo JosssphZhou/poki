@@ -12,7 +12,7 @@ test('connector-single-flight regression in production Swift', {skip: process.pl
  const dir = await mkdtemp(join(tmpdir(), 'poki-connector-single-flight-'));
  t.after(() => rm(dir, {recursive:true, force:true}));
  let source = await readFile(join(root, 'native/ios-app/Poki/Connectors/ConnectorSessions.swift'), 'utf8');
- source = 'import Foundation\n' + source.slice(source.indexOf('actor MCPSessions'),source.indexOf('enum MCPConnectorError'));
+ source = 'import Foundation\n' + source.slice(source.indexOf('actor MCPSessions'),source.indexOf('enum MCPConnectorError')); source = source.replaceAll('private ', ''); // Test-only admission of an already-resolved pending connection.
  await writeFile(join(dir, 'Source.swift'), source);
  const bin = join(dir, 'check');
  await exec('swiftc', ['-parse-as-library', join(dir, 'Source.swift'), join(root, 'test/fixtures/connector-single-flight/Support.swift'), join(root, 'test/fixtures/connector-single-flight/main.swift'), '-o', bin], {timeout:180000});
