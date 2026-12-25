@@ -327,15 +327,21 @@ struct VoicePhoneResult: Sendable {
 
 /// What the phone calls of one delegated task did, whatever its backend model says afterwards.
 private struct DelegatedSteps {
-    static let notDone = "Not done: the phone steps did not run. Tell the user it failed. Backend reply: "
-    static let nothingRan = "No phone action or screen read ran for this request, so do not say anything was done on the phone. Backend reply: "
+    private static let notDone = "Not done: the phone steps did not run. Tell the user it failed. Backend reply: "
+    private static let nothingRan = "No phone action or screen read ran for this request, so do not say anything was done on the phone. Backend reply: "
 
-    private(set) var anySucceeded = false
+    private var anySucceeded = false
     private var attempted = false
     private var actionAttempted = false
     private var actionSucceeded = false
 
-    var allFailed: Bool { (attempted && !anySucceeded) || (actionAttempted && !actionSucceeded) }
+    private var allFailed: Bool { (attempted && !anySucceeded) || (actionAttempted && !actionSucceeded) }
+    var ran: Bool { anySucceeded && !allFailed }
+
+    func report(_ reply: String, completed: Bool) -> String {
+        if ran { return reply }
+        return (completed && allFailed ? Self.notDone : Self.nothingRan) + reply
+    }
 
     mutating func record(_ name: String, _ answer: PokiCore.ToolAnswer) {
         let succeeded = !answer.isError && !answer.waitingForOwner
@@ -412,7 +418,6 @@ struct VoiceCall: Identifiable, Equatable {
     var outcomeUnknown = false
     var state = State.running
     var lineID: UUID? = nil
-    var ranNothing = false
     var output = ""
     /// The encoded screen when the call finished (look, do, open_app): Realtime sends it before the output.
     var screenDataURL: String?
@@ -4759,15 +4764,10 @@ final class VoiceModel {
                 isSilent = true
             } else {
                 switch outcome {
-                case .completed(let summary) where steps.allFailed:
-                    finalState = .failed
-                    finalOutput = DelegatedSteps.notDone + summary
-                    stepStatus = .blocked
-                    isSilent = self.quietMode || self.standardAudioYielded
                 case .completed(let summary):
                     finalState = .done
                     finalOutput = summary
-                    stepStatus = .verifiedCompleted
+                    stepStatus = steps.ran ? .verifiedCompleted : .blocked
                     isSilent = self.quietMode || self.standardAudioYielded
                 case .needsOwnerInput(let summary):
                     finalState = .done
@@ -4793,8 +4793,6 @@ final class VoiceModel {
             }
 
             let finishedMoment = self.time.moment()
-            let nothingRan = !wasCancelled && !steps.anySucceeded
-            self.calls[index].ranNothing = nothingRan && stepStatus == .verifiedCompleted
             self.calls[index].state = finalState
             self.calls[index].output = finalOutput
             self.calls[index].silentResult = isSilent
@@ -4812,7 +4810,7 @@ final class VoiceModel {
                 var item: [String: Any] = [
                     "type": "function_call_output",
                     "call_id": call.id,
-                    "output": nothingRan && finalState == .done ? DelegatedSteps.nothingRan + finalOutput : finalOutput,
+                    "output": finalState == .done ? steps.report(finalOutput, completed: stepStatus != .needsOwnerInput) : finalOutput,
                 ]
                 if isSilent {
                     item["scheduling"] = "SILENT"
@@ -5838,7 +5836,7 @@ final class VoiceModel {
             guard let id = call.lineID, let index = lines.firstIndex(where: { $0.id == id }) else { continue }
             let ok: Bool? = if call.outcomeUnknown || call.state == .running {
                 nil
-            } else if call.state == .failed || call.ranNothing || call.result?.status == .blocked {
+            } else if call.state == .failed || call.result?.status == .blocked {
                 false
             } else if call.result?.status == .needsOwnerInput {
                 nil
