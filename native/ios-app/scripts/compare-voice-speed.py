@@ -902,6 +902,13 @@ def _rounds_by_sample(records: list[dict[str, Any]]) -> dict[str, set[int]]:
 
 
 def _is_interleaved(records: list[dict[str, Any]]) -> bool:
+    by_sample: dict[str, list[dict[str, Any]]] = {}
+    for row in records:
+        by_sample.setdefault(str(row.get("sample_id") or ""), []).append(row)
+    return bool(by_sample) and all(_sample_interleaved(rows) for rows in by_sample.values())
+
+
+def _sample_interleaved(records: list[dict[str, Any]]) -> bool:
     rounds_by_side: dict[str, set[int]] = {"baseline": set(), "candidate": set()}
     orders_by_side: dict[str, list[int]] = {"baseline": [], "candidate": []}
     for r in records:

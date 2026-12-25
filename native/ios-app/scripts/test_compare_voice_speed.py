@@ -378,6 +378,16 @@ class VoiceSpeedCompareTests(unittest.TestCase):
         self.assertEqual(trunc_eval["overall_verdict"], "not_faster")
         self.assertTrue(any("premature_truncation_regressed" in r for r in trunc_eval["overall_reasons"]))
 
+    def test_voice_per_sample_order(self):
+        rows = make_paired_rounds([{}] * 5, [{"target_confirmed_ms": 600}] * 5)
+        other = [dict(row, sample_id="other", run_id="other-" + row["run_id"],
+                      order_index=(10 if row["side"] == "baseline" else 20) + row["round"])
+                 for row in rows]
+        self.assertEqual(MOD.evaluate_comparison(rows)["overall_verdict"], "speedup")
+        result = MOD.evaluate_comparison(rows + other)
+        self.assertEqual(result["overall_detail"], "inconclusive")
+        self.assertTrue(any("not_interleaved" in r for r in result["overall_reasons"]))
+
     def test_phone_direct_and_voice_bridge_judged_separately_and_host_leaks_blocked(self):
         pd = make_paired_rounds(
             [{"sample_id": "pd-cold", "voice_host": "phone_direct", "group": "cold_start", "edge_flags": ["animation_enabled", "no_new_frame"], "target_confirmed_ms": 1200 + i * 5} for i in range(5)],
