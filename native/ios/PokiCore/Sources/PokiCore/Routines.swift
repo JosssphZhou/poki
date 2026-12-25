@@ -1093,7 +1093,9 @@ public final class SkillStore: @unchecked Sendable {
         // nothing claims to be the owner's, an import's or Dream's. A note's "edited" and "heard"
         // are the owner's change and one of our own conversations, so they are not carried either.
         let agent = !Self.isReserved(by)
-        withFile(true) { f in
+        // Publish the merged memory only after its primary file has been written.
+        try withFile { current in
+            var f = current
             let existingAreas = f.pages.map(\.app)
             for var r in incoming.skills where !r.name.isEmpty {
                 if agent { r.locked = nil; if Self.isReserved(r.savedBy) { r.savedBy = by } }
@@ -1126,7 +1128,10 @@ public final class SkillStore: @unchecked Sendable {
             let lockedAreas = Set(f.pages.filter(\.isLocked).map { $0.app?.lowercased() })
             Self.trim(&f.notes, to: Self.maxNotes) { $0.isLocked || lockedAreas.contains($0.app?.lowercased()) }
             notes = f.notes.filter { appendedNoteIDs.contains($0.id) }.count
+            try persist(f)
+            current = f
         }
+        onChange?()
         if let extras = incoming.extras, !extras.isEmpty { extrasRestorer?(extras) }
         return "imported: \(added) skills added, \(replaced) replaced by newer ones, \(kept) kept (ours were newer), \(notes) notes added\(incoming.extras?.isEmpty == false ? ", and the app's saved sessions" : "")"
     }
