@@ -46,25 +46,41 @@ final class RustPairing: NSObject, DevicePairing, NetServiceDelegate {
     private var box: Unmanaged<RustLauncher.PairBox>?
     private var service: NetService?
 
+    private var publicationID: UUID?
+
+    // A callback can already be queued when the listener is cancelled or replaced.
+    func beginPublication() -> (@escaping () -> Void) -> Void {
+        let id = UUID()
+        publicationID = id
+        return { [weak self] work in
+            DispatchQueue.main.async {
+                guard self?.publicationID == id else { return }
+                work()
+            }
+        }
+    }
+
     func start(hostName: String, saveTo: URL, onEvent: @escaping @Sendable (PairingEvent) -> Void) throws {
         cancel()
         let config: [String: String] = ["host_name": hostName, "out_path": saveTo.path, "identity_path": AppFiles.support.appendingPathComponent("pairing-host.key").path]
         let json = String(decoding: try JSONSerialization.data(withJSONObject: config), as: UTF8.self)
+        let enqueue = beginPublication()
+        defer { if self.handle == nil { publicationID = nil } }
         let box = Unmanaged.passRetained(RustLauncher.PairBox { [weak self] value in
             guard let event = value["event"] as? String else { return }
             switch event {
             case "advertise":
-                DispatchQueue.main.async { self?.publish(value) }
+                enqueue { self?.publish(value) }
                 onEvent(.advertising)
             case "connected":
                 let peer = value["peer"] as? String ?? "?"
                 Task { @MainActor in AppLog.shared.add("pairing", "Settings connected (\(peer)); making the code") }
             case "pin": onEvent(.pin(value["pin"] as? String ?? ""))
             case "paired":
-                DispatchQueue.main.async { self?.unpublish() }
+                enqueue { self?.unpublish() }
                 onEvent(.paired(URL(fileURLWithPath: value["path"] as? String ?? saveTo.path)))
             case "failed":
-                DispatchQueue.main.async { self?.unpublish() }
+                enqueue { self?.unpublish() }
                 onEvent(.failed(value["detail"] as? String ?? "pairing failed"))
             default: break
             }
@@ -79,6 +95,7 @@ final class RustPairing: NSObject, DevicePairing, NetServiceDelegate {
     }
 
     func cancel() {
+        publicationID = nil
         if let handle { poki_pair_cancel(handle) }
         handle = nil
         // The box is released after the pairing task is gone; a late callback would use it.
