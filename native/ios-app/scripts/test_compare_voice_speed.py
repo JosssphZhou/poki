@@ -127,6 +127,24 @@ def make_paired_rounds(baseline_specs: list[dict], candidate_specs: list[dict]) 
 
 
 class VoiceSpeedCompareTests(unittest.TestCase):
+    def test_speedup_requires_verified_pairs_for_every_sample(self):
+        for case in ("undersampled", "disjoint"):
+            with self.subTest(case=case):
+                records = []
+                for rnd in range(1, 11 if case == "disjoint" else 6):
+                    sides = ("baseline", "candidate") if rnd % 2 else ("candidate", "baseline")
+                    for sid in (["only"] if case == "disjoint" else ["complete", "sparse"]):
+                        for side in sides:
+                            verified = (rnd <= 5 if side == "baseline" else rnd > 5) if case == "disjoint" else sid == "complete" or rnd == 1
+                            records.append(make_record(
+                                side=side, round_num=rnd, order_index=len(records), sample_id=sid,
+                                target_confirmed=verified,
+                                target_confirmed_ms=(1200 if side == "baseline" else 800) if verified else None,
+                            ))
+                result = MOD.evaluate_comparison(records)
+                self.assertEqual(result["overall_verdict"], "not_faster")
+                self.assertTrue(any("insufficient_verified_runs" in reason for reason in result["overall_reasons"]))
+
     def test_sample_manifest_validates_all_required_dimensions_via_cli(self):
         proc = subprocess.run(
             [sys.executable, str(SCRIPT_PATH), "validate", "--samples", str(SAMPLES_PATH)],
