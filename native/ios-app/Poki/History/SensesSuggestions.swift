@@ -171,7 +171,8 @@ final class SensesSuggestions {
     static func followUpPrompt(from entries: [HistoryEntry], using model: SensesInsightModel) -> String {
         let take = min(entries.count, 14)
         return (0..<take).map { index in
-            let entry = entries[index * entries.count / take]
+            let offset = take > 1 ? index * (entries.count - 1) / (take - 1) : 0
+            let entry = entries[offset]
             let time = entry.at.formatted(date: .omitted, time: .shortened)
             let title = "[\(time)] \(HistoryNames.app(entry.app)) \(entry.title)\n"
             return title + (model == .onDevice ? "\(entry.text.prefix(170))\n\n" : "\n")
