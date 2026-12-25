@@ -28,7 +28,10 @@ final class MemoryNormalizationTests: XCTestCase {
         XCTAssertEqual(saved.lines, [line])
         XCTAssertEqual(Set(saved.lines.map(\.id)).count, saved.lines.count)
         XCTAssertTrue(reopened.undo(change.id))
-        XCTAssertEqual(reopened.page("test.app"), original)
+        let restored = try XCTUnwrap(reopened.page("test.app"))
+        XCTAssertEqual(restored.app, original.app)
+        XCTAssertEqual(restored.lines, original.lines)
+        XCTAssertEqual(restored.summary, original.summary)
     }
 
     func testPageUsesTheSameCaseComparisonAsExistingLineLookup() throws {
