@@ -894,11 +894,21 @@ public final class SkillStore: @unchecked Sendable {
         }
     }
 
-    /// Locks or unlocks a note (by id) or a routine (by name). Only the Memory page calls it.
+    public enum LockTarget { case note, skill }
+
+    /// Retain note-first lookup for callers that only have a string.
     public func setLocked(_ idOrName: String, _ locked: Bool) {
+        setLocked(idOrName, locked, target: nil)
+    }
+
+    /// A skill name may equal a note ID. Never fall back to the other kind for a stale row.
+    public func setLocked(_ idOrName: String, _ locked: Bool, target: LockTarget?) {
         withFile(true) { f in
-            if let i = f.notes.firstIndex(where: { $0.id == idOrName }) { f.notes[i].locked = locked ? true : nil }
-            else if let i = f.skills.firstIndex(where: { $0.name.caseInsensitiveCompare(idOrName) == .orderedSame }) { f.skills[i].locked = locked ? true : nil }
+            if target != .skill, let i = f.notes.firstIndex(where: { $0.id == idOrName }) {
+                f.notes[i].locked = locked ? true : nil
+            } else if target != .note, let i = f.skills.firstIndex(where: { $0.name.caseInsensitiveCompare(idOrName) == .orderedSame }) {
+                f.skills[i].locked = locked ? true : nil
+            }
         }
     }
 
