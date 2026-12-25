@@ -909,7 +909,7 @@ public final class SkillStore: @unchecked Sendable {
         let clean = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxNoteLength))
         guard !clean.isEmpty else { return nil }
         return withFile(true) { f in
-            if let same = f.notes.first(where: { $0.text.caseInsensitiveCompare(clean) == .orderedSame }) { return same }
+            if let same = f.notes.first(where: { MemoryPage.sameArea($0.app, app) && $0.text.caseInsensitiveCompare(clean) == .orderedSame }) { return same }
             let note = MemoryNote(id: String(UUID().uuidString.prefix(8)).lowercased(), text: clean, by: by, at: Date(),
                                   locked: locked ? true : nil, app: app, heard: heard)
             let previous = f
@@ -975,7 +975,7 @@ public final class SkillStore: @unchecked Sendable {
             }
             switch (change.action, change.note, change.routine) {
             case (MemoryChangeRecord.forgot, var note?, _):
-                guard !f.notes.contains(where: { $0.id == note.id || $0.text.caseInsensitiveCompare(note.text) == .orderedSame }) else { return false }
+                guard !f.notes.contains(where: { $0.id == note.id || (MemoryPage.sameArea($0.app, note.app) && $0.text.caseInsensitiveCompare(note.text) == .orderedSame) }) else { return false }
                 if let locks { note.locked = locks }
                 f.notes.append(note)
             case (MemoryChangeRecord.forgot, nil, var routine?):
@@ -1104,7 +1104,7 @@ public final class SkillStore: @unchecked Sendable {
                     if r.updated > f.skills[i].updated, !f.skills[i].isLocked { f.skills[i] = r; replaced += 1 } else { kept += 1 }
                 } else { f.skills.append(r); added += 1 }
             }
-            for var n in incoming.notes where !f.notes.contains(where: { normalizedText($0.text).caseInsensitiveCompare(n.text) == .orderedSame }) {
+            for var n in incoming.notes where !f.notes.contains(where: { MemoryPage.sameArea($0.app, n.app) && normalizedText($0.text).caseInsensitiveCompare(n.text) == .orderedSame }) {
                 if agent { n.locked = nil; n.edited = nil; n.heard = nil; if Self.isReserved(n.by) { n.by = by } }
                 // Another note's id would make forgetting or undoing by id reach the wrong one.
                 if f.notes.contains(where: { $0.id == n.id }) { n.id = String(UUID().uuidString.prefix(8)).lowercased() }
