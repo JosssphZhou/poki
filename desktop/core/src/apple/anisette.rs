@@ -80,19 +80,28 @@ pub enum Source {
 impl Source {
     pub fn default_for_platform() -> Source {
         #[cfg(target_os = "macos")]
-        if std::process::Command::new("/usr/bin/sw_vers")
-            .arg("-productVersion")
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .and_then(|version| version.trim().split('.').next()?.parse::<u32>().ok())
-            .is_some_and(|major| (14..=26).contains(&major))
         {
-            return Source::System;
+            static USE_SYSTEM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *USE_SYSTEM.get_or_init(|| {
+                std::process::Command::new("/usr/bin/sw_vers")
+                    .arg("-productVersion")
+                    .output()
+                    .ok()
+                    .filter(|out| out.status.success())
+                    .and_then(|out| String::from_utf8(out.stdout).ok())
+                    .is_some_and(|version| supports_system_anisette(&version))
+            }) {
+                return Source::System;
+            }
         }
         Source::Remote { url: DEFAULT_REMOTE.into() }
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn supports_system_anisette(version: &str) -> bool {
+    version.trim().split('.').next().and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| (14..=26).contains(&major))
 }
 
 pub struct Provider {
@@ -114,21 +123,15 @@ impl Provider {
 
     /// Moves to the next fallback server after Apple refused this one or it did not answer. False
     /// when none is left.
-    pub fn rotate(&mut self) -> bool {
-        let current = match &self.source {
-            Source::Remote { url } => url.trim_end_matches('/').to_string(),
-            Source::System => String::new(),
-        };
-        let next = match self.fallbacks.iter().position(|u| *u == current) {
-            Some(i) => self.fallbacks.get(i + 1),
-            None => self.fallbacks.first(),
-        };
+    pub(super) fn rotate(&mut self, attempted: &mut Vec<String>) -> bool {
+        if let Source::Remote { url } = &self.source {
+            attempted.push(url.trim_end_matches('/').to_string());
+        }
+        let next = self.fallbacks.iter().find(|url| !attempted.contains(url));
         match next.cloned() {
             Some(u) => {
-                tracing::warn!("the anisette from {current} did not work; trying {u}");
-                self.source = Source::Remote { url: u };
-                self.remote = None;
-                self.last = None;
+                tracing::warn!(fallback = %u, "trying another anisette server");
+                self.pin_source(Source::Remote { url: u });
                 true
             }
             None => false,
@@ -150,6 +153,11 @@ impl Provider {
     #[cfg(test)]
     pub(crate) fn for_test(source: Source, headers: Headers) -> Self {
         Provider { source, remote: None, last: Some(headers), fallbacks: Vec::new() }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_fallbacks(&mut self, urls: Vec<String>) {
+        self.fallbacks = urls;
     }
 
     /// Headers for finishing an in-flight 2FA sign-in: never rotates to another fallback server,
@@ -187,6 +195,10 @@ impl Provider {
 
     /// A fresh header set, provisioning the remote identity on first use.
     pub async fn headers(&mut self) -> Result<Headers> {
+        self.headers_with_fallbacks(&mut Vec::new()).await
+    }
+
+    pub(super) async fn headers_with_fallbacks(&mut self, attempted: &mut Vec<String>) -> Result<Headers> {
         #[cfg(test)]
         if self.remote.is_none() && self.fallbacks.is_empty() {
             if let Some(h) = &self.last {
@@ -242,7 +254,7 @@ impl Provider {
                 }
             };
             silent.push(url.trim_end_matches('/').to_string());
-            let Some(next) = self.fallbacks.iter().find(|url| !silent.contains(url)) else {
+            if !self.rotate(attempted) {
                 if provisioning_unavailable {
                     self.pin_source(start);
                     return Err(Error::AnisetteUnavailable);
@@ -254,9 +266,7 @@ impl Provider {
                     "None of the anisette servers answered ({}). Check this computer's internet connection, or set another server in Settings. Last error: {error}",
                     silent.join(", ")
                 )));
-            };
-            tracing::warn!(fallback = %next, "trying another anisette server");
-            self.pin_source(Source::Remote { url: next.clone() });
+            }
         }
     }
 }
@@ -643,6 +653,13 @@ pub mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_anisette_version_boundaries() {
+        for (version, supported) in [("13.7", false), ("14.0", true), ("26.6.1\n", true), ("27.0", false), ("", false), ("unknown", false)] {
+            assert_eq!(supports_system_anisette(version), supported, "{version:?}");
+        }
+    }
 
     #[test]
     fn client_info_never_names_its_os_the_way_the_edge_refuses() {

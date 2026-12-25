@@ -380,13 +380,15 @@ impl Client {
     }
 
     pub async fn sign_in_with_caller(&mut self, apple_id: &str, password: &str, caller: CodeCaller) -> Result<Outcome> {
+        let mut attempted = Vec::new();
         loop {
-            match self.sign_in_once(apple_id, password, caller).await {
-                Err(Error::Apple { code: -80045, .. }) | Err(Error::Apple { code: -80046, .. }) if self.anisette.rotate() => continue,
+            let anisette = self.anisette.headers_with_fallbacks(&mut attempted).await?;
+            match self.sign_in_once(apple_id, password, caller, anisette).await {
+                Err(Error::Apple { code: -80045, .. }) | Err(Error::Apple { code: -80046, .. }) if self.anisette.rotate(&mut attempted) => continue,
                 // -22411 at the password step, before any code was asked for: Apple turned this
                 // anisette identity away (SideStore and iloader users see it on servers Apple has
                 // started to block). Another server is another "Mac", as for -80045.
-                Err(e) if is_session_rejected(&e) && self.anisette.rotate() => continue,
+                Err(e) if is_session_rejected(&e) && self.anisette.rotate(&mut attempted) => continue,
                 other => return other,
             }
         }
@@ -397,8 +399,8 @@ impl Client {
         apple_id: &str,
         password: &str,
         caller: CodeCaller,
+        anisette: Anisette,
     ) -> Result<Outcome> {
-        let anisette = self.anisette.headers().await?;
         let (session, st) = self.srp_sign_in(apple_id, password, &anisette).await?;
         tracing::info!("sign-in answered hsc {} au {:?}", st.hsc, st.au);
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -1145,6 +1147,8 @@ mod rate_limit_regressions {
 
     #[derive(Clone, Default)]
     struct Counts {
+        rejected_server_metadata: usize,
+        unavailable_server_metadata: usize,
         srp_init: usize,
         srp_complete: usize,
         complete_409_auto_push: usize,
@@ -1170,6 +1174,7 @@ mod rate_limit_regressions {
         apple_id: String,
         password: String,
         srp_status: u16,
+        srp_init_ec: i64,
         hsc: i64,
         au: Option<String>,
         include_session_keys_on_409: bool,
@@ -1199,6 +1204,7 @@ mod rate_limit_regressions {
                 apple_id: "person@example.com".into(),
                 password: "correct-horse-battery".into(),
                 srp_status: 200,
+                srp_init_ec: 0,
                 hsc: 409,
                 au: Some("trustedDeviceSecondaryAuth".into()),
                 include_session_keys_on_409: true,
@@ -1359,6 +1365,8 @@ mod rate_limit_regressions {
                                             (503, "text/html", b"<h1>503 Service Unavailable</h1>".to_vec())
                                         } else if b.srp_status != 200 {
                                             (b.srp_status, "text/plain", b"rate limited".to_vec())
+                                        } else if b.srp_init_ec != 0 {
+                                            (200, "text/x-xml-plist", gs_response(plist::Dictionary::new(), b.srp_init_ec, 401, None))
                                         } else {
                                             *last_a.lock().unwrap() = data(req, "A2k").unwrap().to_vec();
                                             let mut r = plist::Dictionary::new();
@@ -1528,6 +1536,14 @@ mod rate_limit_regressions {
                                 }
                                 (200, "text/x-xml-plist", plist_xml(d))
                             }
+                            ("GET", "/s0/v3/client_info") => {
+                                counts.lock().unwrap().rejected_server_metadata += 1;
+                                (503, "text/plain", Vec::new())
+                            }
+                            ("GET", "/s1/v3/client_info") => {
+                                counts.lock().unwrap().unavailable_server_metadata += 1;
+                                (503, "text/plain", Vec::new())
+                            }
                             _ => (404, "text/plain", b"not found".to_vec()),
                         }
                     };
@@ -1556,7 +1572,12 @@ mod rate_limit_regressions {
     }
 
     fn test_client(base_url: &str) -> Client {
-        let headers = Anisette {
+        let provider = Provider::for_test(Source::Remote { url: "https://new.ani.sidestore.io".into() }, test_headers());
+        Client::with_endpoints(provider, Endpoints::local(base_url)).unwrap()
+    }
+
+    fn test_headers() -> Anisette {
+        Anisette {
             map: HashMap::from([
                 ("X-Apple-I-MD".into(), "otp-1".into()),
                 ("X-Apple-I-MD-M".into(), "mid-1".into()),
@@ -1570,9 +1591,29 @@ mod rate_limit_regressions {
                 ("X-Apple-I-TimeZone".into(), "UTC".into()),
             ]),
             made_at: std::time::Instant::now(),
-        };
-        let provider = Provider::for_test(Source::Remote { url: "https://new.ani.sidestore.io".into() }, headers);
-        Client::with_endpoints(provider, Endpoints::local(base_url)).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_anisette_is_not_revisited_when_the_next_server_is_unavailable() {
+        let behavior = MockBehavior { srp_init_ec: -80045, ..Default::default() };
+        let mock = start_mock_gsa(behavior.clone()).await;
+        let s0 = format!("{}/s0", mock.base_url);
+        let s1 = format!("{}/s1", mock.base_url);
+        let mut provider = Provider::for_test(Source::Remote { url: s0.clone() }, test_headers());
+        provider.set_test_fallbacks(vec![s0, s1.clone()]);
+        let mut client = Client::with_endpoints(provider, Endpoints::local(&mock.base_url)).unwrap();
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), client.sign_in(&behavior.apple_id, &behavior.password)).await;
+        assert!(matches!(result, Ok(Err(Error::Http(ref e))) if e.status() == Some(reqwest::StatusCode::SERVICE_UNAVAILABLE)
+            && e.url().is_some_and(|url| url.path() == "/s1/v3/client_info")));
+        assert_eq!(client.anisette.source(), &Source::Remote { url: s1 });
+        let counts = mock.counts.lock().unwrap();
+        assert_eq!(counts.srp_init, 1);
+        assert_eq!(counts.srp_complete, 0);
+        assert_eq!(counts.total_codes_sent(), 0);
+        assert_eq!(counts.unavailable_server_metadata, 1);
+        assert_eq!(counts.rejected_server_metadata, 0);
     }
 
     fn run_in_vault<F: std::future::Future<Output = ()>>(f: F) {
