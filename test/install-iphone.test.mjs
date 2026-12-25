@@ -590,6 +590,16 @@ test('a network error while signing in is retried with what the person already t
   assert.doesNotMatch(JSON.stringify(events) + stderr + await readFile(join(state, 'run.json'), 'utf8'), /correct horse/);
 });
 
+test('an Apple sign-in refusal is not retried as a wrong password', async t => {
+  const state = await stateDir(t);
+  const mac = await fakeMac(t, { keychain: { account: 'tester@example.com', password: 'correct horse' } });
+  const { code, events, stderr } = await runInstaller(state, { scenario: 'gsa-refused', env: mac.env });
+  assert.equal(code, 2, stderr);
+  assert.deepEqual(events.filter(e => e.event === 'error').map(e => [e.code, e.retrying]), [['apple_sign_in_refused', false]]);
+  assert.equal((await mac.shown()).length, 0);
+  assert.match(events.at(-1).reason, /password may be correct/i);
+});
+
 test('diagnose reads Poki Setup\'s own log where Poki Setup keeps it on macOS', async t => {
   const home = await fakeHome(t);
   const state = await stateDir(t);

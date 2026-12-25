@@ -142,6 +142,11 @@ impl Provider {
         Provider { source, remote: None, last: Some(headers), fallbacks: Vec::new() }
     }
 
+    #[cfg(test)]
+    pub(super) fn set_test_fallbacks(&mut self, urls: Vec<String>) {
+        self.fallbacks = urls;
+    }
+
     /// Headers for finishing an in-flight 2FA sign-in: never rotates to another fallback server,
     /// never switches from System to Remote, and never wipes `adi_pb` to provision a new identity.
     pub async fn headers_pinned(&mut self) -> Result<Headers> {

@@ -299,7 +299,9 @@ fn apple_error(st: &Status) -> Error {
         return rate_limited();
     }
     let text = match st.ec {
-        -20101 | -22406 | -20970 => "Apple ID or password is wrong.".to_string(),
+        -20101 | -22406 => "Apple ID or password is wrong.".to_string(),
+        -20970 => "Apple refused the sign-in. Your password may be correct. Check the Apple Account email address before trying again.".to_string(),
+        -29004 => "Apple refused the sign-in from this device identity. No automatic retry was made.".to_string(),
         -20209 | -20751 => "This Apple ID is locked. Unlock it at iforgot.apple.com and try again.".to_string(),
         -22421 => "Apple refused the sign-in from this computer's identity (anisette). Try again in a minute, or choose another anisette server in Settings.".to_string(),
         -23782 => "Apple refused the Mac identity Poki signs in with (it asks for macOS 10.13 or later). Update Poki and Poki Setup to the latest version, then try again.".to_string(),
@@ -324,6 +326,7 @@ impl Client {
     }
 
     async fn gs_request_with_cookies(&self, headers: &Anisette, request: plist::Dictionary, cookies: &[(String, String)]) -> Result<plist::Value> {
+        let password_exchange = matches!(request.get("o").and_then(plist::Value::as_string), Some("init" | "complete"));
         let mut header = plist::Dictionary::new();
         header.insert("Version".into(), "1.0.1".into());
         let mut root = plist::Dictionary::new();
@@ -341,6 +344,15 @@ impl Client {
             .header("Connection", "close")
             .header("User-Agent", headers.get("User-Agent").unwrap_or(GSA_AGENT))
             .header("X-MMe-Client-Info", headers.get("X-Mme-Client-Info").unwrap_or(""));
+        if password_exchange {
+            let (bundle_id, app_name) = if cfg!(target_os = "ios") {
+                ("nz.zheha.poki", "Poki")
+            } else {
+                ("nz.zheha.poki.setup", "Poki Setup")
+            };
+            req = req.header("X-Apple-I-Client-Bundle-Id", bundle_id)
+                .header("X-Apple-Client-App-Name", app_name);
+        }
         if let Some(cookie) = format_cookies(cookies) {
             req = req.header(reqwest::header::COOKIE, cookie);
         }
@@ -1170,6 +1182,8 @@ mod rate_limit_regressions {
         apple_id: String,
         password: String,
         srp_status: u16,
+        srp_init_ec: i64,
+        require_client_name: bool,
         hsc: i64,
         au: Option<String>,
         include_session_keys_on_409: bool,
@@ -1199,6 +1213,8 @@ mod rate_limit_regressions {
                 apple_id: "person@example.com".into(),
                 password: "correct-horse-battery".into(),
                 srp_status: 200,
+                srp_init_ec: 0,
+                require_client_name: false,
                 hsc: 409,
                 au: Some("trustedDeviceSecondaryAuth".into()),
                 include_session_keys_on_409: true,
@@ -1346,6 +1362,19 @@ mod rate_limit_regressions {
 
                     let (status, content_type, resp_body) = {
                         let b = behavior.lock().unwrap().clone();
+                        if b.require_client_name {
+                            let app = headers.get("x-apple-client-app-name").map(String::as_str);
+                            let bundle = headers.get("x-apple-i-client-bundle-id").map(String::as_str);
+                            let password_exchange = (method, path) == ("POST", "/grandslam/GsService2") &&
+                                plist::from_bytes::<plist::Value>(body).ok().and_then(|root| {
+                                    Some(matches!(s(dict(&root, "Request")?, "o"), Some("init" | "complete")))
+                                }) == Some(true);
+                            if password_exchange && (app, bundle) != (Some("Poki Setup"), Some("nz.zheha.poki.setup")) {
+                                return_gs(&mut stream, gs_response(plist::Dictionary::new(), -20970, 200, None)).await;
+                                return;
+                            }
+                            assert!(password_exchange || (app.is_none() && bundle.is_none()), "{method} {path}");
+                        }
                         match (method, path) {
                             ("POST", "/grandslam/GsService2") => {
                                 let root: plist::Value = plist::from_bytes(body).unwrap();
@@ -1359,6 +1388,8 @@ mod rate_limit_regressions {
                                             (503, "text/html", b"<h1>503 Service Unavailable</h1>".to_vec())
                                         } else if b.srp_status != 200 {
                                             (b.srp_status, "text/plain", b"rate limited".to_vec())
+                                        } else if b.srp_init_ec != 0 {
+                                            (200, "text/x-xml-plist", gs_response(plist::Dictionary::new(), b.srp_init_ec, 200, None))
                                         } else {
                                             *last_a.lock().unwrap() = data(req, "A2k").unwrap().to_vec();
                                             let mut r = plist::Dictionary::new();
@@ -1581,6 +1612,45 @@ mod rate_limit_regressions {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             rt.block_on(f);
         });
+    }
+
+    #[test]
+    fn password_exchange_names_poki_without_changing_two_factor_or_token_requests() {
+        run_in_vault(async {
+            let mock = start_mock_gsa(MockBehavior { require_client_name: true, apple_after_code: true, ..Default::default() }).await;
+            let mut signer = Signer::for_test(test_client(&mock.base_url)).unwrap();
+            let pending = signer.sign_in("person@example.com", "correct-horse-battery", true).await.unwrap().expect("needs code");
+            signer.finish_sign_in(pending, "654321").await.unwrap();
+            assert_eq!(signer.token().await.unwrap().token, "xcode-auth-token-ok");
+            let counts = mock.counts.lock().unwrap();
+            assert_eq!(counts.srp_init, 2);
+            assert_eq!(counts.srp_complete, 2);
+            assert_eq!(counts.total_codes_sent(), 1);
+            assert_eq!(counts.device_validate, 1);
+            assert_eq!(counts.apptokens, 1);
+        });
+    }
+
+    #[tokio::test]
+    async fn apple_sign_in_refusal_does_not_blame_password_or_retry() {
+        for (code, message) in [
+            (-20970, "Apple refused the sign-in. Your password may be correct. Check the Apple Account email address before trying again."),
+            (-29004, "Apple refused the sign-in from this device identity. No automatic retry was made."),
+        ] {
+            let mock = start_mock_gsa(MockBehavior { srp_init_ec: code, ..Default::default() }).await;
+            let mut client = test_client(&mock.base_url);
+            let source = client.anisette.source().clone();
+            client.anisette.set_test_fallbacks(vec![format!("{}/fallback", mock.base_url)]);
+            let Err(error) = client.sign_in("person@example.com", "correct-horse-battery").await else { panic!("expected Apple to refuse sign-in") };
+            assert_eq!(error.kind(), "apple_sign_in_refused");
+            assert_eq!(error.to_string(), message);
+            assert!(matches!(error, Error::Apple { code: actual, .. } if actual == code));
+            assert_eq!(client.anisette.source(), &source);
+            let counts = mock.counts.lock().unwrap();
+            assert_eq!(counts.srp_init, 1);
+            assert_eq!(counts.srp_complete, 0);
+            assert_eq!(counts.total_codes_sent(), 0);
+        }
     }
 
     #[test]
