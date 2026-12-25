@@ -621,7 +621,7 @@ final class FaultTests: XCTestCase {
 
     /// WDA's XML tree lists the same elements as its JSON one, without the custom actions it fetches
     /// for every JSON element.
-    func testTheXMLTreeReadsLikeTheJSONOne() async {
+    func testTheXMLTreeReadsLikeTheJSONOne() async throws {
         let xml = """
         <?xml version="1.0" encoding="UTF-8"?>
         <AppiumAUT>
@@ -634,14 +634,15 @@ final class FaultTests: XCTestCase {
           </XCUIElementTypeApplication>
         </AppiumAUT>
         """
-        let parsed = flattenXML(Data(xml.utf8))
-        XCTAssertEqual(parsed?.root.label, "Settings")
-        XCTAssertEqual(parsed?.elements.map(\.type), ["Window", "Button", "SearchField"])
-        XCTAssertEqual(parsed?.elements[1].label, "General & more")
-        XCTAssertEqual(parsed?.elements[2].value, "Wi-Fi")
-        XCTAssertEqual(parsed?.elements[1].frame, Rect(x: 16, y: 100, width: 358, height: 44))
-        XCTAssertEqual(parsed?.elements[0].depth, 1)
-        XCTAssertTrue(parsed!.elements[0].contains(parsed!.elements[1]))
+        let parsed = try XCTUnwrap(flattenXML(Data(xml.utf8)))
+        XCTAssertEqual(parsed.root.label, "Settings")
+        XCTAssertEqual(parsed.elements.map(\.type), ["Window", "Button", "SearchField"])
+        guard parsed.elements.count == 3 else { return }
+        XCTAssertEqual(parsed.elements[1].label, "General & more")
+        XCTAssertEqual(parsed.elements[2].value, "Wi-Fi")
+        XCTAssertEqual(parsed.elements[1].frame, Rect(x: 16, y: 100, width: 358, height: 44))
+        XCTAssertEqual(parsed.elements[0].depth, 1)
+        XCTAssertTrue(parsed.elements[0].contains(parsed.elements[1]))
         XCTAssertNil(flattenXML(Data("not xml".utf8)))
 
         let (core, wda, _) = makeCore { $0.treeFormat = "xml" }
