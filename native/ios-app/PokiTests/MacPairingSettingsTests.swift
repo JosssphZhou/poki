@@ -1307,3 +1307,58 @@ final class MacPairingSettingsTests: XCTestCase {
         }
     }
 }
+
+@MainActor
+final class MacResolverIdentityTests: XCTestCase {
+    private final class Fixture: NetService {
+        override var hostName: String? { "fixture.local." }
+        override var port: Int { 4321 }
+    }
+
+    private func service() -> NetService {
+        Fixture(domain: "local.", type: "_poki-cli._tcp.", name: "Poki-CLI-Fixture")
+    }
+
+    func testQueuedSuccessCannotRestoreRemovedService() async {
+        let browser = LiveMacForwardBonjourBrowser()
+        let old = service()
+        browser.trackResolver(old)
+        let queued = browser.enqueueResolution(old, succeeded: true)
+        browser.stop()
+        await queued.value
+        XCTAssertTrue(browser.discovered.isEmpty)
+    }
+
+    func testOldCallbacksCannotStopSameNameReplacement() async {
+        for success in [false, true] {
+            let browser = LiveMacForwardBonjourBrowser()
+            let old = service()
+            browser.trackResolver(old)
+            let queued = browser.enqueueResolution(old, succeeded: success)
+            browser.stop()
+            let replacement = service()
+            browser.trackResolver(replacement)
+            await queued.value
+            XCTAssertTrue(replacement.delegate === browser)
+            XCTAssertTrue(browser.discovered.isEmpty)
+            await browser.enqueueResolution(replacement, succeeded: true).value
+            XCTAssertNil(replacement.delegate)
+            XCTAssertEqual(browser.discovered.values.first?.endpoint.displayHost, "fixture.local:4321")
+            browser.stop()
+        }
+    }
+
+    func testCurrentFailureReleasesResolverForRetry() async {
+        let browser = LiveMacForwardBonjourBrowser()
+        let current = service()
+        browser.trackResolver(current)
+        await browser.enqueueResolution(current, succeeded: false).value
+        XCTAssertNil(current.delegate)
+        XCTAssertTrue(browser.discovered.isEmpty)
+        let retry = service()
+        browser.trackResolver(retry)
+        await browser.enqueueResolution(retry, succeeded: true).value
+        XCTAssertEqual(browser.discovered.count, 1)
+        browser.stop()
+    }
+}
