@@ -102,8 +102,16 @@ enum CapsuleText {
                 continue
             }
             let hit = Names.starting(with: text.character(at: i)).first { name in
-                i + name.text.length <= (address?.location ?? text.length)
-                    && text.compare(name.text as String, options: name.options, range: NSRange(location: i, length: name.text.length)) == .orderedSame
+                let end = i + name.text.length
+                guard end <= text.length else { return false }
+                if let address, end > address.location {
+                    // A registered @account can contain an entire email address. Never
+                    // match a shorter connector inside a partial or longer domain.
+                    let limit = NSMaxRange(address)
+                    guard name.app.isConnector, name.text.hasPrefix("@"),
+                          end >= limit || (end == limit - 1 && text.character(at: end) == 0x2E) else { return false }
+                }
+                return text.compare(name.text as String, options: name.options, range: NSRange(location: i, length: name.text.length)) == .orderedSame
                     && wholeWord(name.text, at: i, in: text)
                     && KnownApps.allowsNameMatch(name.text as String, appID: name.app.id,
                                                  followedBy: text.substring(from: i + name.text.length))

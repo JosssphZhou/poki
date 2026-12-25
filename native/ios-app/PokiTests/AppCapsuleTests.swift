@@ -150,6 +150,20 @@ final class AppCapsuleTests: XCTestCase {
         XCTAssertEqual(field.selectedRange, selection)
     }
 
+    func testOneBackspaceRemovesTheWholeEmailConnector() {
+        let saved = ConnectorCapsules.current
+        defer { ConnectorCapsules.set(saved) }
+        let handle = "@person@example.com"
+        ConnectorCapsules.set([AppCapsule(id: ConnectorCapsules.prefix + "docs", names: [handle], symbol: "doc.text")])
+        let field = CapsuleTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 44), textContainer: nil)
+        field.font = CapsuleTextView.bodyFont
+        field.setPlain("ask " + handle)
+        XCTAssertEqual(field.plainText, "ask " + handle)
+        XCTAssertEqual(field.textStorage.length, 5)
+        field.deleteBackward()
+        XCTAssertEqual(field.plainText, "ask ")
+    }
+
     func testOneBackspaceRemovesTheWholeCapsule() {
         let field = CapsuleTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 44), textContainer: nil)
         field.font = CapsuleTextView.bodyFont
