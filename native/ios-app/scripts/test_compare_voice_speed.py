@@ -613,6 +613,14 @@ class VoiceSpeedCompareTests(unittest.TestCase):
         self.assertEqual(legacy_rec["duplicate_inputs"], 0)
         self.assertEqual(legacy_rec["entry_route"], "none")
 
+    def test_voice_paired_config_drift(self):
+        rows = make_paired_rounds([{}] * 6, [{"target_confirmed_ms": 600}] * 6)
+        for row in rows:
+            row["config_fingerprint"] = {"vad": "a" if (row["round"] % 2 == 1) == (row["side"] == "baseline") else "b"}
+        result = MOD.evaluate_comparison(rows)
+        self.assertTrue(any("config_drift" in r for r in result["overall_reasons"]))
+        self.assertEqual(MOD.evaluate_comparison(rows, allow_config_diff={"vad"})["overall_verdict"], "speedup")
+
     def test_alternating_schedule_per_sample_config_drift_and_sample_selection(self):
         samples = [{"id": "s1"}, {"id": "s2"}]
         schedule = MOD.build_alternating_schedule(samples, rounds=4)

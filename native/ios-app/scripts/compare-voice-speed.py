@@ -941,24 +941,28 @@ def _check_config_drift(
     candidate: list[dict[str, Any]],
     allow_diff: set[str],
 ) -> list[str]:
-    def collect(rows: list[dict[str, Any]]) -> dict[tuple[str, str], set[str]]:
-        out: dict[tuple[str, str], set[str]] = {}
+    def collect(rows: list[dict[str, Any]]) -> dict[tuple[str, str, str], set[str]]:
+        out: dict[tuple[str, str, str], set[str]] = {}
         for r in rows:
             sid = str(r.get("sample_id") or "")
             fp = r.get("config_fingerprint") or {}
             for k, v in fp.items():
                 if k in allow_diff or _is_placeholder_config(v):
                     continue
-                out.setdefault((sid, k), set()).add(json.dumps(v, sort_keys=True, ensure_ascii=False))
+                value = json.dumps(v, sort_keys=True, ensure_ascii=False)
+                # Keep the cross-round check for sparse legacy fingerprints.
+                out.setdefault((sid, k, ""), set()).add(value)
+                if isinstance(r.get("round"), int):
+                    out.setdefault((sid, k, f" round {r['round']}"), set()).add(value)
         return out
 
     b_fp = collect(baseline)
     c_fp = collect(candidate)
     drifts: list[str] = []
-    for sid, key in sorted(set(b_fp) & set(c_fp)):
-        if b_fp[(sid, key)] != c_fp[(sid, key)]:
+    for sid, key, rnd in sorted(set(b_fp) & set(c_fp)):
+        if b_fp[(sid, key, rnd)] != c_fp[(sid, key, rnd)]:
             drifts.append(
-                f"{sid}.{key}: baseline={sorted(b_fp[(sid, key)])} vs candidate={sorted(c_fp[(sid, key)])}"
+                f"{sid}.{key}{rnd}: baseline={sorted(b_fp[(sid, key, rnd)])} vs candidate={sorted(c_fp[(sid, key, rnd)])}"
             )
     return drifts
 
