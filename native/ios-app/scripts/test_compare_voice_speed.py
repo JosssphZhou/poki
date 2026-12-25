@@ -148,6 +148,15 @@ class VoiceSpeedCompareTests(unittest.TestCase):
         bad_action_host["samples"][0]["expected_action_host"] = "mac_tools"
         self.assertTrue(any("mac_tools" in e for e in MOD.validate_samples_manifest(bad_action_host)))
 
+    def test_voice_bridge_success_flag(self):
+        record = MOD.record_from_bridge_report(
+            {"ok": "false", "ms": {"spoken": 500, "target_confirmed": 400}},
+            side="baseline", build_label="a", commit_sha="abc", changed_variable="model",
+            round_num=1, order_index=0, sample=MOD.load_samples_manifest(SAMPLES_PATH)["samples"][0],
+        )
+        self.assertEqual(record["status"], "failed")
+        self.assertFalse(record["verified_success"])
+
     def test_faster_candidate_with_lower_success_rate_is_judged_not_faster_via_cli(self):
         baseline_specs = [
             {"target_confirmed_ms": 1200 + i * 10, "spoken_ms": 1500 + i * 10}

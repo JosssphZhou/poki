@@ -715,7 +715,7 @@ def record_from_bridge_report(
 
     calls = list(report.get("calls") or [])
     reply = str(report.get("reply") or "")
-    ok_flag = bool(report.get("ok"))
+    ok_flag = report.get("ok") is True
     raw_error = str(report.get("error") or "").strip()
     timed_out = (
         bool(report.get("timeout"))
