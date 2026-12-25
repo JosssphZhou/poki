@@ -207,9 +207,10 @@ enum ObservingDigest {
             case "shared", "notShared": 600
             default: nil
             }
-            if let window, let i = out.lastIndex(where: { $0.text == record.kind }),
-               record.at.timeIntervalSince(out[i].at) < window,
-               record.kind != "leftOut" || out[i].app == record.detail {
+            if let window, let i = out.lastIndex(where: {
+                   $0.text == record.kind && (record.kind != "leftOut" || $0.app == record.detail)
+               }),
+               record.at.timeIntervalSince(out[i].at) < window {
                 counts[i] += 1
                 out[i].at = record.at
                 continue
