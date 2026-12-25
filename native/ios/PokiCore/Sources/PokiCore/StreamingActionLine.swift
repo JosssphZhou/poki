@@ -52,7 +52,8 @@ public struct StreamTextGuard: Sendable {
         guard offset >= 0 else {
             return stop("a chunk with a negative offset")
         }
-        let end = offset + chars.count
+        let (end, overflow) = offset.addingReportingOverflow(chars.count)
+        guard !overflow else { return stop("a chunk with an unrepresentable end offset") }
         let have = got.count
         if end <= have {
             if Array(got[offset..<end]) != chars {
