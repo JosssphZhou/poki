@@ -886,8 +886,10 @@ def ephemeral_simulator(device_type: str | None = None, runtime: str | None = No
         yield udid
     finally:
         OWNED_SIMULATORS.discard(udid)
-        sim("shutdown", udid, check=False, timeout=30)
-        sim("delete", udid, check=False, timeout=60)
+        try:
+            sim("shutdown", udid, check=False, timeout=30)
+        finally:
+            sim("delete", udid, check=False, timeout=60)
 
 
 def init_db(db_path: Path):
