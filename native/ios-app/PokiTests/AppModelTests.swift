@@ -118,6 +118,26 @@ final class FakePairing: DevicePairing {
 
 @MainActor
 final class AppModelTests: XCTestCase {
+    @MainActor func testPairingPublicationIgnoresCancelledAndSupersededWork() async {
+        let pairing = RustPairing()
+        var operations: [String] = []
+        let old = pairing.beginPublication()
+        old { operations.append("cancelled advertisement") }
+        pairing.cancel()
+        await withCheckedContinuation { done in
+            DispatchQueue.main.async { done.resume() }
+        }
+        XCTAssertTrue(operations.isEmpty)
+        let current = pairing.beginPublication()
+        current { operations.append("current advertisement") }
+        old { operations.append("late removal") }
+        await withCheckedContinuation { done in
+            DispatchQueue.main.async { done.resume() }
+        }
+        XCTAssertEqual(operations, ["current advertisement"])
+        pairing.cancel()
+    }
+
     func testVoiceShortcutGreetingsInBothChineseCatalogs() throws {
         for language in ["zh-Hans", "zh-Hant"] {
             let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
