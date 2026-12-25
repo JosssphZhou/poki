@@ -1762,7 +1762,8 @@ final class FastVoiceEndToEndTests: XCTestCase {
                 pairer: FakePairing(),
                 automation: session,
                 transport: transport,
-                storage: storage.storage
+                storage: storage.storage,
+                requestNoticePermission: {}
             )
             defer { model.stopSession() }
 

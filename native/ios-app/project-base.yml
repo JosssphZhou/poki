@@ -246,6 +246,8 @@ schemes:
       config: Debug
     test:
       config: Debug
+      environmentVariables:
+        POKI_SIMULATOR_DEVELOPER_DIR: $(PLATFORM_DIR)/Developer
       targets: [PokiTests, PokiUITests]
     archive:
       config: Release

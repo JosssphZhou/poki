@@ -1145,7 +1145,6 @@ final class FakeNotesApp {
 final class BackgroundTalkHereFixture {
     let clock: LockedClock
     let sleep = ControllableSleep()
-    let lifecycleEvents = TestEventQueue<OpeningAudioRecoveryPolicy.RestartTrigger>()
     let audio = OpeningAudioProbe()
     let harness: VoiceHarness
     let activity = ActivityController()
@@ -1162,7 +1161,6 @@ final class BackgroundTalkHereFixture {
         audio.startRealCapture = startRealCapture
         audio.uptime = { [clock] in clock.read() }
         audio.sleep = customSleep ?? { [sleep] in try await sleep.sleep($0) }
-        audio.onLifecycleHandled = { [lifecycleEvents] in lifecycleEvents.push($0) }
         harness = VoiceHarness(openingAudio: audio, storage: storage)
         activity.canStart = { false }
         talk = TalkActivity(voice: harness.voice, activity: activity, deviceName: { "Test iPhone" }, keepsActivity: { false })
@@ -1187,15 +1185,14 @@ final class BackgroundTalkHereFixture {
         }
     }
 
-    func postInterruptionEndedAndAssert(at uptime: TimeInterval, expectedLogSubstring: String, label: String, message: String,
-                                        file: StaticString = #filePath, line: UInt = #line) async {
+    func assertBackgroundRestart(at uptime: TimeInterval, allowed: Bool, message: String,
+                                 file: StaticString = #filePath, line: UInt = #line) throws {
         clock.now = uptime
-        let capture = VoiceLogCapture(label)
-        audio.notificationCenter.post(name: AVAudioSession.interruptionNotification, object: nil,
-                                      userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue])
-        let trigger = await lifecycleEvents.next(timeout: .seconds(5), description: "\(label) interruption completion", file: file, line: line)
-        XCTAssertEqual(trigger, .interruptionEnded, file: file, line: line)
-        XCTAssertTrue(capture.lines().contains(where: { $0.contains(expectedLogSubstring) }), message, file: file, line: line)
+        let capture = try XCTUnwrap(audio.audio, file: file, line: line)
+        let before = try XCTUnwrap(capture.activeAudioUnitGeneration, file: file, line: line)
+        audio.notificationCenter.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+        let after = try XCTUnwrap(capture.activeAudioUnitGeneration, file: file, line: line)
+        XCTAssertEqual(after != before, allowed, message, file: file, line: line)
     }
 }
 
@@ -1282,26 +1279,30 @@ func withIsolatedAskPoki(app: AppModel, chat: ChatModel, _ body: () async throws
 func withSimulatorSettings(
     storage: PokiStorage,
     taskName: String,
-    _ body: (AppModel, _ reactivate: () async -> Void) async throws -> Void
+    _ body: (AppModel) async throws -> Void
 ) async throws {
     let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: PKInProcess.shared(), storage: storage)
     let background = UIApplication.shared.beginBackgroundTask(withName: taskName)
+    defer { UIApplication.shared.endBackgroundTask(background) }
     let prepared = await Task.detached { InProcessWDA.openThroughGate { PKInProcess.shared().prepare() } }.value
-    XCTAssertEqual(prepared["ok"] as? Bool, true, "Simulator in-process automation must prepare: \(prepared)")
+    guard prepared["ok"] as? Bool == true else {
+        return XCTFail("Simulator in-process automation must prepare: \(prepared)")
+    }
     app.inProcessReadyForProbe()
-    let ownBundle = Bundle.main.bundleIdentifier
-    var reactivated = false
-    defer {
-        if !reactivated, let ownBundle { _ = PKInProcess.shared().app(ownBundle, action: "activate") }
-        app.stopSession()
-        UIApplication.shared.endBackgroundTask(background)
+    defer { app.stopSession() }
+    let ownBundle = try XCTUnwrap(Bundle.main.bundleIdentifier)
+    func reactivate() async {
+        _ = await Task.detached { PKInProcess.shared().app(ownBundle, action: "activate") }.value
     }
     let launchFailure = await Task.detached { PKInProcess.shared().app("com.apple.Preferences", action: "launch") }.value
-    XCTAssertNil(launchFailure, "Settings must launch on the simulator: \(launchFailure ?? "")")
-    try await body(app) {
-        if let ownBundle {
-            _ = await Task.detached { PKInProcess.shared().app(ownBundle, action: "activate") }.value
-            reactivated = true
+    if let launchFailure {
+        XCTFail("Settings must launch on the simulator: \(launchFailure)")
+    } else {
+        do { try await body(app) }
+        catch {
+            await reactivate()
+            throw error
         }
     }
+    await reactivate()
 }

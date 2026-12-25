@@ -757,7 +757,7 @@ final class VoiceModelTests: XCTestCase {
         XCTAssertEqual(Self.navigationBarTitles(in: spoofedSettingsPayload), ["Settings"])
         XCTAssertFalse(Self.isOnGeneralSettingsPage(rawScreenText: spoofedSettingsPayload))
 
-        try await withSimulatorSettings(storage: storage.storage, taskName: "Voice simulator screen and action check") { app, reactivate in
+        try await withSimulatorSettings(storage: storage.storage, taskName: "Voice simulator screen and action check") { app in
             let frontBundle = await Task.detached { PKInProcess.shared().frontApp()["bundleId"] as? String }.value
             XCTAssertEqual(frontBundle, "com.apple.Preferences", "Settings must be in front before calling look.")
             let beforeTapRead = await app.phoneToolWithPicture("look", arguments: "{}")
@@ -818,7 +818,6 @@ final class VoiceModelTests: XCTestCase {
                           "Tapping General on the real simulator must reach General NavigationBar; observedNavigationBars=\(Self.navigationBarTitles(in: afterTapRead.text))")
 
             h.voice.stop()
-            await reactivate()
 
             XCTAssertEqual(screenshotSizes.count, 3)
             XCTAssertTrue(screenshotSizes.allSatisfy { $0 > 1000 }, "Real simulator look and do calls must capture JPEG screenshots: \(screenshotSizes)")
@@ -2799,8 +2798,8 @@ extension VoiceModelTests {
         XCTAssertTrue(f.activity.isRunning, "Earlier intent must not tear down the newer session's Live Activity")
         XCTAssertTrue(secondAudio.ensureRunning())
 
-        await f.postInterruptionEndedAndAssert(at: 101.0, expectedLogSubstring: "opening audio unit restarted after interruption ended",
-                                               label: "grant-preserved", message: "Earlier intent defer must not clear the newer session's background grant")
+        try f.assertBackgroundRestart(at: 101.0, allowed: true,
+                                      message: "Earlier intent defer must not clear the newer session's background grant")
 
         f.audio.feed(480, sample: 2_000)
         secondReleased.signal()
@@ -2808,8 +2807,8 @@ extension VoiceModelTests {
         XCTAssertEqual(outcomeB, .started)
         XCTAssertTrue(f.harness.voice.isOn)
 
-        await f.postInterruptionEndedAndAssert(at: 101.5, expectedLogSubstring: "opening audio skipped VPIO restart for interruption ended: background recording grant expired; keeping existing unit",
-                                               label: "grant-cleared", message: "Intent B must clear its own background grant on normal exit")
+        try f.assertBackgroundRestart(at: 101.5, allowed: false,
+                                      message: "Intent B must clear its own background grant on normal exit")
 
         f.harness.voice.stop()
         XCTAssertFalse(RTCAudioSession.sharedInstance().isActive)
@@ -2893,8 +2892,8 @@ extension VoiceModelTests {
         XCTAssertTrue(f.activity.isRunning, "Losing concurrent start must not dismiss the winning Live Activity")
         XCTAssertTrue(f.audio.audio.ensureRunning(), "Winning session's real VPIO unit must remain active")
 
-        await f.postInterruptionEndedAndAssert(at: 201.0, expectedLogSubstring: "opening audio unit restarted after interruption ended",
-                                               label: "concurrent-winner-grant", message: "Winning concurrent start must keep its background grant after the losing start exits")
+        try f.assertBackgroundRestart(at: 201.0, allowed: true,
+                                      message: "Winning concurrent start must keep its background grant after the losing start exits")
 
         f.audio.feed(480, sample: 2_000)
         winnerReleased.signal()
@@ -2965,8 +2964,8 @@ extension VoiceModelTests {
         let validAudio = try XCTUnwrap(f.audio.audio)
         XCTAssertTrue(validAudio.ensureRunning())
 
-        await f.postInterruptionEndedAndAssert(at: 251.0, expectedLogSubstring: "opening audio unit restarted after interruption ended",
-                                               label: "cancelled-waiter-valid-grant", message: "Valid request's background grant must stay intact after cancelled waiter exited")
+        try f.assertBackgroundRestart(at: 251.0, allowed: true,
+                                      message: "Valid request's background grant must stay intact after cancelled waiter exited")
 
         f.audio.feed(480, sample: 2_200)
         validReleased.signal()
@@ -3933,7 +3932,12 @@ extension VoiceModelTests {
         XCTAssertEqual(doRuns, 1, "duplicate mutating tool call right after reconnect must not re-execute before new user speech")
 
         h.link.play(["type": "input_audio_buffer.speech_started"], ["type": "input_audio_buffer.speech_stopped"])
-        h.link.playToolCall("c-new-turn", "do", arguments: #"{"actions":[{"tap":3}]}"#, responseID: "r3")
+        h.link.playToolCall("c-unconfirmed", "do", arguments: #"{"actions":[{"tap":3}]}"#, responseID: "r3")
+        await h.time.settle()
+        XCTAssertEqual(doRuns, 1, "Speech activity alone must not authorize a repeat of the previous goal.")
+
+        h.link.playRealtimeCommit("new-request", transcript: "Tap the third button again.")
+        h.link.playToolCall("c-new-turn", "do", arguments: #"{"actions":[{"tap":3}]}"#, responseID: "r4")
         await h.time.settle()
         XCTAssertEqual(doRuns, 2)
         h.voice.stop()
@@ -3985,7 +3989,7 @@ extension VoiceModelTests {
     }
 
     func testSimulatorVoiceLookChannelFailureRetriesImageOnlyBeforeAnnouncing() async throws {
-        try await withSimulatorSettings(storage: storage.storage, taskName: "Voice simulator image retry check") { app, reactivate in
+        try await withSimulatorSettings(storage: storage.storage, taskName: "Voice simulator image retry check") { app in
             let capture = VoiceLogCapture("sim-img-retry")
             var (toolRuns, capturedBytes) = (0, 0)
             let h = Harness(phoneTool: { name, arguments in
@@ -4016,7 +4020,6 @@ extension VoiceModelTests {
             XCTAssertTrue(newLogs.contains { $0.contains("call=sim-img-retry") && $0.contains("obsDelivery=") },
                           "logs must record call and observation delivery correlation: \(newLogs)")
             h.voice.stop()
-            await reactivate()
         }
     }
 
