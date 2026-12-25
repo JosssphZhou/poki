@@ -3394,4 +3394,41 @@ final class GeminiVoiceTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(firstGap, 0.35, "first busy retry should back off (~450ms), saw \(firstGap)s")
         XCTAssertGreaterThanOrEqual(secondGap, 0.35, "second busy retry should back off (~600ms), saw \(secondGap)s")
     }
+
+    func testDuplicateToolCallIDsAreEmittedOnceWithinAndAcrossBatches() {
+        let adapter = GeminiVoiceAdapter(model: GeminiVoiceAdapter.defaultModel, instructions: "Test", tools: [])
+        var events: [[String: Any]] = []
+        let controls = VoiceSocketControls(playPCM16LE: { _ in }, clearPlayback: {}, emitEvent: { events.append($0) })
+        let calls: [[String: Any]] = [
+            ["id": "same", "name": "probe", "args": ["value": 1]],
+            ["id": "same", "name": "probe", "args": ["value": 2]],
+            ["id": "other", "name": "probe", "args": [:]],
+        ]
+        let message: [String: Any] = ["toolCall": ["functionCalls": calls]]
+        adapter.translateServerMessage(message, controls: controls)
+        adapter.translateServerMessage(message, controls: controls)
+        let emitted = events.compactMap { event -> [String: Any]? in
+            guard event["type"] as? String == "response.output_item.done" else { return nil }
+            return event["item"] as? [String: Any]
+        }
+        XCTAssertEqual(emitted.compactMap { $0["call_id"] as? String }, ["same", "other"])
+        XCTAssertEqual(emitted.first?["arguments"] as? String, "{\"value\":1}")
+    }
+
+    func testInvalidToolCallDoesNotReserveIDAndIDLessCallsRemainDistinct() {
+        let adapter = GeminiVoiceAdapter(model: GeminiVoiceAdapter.defaultModel, instructions: "Test", tools: [])
+        var events: [[String: Any]] = []
+        let controls = VoiceSocketControls(playPCM16LE: { _ in }, clearPlayback: {}, emitEvent: { events.append($0) })
+        adapter.translateServerMessage(["toolCall": ["functionCalls": [
+            ["id": "valid", "name": ""],
+            ["id": "valid", "name": "probe"],
+            ["name": "probe"],
+            ["id": "", "name": "probe"],
+        ]]], controls: controls)
+        let ids = events.compactMap { event -> String? in
+            guard event["type"] as? String == "response.output_item.done" else { return nil }
+            return (event["item"] as? [String: Any])?["call_id"] as? String
+        }
+        XCTAssertEqual(ids, ["valid", "gemini-call-1", "gemini-call-2"])
+    }
 }
