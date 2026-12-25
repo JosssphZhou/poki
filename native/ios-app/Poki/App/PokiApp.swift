@@ -62,7 +62,13 @@ struct PokiApp: App {
         // A memory backup Poki Setup put back (Documents/AgentBackup) is merged in off the main thread.
         Self.scheduleStartupWork()
         Task.detached(priority: .utility) { await RetiredDailyTasks.removeNotices() }
+        #if DEBUG && targetEnvironment(simulator)
+        // The computer-prepared setup omits the legacy proxy picker.
+        let model = UserDefaults.standard.string(forKey: "pokiScreen") == "loopbackSetup"
+            ? AppModel(computerPrepared: false) : AppModel()
+        #else
         let model = AppModel()
+        #endif
         // Started by iOS in the background (a change of place, a shortcut) with Screen History on:
         // reading starts without waiting for Poki to be opened.
         if !model.computerPrepared { HistoryCapture.shared.monitor(model: model) }
@@ -708,6 +714,10 @@ struct RootView: View {
             if let first = SessionStore.shared.ordered.first(where: { $0.kind == .agent || $0.kind == .handoff }) {
                 show(.session(first.id))
             }
+        #if DEBUG && targetEnvironment(simulator)
+        case "loopbackSetup":
+            openDetails([DetailsRoute.connection, SetupStep.loopback])
+        #endif
         case "setup":
             let step = defaults.integer(forKey: "pokiSetupStep")
             if step > 0 {
