@@ -750,11 +750,11 @@ def record_from_bridge_report(
     premature_truncation = bool(report.get("premature_truncation")) or bool(
         log_parsed and log_parsed.get("premature_truncation")
     )
-    model_roundtrips = int(
-        report.get("model_roundtrips")
-        or (log_parsed.get("model_roundtrips") if log_parsed else 0)
-        or (len(calls) + (1 if milestones["spoken_ms"] is not None else 0))
-    )
+    model_roundtrips = _parse_int_or_none(report.get("model_roundtrips"))
+    if model_roundtrips is None and log_parsed:
+        model_roundtrips = _parse_int_or_none(log_parsed.get("model_roundtrips"))
+    if model_roundtrips is None:
+        model_roundtrips = len(calls) + (1 if milestones["spoken_ms"] is not None else 0)
     status = "timeout" if timed_out else ("ok" if ok_flag and not raw_error else "failed")
     verified_success = (
         status == "ok"

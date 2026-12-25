@@ -416,6 +416,14 @@ class VoiceSpeedCompareTests(unittest.TestCase):
         self.assertIn("none", unknown_eval["measured_hosts"])
         self.assertTrue(any("unrecognized_voice_host" in r for r in unknown_eval["overall_reasons"]))
 
+    def test_voice_explicit_roundtrips(self):
+        record = MOD.record_from_bridge_report(
+            {"ok": True, "model_roundtrips": 0, "ms": {"spoken": 120}},
+            side="baseline", build_label="a", commit_sha="abc", changed_variable="model",
+            round_num=1, order_index=0, sample=MOD.load_samples_manifest(SAMPLES_PATH)["samples"][0],
+        )
+        self.assertEqual(record["model_roundtrips"], 0)
+
     def test_log_parser_handles_pr799_legacy_truncation_redacted_typing_and_errors(self):
         sample = {"voice_host": "phone_direct", "expected_action_host": "phone_local", "locale": "en", "utterance_class": "short_command"}
         pr799_log = "\n".join([
