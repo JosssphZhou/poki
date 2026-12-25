@@ -32,6 +32,18 @@ class MeasureStepLatencyIsolationTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertIn("unrecognized arguments: --udid", proc.stderr)
 
+    def test_latency_unique_run_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "test"}))
+            with mock.patch.object(MOD, "OWNED_SIMULATORS", {"fixture"}), \
+                 mock.patch.object(MOD.time, "time", return_value=100), \
+                 mock.patch.object(MOD, "sim", side_effect=RuntimeError("offline")):
+                for _ in range(2):
+                    with self.assertRaisesRegex(RuntimeError, "offline"):
+                        MOD.run_one(None, "fixture", root, "base", "abc", "web", "empty", 1, root, "unused")
+            self.assertEqual(len(list((root / "runs").iterdir())), 2)
+
     def test_run_one_refuses_unowned_simulator_without_modifying_container(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
