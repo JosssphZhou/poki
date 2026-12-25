@@ -832,12 +832,25 @@ public final class SkillStore: @unchecked Sendable {
     /// the routine is locked. Without, it is the run's own bookkeeping (counts, the last stop).
     @discardableResult
     public func update(_ name: String, by: String? = nil, _ change: (inout Skill) -> Void) -> Bool {
+        update(name, by: by, renamingTo: nil, change)
+    }
+
+    func update(_ name: String, by: String?, renamingTo newName: String?, _ change: (inout Skill) -> Void) -> Bool {
         withFile(true) { f in
             guard let i = f.skills.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return false }
             guard let by else { change(&f.skills[i]); return true }
             guard !f.skills[i].isLocked || by == Self.owner else { return false }
+            if let newName {
+                guard !newName.isEmpty, !f.skills.indices.contains(where: {
+                    $0 != i && f.skills[$0].name.caseInsensitiveCompare(newName) == .orderedSame
+                }) else { return false }
+            }
             let old = f.skills[i]
             change(&f.skills[i])
+            if let newName {
+                f.skills[i].name = newName
+                if by == Self.owner { f.skills[i].locked = true }
+            }
             Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.edited, id: Self.newID(), at: Date(), by: by,
                                             routineName: f.skills[i].name, routineApp: f.skills[i].app, routine: old))
             return true
@@ -2547,7 +2560,9 @@ extension PokiCore {
                 guard let steps = try? SkillStore.decoder.decode([SkillStep].self, from: Data(text.utf8)), !steps.isEmpty else { return fail("steps must be the JSON array show gives") }
                 newSteps = steps
             }
-            store.update(name, by: by) { r in
+            let rename = args["rename"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if rename == "" { return fail("give the skill a nonblank name") }
+            let updated = store.update(name, by: by, renamingTo: rename) { r in
                 if let d = args["description"]?.string { r.description = d }
                 if let e = args["expect"]?.array { r.expect = e.compactMap(\.string) }
                 if let e = args["read"]?.array { r.read = e.compactMap(\.string) }
@@ -2559,10 +2574,13 @@ extension PokiCore {
                 }
                 r.updated = Date()
             }
-            if let rename = args["rename"]?.string, !rename.isEmpty, !store.rename(name, to: rename, by: by) {
-                return fail("edited \"\(name)\", but kept its name: \"\(rename)\" is another skill's")
+            guard updated else {
+                if let rename, store.skill(named: rename) != nil {
+                    return fail("another skill already uses that name")
+                }
+                return fail("the skill could not be edited because it changed or is locked")
             }
-            return ToolResult(text: "skills: edited \"\(args["rename"]?.string ?? name)\"", jpeg: nil)
+            return ToolResult(text: "skills: edited \"\(rename ?? name)\"", jpeg: nil)
         case "forget":
             if store.skill(named: name)?.isLocked == true { return fail("\"\(name)\" \(locked)") }
             guard store.forget(name, by: by) else { return fail("no skill named \"\(name)\"") }
