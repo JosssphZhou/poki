@@ -383,6 +383,7 @@ final class FastVoiceAudio {
     private let engineAdapter: FastVoiceAudioEngineAdapter
     private let notificationCenter: NotificationCenter
     private let sleep: @Sendable (Duration) async throws -> Void
+    private lazy var inputClock = LiveInputWaitClock(uptime: { ProcessInfo.processInfo.systemUptime }, sleep: sleep)
     private let isInputMuted: @MainActor () -> Bool
     private let zeroInputWatchEnabled: Bool
     private let foregroundRoute: @MainActor () -> String?
@@ -419,7 +420,9 @@ final class FastVoiceAudio {
     }
 
     private(set) var isRunning = false
-    private(set) var isSuspendedForInterruption = false
+    private(set) var isSuspendedForInterruption = false {
+        didSet { inputClock.setSuspended(isSuspendedForInterruption) }
+    }
     private(set) var hasObservedNonZeroInput = false
     private(set) var failureSnapshot: VoiceAudioSessionSnapshot?
     var onExternalMediaInterruption: (@MainActor () -> Void)?
@@ -585,6 +588,8 @@ final class FastVoiceAudio {
         guard isSuspendedForInterruption, pcmHandler != nil else { return false }
         let state = sessionAdapter.currentSessionState()
         guard !state.isOtherAudioPlaying, !state.secondaryAudioShouldBeSilencedHint else { return false }
+        guard inputClock.permitsResume(inBackground: UIApplication.shared.applicationState == .background,
+                                       grant: backgroundGrant) else { return false }
         do {
             if backgroundGrant != nil {
                 try sessionAdapter.configureForBackgroundCapture()
@@ -633,31 +638,8 @@ final class FastVoiceAudio {
         let (stream, continuation) = AsyncStream<LiveInputWaitResult>.makeStream()
         liveInputWaiters[waiterID] = continuation
 
-        let timeoutTask = Task { @MainActor [weak self, sleep] in
-            do {
-                try await sleep(timeout)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            self?.finishLiveInputWaiter(id: waiterID, result: .timedOut)
-        }
-        defer {
-            timeoutTask.cancel()
-            finishLiveInputWaiter(id: waiterID, result: .cancelled)
-        }
-
-        return await withTaskCancellationHandler {
-            var outcome: LiveInputWaitResult = .cancelled
-            for await value in stream {
-                outcome = value
-                break
-            }
-            return outcome
-        } onCancel: { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.finishLiveInputWaiter(id: waiterID, result: .cancelled)
-            }
+        return await inputClock.wait(id: waiterID, stream: stream, timeout: timeout) { [weak self] result in
+            self?.finishLiveInputWaiter(id: waiterID, result: result)
         }
     }
 

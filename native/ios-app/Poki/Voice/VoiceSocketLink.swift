@@ -138,6 +138,7 @@ final class SocketOpeningAudio: NSObject, OpeningAudioController, @unchecked Sen
     private let notificationCenter: NotificationCenter
     private let uptime: @Sendable () -> TimeInterval
     private let sleep: @Sendable (Duration) async throws -> Void
+    @MainActor fileprivate lazy var inputClock = LiveInputWaitClock(uptime: uptime, sleep: sleep)
     private let isInputMuted: @MainActor () -> Bool
     private let isInBackground: @MainActor () -> Bool
     private var recoveryPolicy: OpeningAudioRecoveryPolicy
@@ -318,6 +319,11 @@ final class SocketOpeningAudio: NSObject, OpeningAudioController, @unchecked Sen
         }
     }
 
+    @MainActor fileprivate func permitsResume() -> Bool {
+        let grant = lock.withLock { recoveryPolicy.backgroundGrant }
+        return inputClock.permitsResume(inBackground: isInBackground(), grant: grant)
+    }
+
     func hasActiveBackgroundGrant() -> Bool {
         lock.withLock { recoveryPolicy.backgroundGrant?.isActive(at: uptime()) == true }
     }
@@ -357,24 +363,8 @@ final class SocketOpeningAudio: NSObject, OpeningAudioController, @unchecked Sen
         guard let waiterID = immediateOrStream.waiterID, let stream = immediateOrStream.stream else {
             return .cancelled
         }
-        let timeoutTask = Task { [weak self, sleep] in
-            do { try await sleep(timeout) } catch { return }
-            guard !Task.isCancelled else { return }
-            self?.finishLiveInputWaiter(id: waiterID, result: .timedOut)
-        }
-        defer {
-            timeoutTask.cancel()
-            finishLiveInputWaiter(id: waiterID, result: .cancelled)
-        }
-        return await withTaskCancellationHandler {
-            var outcome: LiveInputWaitResult = .cancelled
-            for await value in stream {
-                outcome = value
-                break
-            }
-            return outcome
-        } onCancel: { [weak self] in
-            self?.finishLiveInputWaiter(id: waiterID, result: .cancelled)
+        return await inputClock.wait(id: waiterID, stream: stream, timeout: timeout) { [weak self] result in
+            self?.finishLiveInputWaiter(id: waiterID, result: result)
         }
     }
 
@@ -814,7 +804,7 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
     func startSocketOpeningCapture(session: Int) throws -> SocketOpeningAudio? {
         yieldedToExternalMedia = false
         interruptedByAudioSession = false
-        let capture = SocketOpeningAudio(session: session, notificationCenter: notificationCenter)
+        let capture = SocketOpeningAudio(session: session, notificationCenter: notificationCenter, isInBackground: isInBackground)
         useSocketOpeningCapture(capture)
         try startAudio(microphone: true)
         return capture
@@ -969,6 +959,7 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
         if audioStarted, !interruptedByAudioSession, engineHealthy {
             return true
         }
+        guard socketOpeningCapture?.permitsResume() != false else { return false }
         interruptedByAudioSession = false
         do {
             try activateAudioSessionIfNeeded(microphone: microphoneOn, deactivateFirst: false)
@@ -991,6 +982,7 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
                 watchAudio(generation: audioGeneration)
             }
             player.volume = remoteVolume
+            socketOpeningCapture?.inputClock.setSuspended(false)
             drain()
             return true
         } catch {
@@ -1528,6 +1520,8 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
         dropPlayback()
         if yieldToExternalMedia {
             socketOpeningCapture?.wakeLiveInputWaiters(with: .stopped)
+        } else {
+            socketOpeningCapture?.inputClock.setSuspended(true)
         }
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)

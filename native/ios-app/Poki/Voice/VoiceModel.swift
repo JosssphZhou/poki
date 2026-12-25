@@ -982,8 +982,7 @@ final class VoiceModel {
     }
 
     static let backgroundFollowUp: Duration = VoiceBackgroundIdlePolicy.followUpWindow
-    static let interruptionRecoveryGraceSeconds: TimeInterval = 12
-    static let interruptionRecoveryGrace: Duration = .seconds(12)
+    static let interruptionRecoveryGraceSeconds = VoiceAudioInterruptionPolicy.recoveryGraceSeconds
     static let liveProvisionalTranscriptGrace: Duration = .seconds(3)
     private static let maxStandardInterruptionResumeRetries = 3
     private static let standardInterruptionRetryDelays: [Duration] = [.milliseconds(400), .milliseconds(800), .seconds(2)]
@@ -2726,9 +2725,9 @@ final class VoiceModel {
                         trace("reply playback started (remote audio level)")
                         openingCapture?.controller.markRemoteReplied(session: number)
                         audible = true
-                        if backendCompletionWindow != nil {
-                            backendCompletionWindow?.sawFreshStartSinceCompletion = true
-                        }
+                    }
+                    if freshMedia && (startingNewPlayback || backendCompletionWindow?.sawQuietSinceCompletion == true) {
+                        backendCompletionWindow?.sawFreshStartSinceCompletion = true
                     }
                     quiet = 0
                     suppressedWhileHearing = 0

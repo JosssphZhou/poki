@@ -286,10 +286,9 @@ struct VoicePlaybackCompletionPolicy: Sendable {
             return nil
         }
 
-        if window.resumedFromInterruption && !window.sawFreshStartSinceCompletion && window.transcriptReceivedAt == nil {
-            if elapsedSinceCompletion >= postInterruptionMissingSpeechGrace {
-                return "no reply audio arrived after interruption recovery"
-            }
+        if window.resumedFromInterruption, !window.sawFreshStartSinceCompletion, !freshMedia,
+           elapsedSinceCompletion >= postInterruptionMissingSpeechGrace {
+            return "no reply audio arrived after interruption recovery"
         }
 
         if !freshMedia, let nonFreshSince, now.timeIntervalSince(nonFreshSince) >= nonFreshMediaGrace {
@@ -326,6 +325,8 @@ struct VoicePlaybackCompletionPolicy: Sendable {
 /// Pure policy governing audio interruption recovery and external media yielding.
 /// Shared by `OpeningVoiceAudio`, `VoiceSocketLink`, `VoiceLink`, `Dictation`, and `VoiceModel`.
 struct VoiceAudioInterruptionPolicy: Sendable {
+    static let recoveryGraceSeconds: TimeInterval = 12
+
     enum InterruptionBeganAction: Equatable, Sendable {
         case ignoreInputMuteOnly
         case releaseAudioSession

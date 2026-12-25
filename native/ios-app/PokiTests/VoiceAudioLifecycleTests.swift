@@ -1381,6 +1381,46 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         }
     }
 
+    func testRecoveredCodexTranscriptCannotStandInForPlayback() async throws {
+        for playsAudio in [false, true] {
+            try await withIsolatedChatGPTStorage { storage in
+                let center = NotificationCenter()
+                let codex = FakeSubscriptionVoice()
+                let h = VoiceHarness(codex: codex, storage: storage, audioNotificationCenter: center,
+                                     isExternalAudioActive: { false })
+                defer { h.voice.stop(); h.enterForeground() }
+                await h.connect()
+                h.enterBackground()
+                codex.userSaid("Summarize my messages")
+                codex.notify("poki/backend/turnStarted", [:])
+                center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+                await h.time.advance(2)
+                codex.notify("poki/backend/turnCompleted", ["status": "completed", "hasSpeech": true])
+                XCTAssertEqual(h.link.resumeAudioCaptureCount, 1)
+                await h.time.advance(1)
+                let text = String(repeating: "a", count: 80)
+                codex.notify("thread/realtime/transcript/done", ["role": "assistant", "text": text])
+                XCTAssertTrue(h.voice.lines.contains { $0.role == .poki && $0.text == text })
+                await h.time.advance(3.9)
+                XCTAssertEqual(h.voice.phase, .thinking)
+                h.link.remoteSpeech = playsAudio
+                await h.time.advance(0.2)
+                await h.time.advance(2)
+                if playsAudio {
+                    XCTAssertEqual(h.voice.phase, .speaking)
+                    await h.stopRemoteSpeech()
+                }
+                XCTAssertEqual(h.voice.phase, .listening)
+                await h.time.advance(30)
+                XCTAssertTrue(h.voice.isOn)
+                XCTAssertFalse(h.voice.lines.contains { $0.text.contains("The server did not answer") })
+                await h.time.advance(30)
+                XCTAssertFalse(h.voice.isOn)
+            }
+        }
+    }
+
     func testCodexSuspendedTurnCompletedWithSpeechAndSpeakingInterruptionNeverStall30Seconds() async throws {
         // Case A: Suspended during running Codex task, external audio stops silently (no .ended),
         // then turnCompleted(hasSpeech: true) arrives -> resumes immediately, restarts playback watch, no 30s stall.
@@ -1685,6 +1725,95 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         XCTAssertEqual(activateCount, deactivateCount)
     }
 
+    func testFirstFrameWaitCountsOnlyCaptureTimeWithoutExtendingBackgroundPermission() async throws {
+        for background in [false, true] {
+            let time = FakeTime()
+            let uptime = LockedClock(background ? 3 : 0)
+            var starts = 0
+            let audio = OpeningVoiceAudio(
+                session: 1, playReadyChime: false, zeroInputRecoveryEnabled: true,
+                notificationCenter: NotificationCenter(), uptime: { uptime.read() },
+                sleep: { await time.clock.sleep($0) }, isInputMuted: { false },
+                isInBackground: { background }, isExternalAudioActive: { false },
+                activateAudioSession: { _ in }, deactivateAudioSession: {}, startAudioUnitOverride: { starts += 1 }
+            )
+            if background { audio.setBackgroundRecordingGrant(.init(token: UUID(), deadline: 3.5)) }
+            try audio.startCapture()
+            defer { _ = audio.stopCapture(session: 1) }
+            var result: LiveInputWaitResult?
+            let task = Task { @MainActor in
+                result = await audio.waitForLiveInput(timeout: .seconds(background ? 1.5 : 8))
+            }
+            defer { task.cancel() }
+            let beforeChime = background ? 0.1 : 7.5
+            await time.advance(beforeChime)
+            uptime.now += beforeChime
+            audio.suspendForInterruption()
+            await time.advance(1.5)
+            uptime.now += 1.5
+            XCTAssertNil(result, "An interrupted microphone cannot deliver a first frame.")
+            XCTAssertEqual(audio.resumeFromInterruption(), !background)
+            await time.settle()
+            if background {
+                XCTAssertEqual(starts, 1, "The expired grant must not authorize a new recording.")
+                XCTAssertEqual(result, .timedOut, "Return control to the foreground recovery path.")
+            } else {
+                await time.advance(0.25)
+                XCTAssertNil(result)
+                let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000, channels: 1, interleaved: true))
+                let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480))
+                buffer.frameLength = 480
+                buffer.int16ChannelData?[0].initialize(repeating: 1_500, count: 480)
+                audio.input(buffer, at: AVAudioTime(sampleTime: 0, atRate: 48_000))
+                await time.settle()
+                XCTAssertEqual(result, .live)
+            }
+            await time.advance(30)
+        }
+    }
+
+    func testSocketFirstFrameDeadlineDoesNotResetAcrossInterruptions() async throws {
+        for resume in [false, true] {
+            let time = FakeTime()
+            let uptime = LockedClock(0)
+            let audio = SocketOpeningAudio(session: 1, zeroInputRecoveryEnabled: true, notificationCenter: NotificationCenter(),
+                                           uptime: { uptime.read() }, sleep: { await time.clock.sleep($0) },
+                                           isInputMuted: { false }, isInBackground: { false })
+            let link = VoiceSocketLink(adapter: MinimalSocketAdapter(), notificationCenter: NotificationCenter(),
+                                       isInBackground: { false }, isExternalAudioActive: { false },
+                                       activateAudioSession: { _, _ in }, deactivateAudioSession: {},
+                                       startAudioEngine: {}, onEvent: { _ in }, onClosed: { _ in })
+            link.useSocketOpeningCapture(audio)
+            defer { _ = audio.stopCapture(session: 1); link.close() }
+            var result: LiveInputWaitResult?
+            let task = Task { @MainActor in result = await audio.waitForLiveInput(timeout: .seconds(2)) }
+            defer { task.cancel() }
+            func advance(_ seconds: Double) async {
+                await time.settle()
+                uptime.now += seconds
+                await time.advance(seconds)
+            }
+            await advance(1)
+            link.suspendAudioCapture()
+            await advance(3)
+            XCTAssertNil(result)
+            XCTAssertTrue(link.resumeAudioCapture())
+            await advance(0.5)
+            link.suspendAudioCapture()
+            await advance(2)
+            XCTAssertNil(result)
+            if resume {
+                XCTAssertTrue(link.resumeAudioCapture())
+                await advance(0.6)
+                XCTAssertEqual(result, .timedOut, "Only half a second of capture time remained.")
+            } else {
+                await advance(7.6)
+                XCTAssertEqual(result, .timedOut, "Repeated pauses cannot extend the absolute deadline.")
+            }
+            await advance(30)
+        }
+    }
+
     func testTransientInterruptionDuringOpeningHandshakeAndLiveInputWaitDoesNotAbortSession() async throws {
         // Case 1: Transient interruption during VoiceSocketLink handshake under external coordinator
         // does not throw CancellationError and resumes audio once the chime ends.
@@ -1759,6 +1888,7 @@ final class VoiceAudioLifecycleTests: XCTestCase {
             startAudioUnitOverride: {}
         )
         opening.setExternalInterruptionCoordinatorEnabled(true)
+        opening.setBackgroundRecordingGrant(.init(token: UUID(), deadline: ProcessInfo.processInfo.systemUptime + 3.5))
         try opening.startCapture()
         defer { _ = opening.stopCapture(session: 2) }
 

@@ -152,6 +152,7 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, OpeningAudioController,
     private let notificationCenter: NotificationCenter
     private let uptime: @Sendable () -> TimeInterval
     private let sleep: @Sendable (Duration) async throws -> Void
+    @MainActor private lazy var inputClock = LiveInputWaitClock(uptime: uptime, sleep: sleep)
     private let isInputMuted: @MainActor () -> Bool
     private let isInBackground: @MainActor () -> Bool
     private let isExternalAudioActive: @MainActor () -> Bool
@@ -663,6 +664,7 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, OpeningAudioController,
         guard !isStopped, captureOwnership != .permanentlyYielded else { return }
         interruptionGeneration &+= 1
         captureOwnership = .suspendedForInterruption
+        inputClock.setSuspended(true)
         stopAudioUnit()
         releaseAudioSessionActivations()
     }
@@ -677,6 +679,8 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, OpeningAudioController,
            queryAudioUnitRunState(unit) == .running, RTCAudioSession.sharedInstance().isActive {
             return true
         }
+        let grant = lock.withLock { recoveryPolicy.backgroundGrant }
+        guard inputClock.permitsResume(inBackground: isInBackground(), grant: grant) else { return false }
         interruptionGeneration &+= 1
         stopAudioUnit()
         var activatedThisAttempt = false
@@ -686,6 +690,7 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, OpeningAudioController,
             activatedThisAttempt = true
             try startAudioUnitForCapture()
             captureOwnership = .active
+            inputClock.setSuspended(false)
             Self.logVoice("opening audio unit resumed after transient interruption")
             let currentDelegate = lock.withLock { delegate }
             currentDelegate?.dispatchAsync {
@@ -777,32 +782,8 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, OpeningAudioController,
         case .immediate(let result):
             return Task.isCancelled ? .cancelled : result
         case .stream(let waiterID, let stream):
-            if Task.isCancelled {
-                finishLiveInputWaiter(id: waiterID, result: .cancelled)
-                return .cancelled
-            }
-            let timeoutTask = Task { [weak self, sleep] in
-                do {
-                    try await sleep(timeout)
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled else { return }
-                self?.finishLiveInputWaiter(id: waiterID, result: .timedOut)
-            }
-            defer {
-                timeoutTask.cancel()
-                finishLiveInputWaiter(id: waiterID, result: .cancelled)
-            }
-            return await withTaskCancellationHandler {
-                var result: LiveInputWaitResult = .cancelled
-                for await outcome in stream {
-                    result = outcome
-                    break
-                }
-                return result
-            } onCancel: { [weak self] in
-                self?.finishLiveInputWaiter(id: waiterID, result: .cancelled)
+            return await inputClock.wait(id: waiterID, stream: stream, timeout: timeout) { [weak self] result in
+                self?.finishLiveInputWaiter(id: waiterID, result: result)
             }
         }
     }

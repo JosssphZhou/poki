@@ -642,6 +642,32 @@ final class FastVoiceAudioTests: XCTestCase {
     }
 
     @MainActor
+    func testFirstFrameAfterAnInterruptionOutlastingTheOriginalWait() async throws {
+        let time = FakeTime()
+        let center = NotificationCenter()
+        let engine = StubFastVoiceAudioEngineAdapter()
+        let audio = FastVoiceAudio(sessionAdapter: StubFastVoiceAudioSessionAdapter(), engineAdapter: engine,
+                                   notificationCenter: center, zeroInputWatchEnabled: true, foregroundRoute: { nil },
+                                   sleep: { await time.clock.sleep($0) }, isInputMuted: { false })
+        try audio.start { _ in }
+        defer { audio.stop() }
+        var result: LiveInputWaitResult?
+        let task = Task { @MainActor in result = await audio.waitForLiveInput(timeout: .seconds(1)) }
+        defer { task.cancel() }
+        await time.settle()
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        await time.advance(2)
+        XCTAssertTrue(audio.isSuspendedForInterruption)
+        XCTAssertNil(result)
+        XCTAssertTrue(audio.tryResumeAfterInterruption())
+        engine.push(Data([1, 0]))
+        await time.settle()
+        XCTAssertEqual(result, .live)
+        await time.advance(30)
+    }
+
+    @MainActor
     func testFastVoiceAudioRecoversAfterTransientInterruptionAndStaysReleasedWhileExternalMediaPlays() async throws {
         let center = NotificationCenter()
         let session = StubFastVoiceAudioSessionAdapter()

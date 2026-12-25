@@ -19,6 +19,73 @@ enum LiveInputWaitResult: Equatable, Sendable {
     case cancelled
 }
 
+@MainActor
+final class LiveInputWaitClock {
+    private struct Wait {
+        let start: TimeInterval
+        let limit: Duration
+        let finish: (LiveInputWaitResult) -> Void
+        var remaining: Duration
+        var activeSince: TimeInterval?
+        var alarm: Task<Void, Never>?
+    }
+
+    private let uptime: @Sendable () -> TimeInterval
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private var waits: [UUID: Wait] = [:]
+    private var suspended = false
+
+    init(uptime: @escaping @Sendable () -> TimeInterval, sleep: @escaping @Sendable (Duration) async throws -> Void) {
+        self.uptime = uptime
+        self.sleep = sleep
+    }
+
+    func wait(id: UUID, stream: AsyncStream<LiveInputWaitResult>, timeout: Duration,
+              finish: @escaping (LiveInputWaitResult) -> Void) async -> LiveInputWaitResult {
+        let now = uptime()
+        waits[id] = Wait(start: now, limit: timeout + .seconds(VoiceAudioInterruptionPolicy.recoveryGraceSeconds),
+                         finish: finish, remaining: timeout)
+        arm(id, at: now)
+        defer {
+            waits.removeValue(forKey: id)?.alarm?.cancel()
+            finish(.cancelled)
+        }
+        for await result in stream { return Task.isCancelled ? .cancelled : result }
+        return .cancelled
+    }
+
+    func setSuspended(_ value: Bool) {
+        guard suspended != value else { return }
+        suspended = value
+        let now = uptime()
+        for id in waits.keys { arm(id, at: now) }
+    }
+
+    func permitsResume(inBackground: Bool, grant: BackgroundRecordingGrant?) -> Bool {
+        guard inBackground, grant != nil || !waits.isEmpty else { return true }
+        guard grant?.isActive(at: uptime()) == true else {
+            for wait in waits.values { wait.finish(.timedOut) }
+            return false
+        }
+        return true
+    }
+
+    private func arm(_ id: UUID, at now: TimeInterval) {
+        guard var wait = waits[id] else { return }
+        wait.alarm?.cancel()
+        if let since = wait.activeSince { wait.remaining -= .seconds(now - since) }
+        wait.activeSince = suspended ? nil : now
+        let limit = wait.limit - .seconds(now - wait.start)
+        let delay = suspended && wait.remaining > .zero ? limit : min(limit, wait.remaining)
+        let finish = wait.finish
+        wait.alarm = Task { [sleep] in
+            do { try await sleep(max(.zero, delay)) } catch { return }
+            if !Task.isCancelled { finish(.timedOut) }
+        }
+        waits[id] = wait
+    }
+}
+
 /// Pure value-type state machine governing VPIO recovery decisions and monotonic background restart gating.
 struct OpeningAudioRecoveryPolicy: Sendable {
     enum RestartTrigger: Equatable, Sendable {
