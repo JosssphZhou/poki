@@ -1,3 +1,4 @@
+import CryptoKit
 import ImageIO
 import PDFKit
 import SwiftUI
@@ -288,29 +289,26 @@ private enum AttachmentThumbCache {
         return c
     }()
 
-    /// A sampled hash keeps lookups cheap, while full byte equality distinguishes collisions.
-    /// Data is immutable here and shares its storage with the attachment without copying its bytes.
+    /// Keep a fixed-size digest so a cache key never retains the original attachment.
     final class Key: NSObject, @unchecked Sendable {
-        let data: Data
+        private let digest: SHA256.Digest
         let maxPixel: Int
-        private let sampledHash: Int
 
         init(data: Data, maxPixel: Int) {
-            self.data = data
+            digest = SHA256.hash(data: data)
             self.maxPixel = maxPixel
-            var hasher = Hasher()
-            hasher.combine(data.count)
-            hasher.combine(data.prefix(32))
-            hasher.combine(data.suffix(32))
-            hasher.combine(maxPixel)
-            sampledHash = hasher.finalize()
         }
 
-        override var hash: Int { sampledHash }
+        override var hash: Int {
+            var hasher = Hasher()
+            hasher.combine(digest)
+            hasher.combine(maxPixel)
+            return hasher.finalize()
+        }
 
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? Key else { return false }
-            return maxPixel == other.maxPixel && data == other.data
+            return maxPixel == other.maxPixel && digest == other.digest
         }
     }
 
