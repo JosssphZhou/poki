@@ -95,15 +95,36 @@ enum ConnectorTools {
             return lhs.order < rhs.order
         }
 
-        var claimed: [Range<String.Index>] = []
-        var deferredSeen = Set<String>()
-        for entry in ordered {
-            let matches = mentionRanges(of: entry.handle, in: ownerText).filter { range in
-                !claimed.contains { $0.overlaps(range) }
+        struct Candidate {
+            let range: Range<String.Index>
+            let priority: Int
+            let targets: [MentionTarget]
+        }
+
+        var candidates: [Candidate] = []
+        var scanContext = MentionLexicon.ScanContext(ownerText)
+        for (priority, entry) in ordered.enumerated() {
+            for range in mentionRanges(of: entry.handle, in: &scanContext) {
+                candidates.append(Candidate(range: range, priority: priority, targets: entry.targets))
             }
-            guard !matches.isEmpty else { continue }
-            claimed.append(contentsOf: matches)
-            for target in entry.targets {
+        }
+        candidates.sort { lhs, rhs in
+            if lhs.range.lowerBound != rhs.range.lowerBound {
+                return lhs.range.lowerBound < rhs.range.lowerBound
+            }
+            return lhs.priority < rhs.priority
+        }
+
+        var lastClaimedUpper: String.Index?
+        var expandedPriorities = Set<Int>()
+        var deferredSeen = Set<String>()
+        for candidate in candidates {
+            if let upper = lastClaimedUpper, candidate.range.lowerBound < upper {
+                continue
+            }
+            lastClaimedUpper = candidate.range.upperBound
+            guard expandedPriorities.insert(candidate.priority).inserted else { continue }
+            for target in candidate.targets {
                 switch target {
                 case .account(let id):
                     out.accounts.insert(id)
@@ -147,54 +168,25 @@ enum ConnectorTools {
         return kept.joined(separator: "\n")
     }
 
-    /// Finds whole-mention occurrences of `@Handle` in user-authored text, excluding emails and
-    /// partial identifier prefixes while allowing case-insensitive matches and trailing punctuation.
-    private static func mentionRanges(of handle: String, in text: String) -> [Range<String.Index>] {
+    /// Finds whole-mention occurrences of `@Handle` in user-authored text, excluding emails,
+    /// URLs, dotted domains, and partial identifier prefixes while allowing case-insensitive
+    /// matches and trailing punctuation.
+    private static func mentionRanges(
+        of handle: String,
+        in context: inout MentionLexicon.ScanContext
+    ) -> [Range<String.Index>] {
+        let text = context.text
         guard !handle.isEmpty, !text.isEmpty else { return [] }
         var ranges: [Range<String.Index>] = []
         var searchStart = text.startIndex
         while searchStart < text.endIndex,
               let range = text.range(of: handle, options: .caseInsensitive, range: searchStart..<text.endIndex) {
-            if isMentionBoundaryBefore(range.lowerBound, in: text),
-               isMentionBoundaryAfter(range.upperBound, in: text) {
+            if MentionLexicon.isValidExplicitMention(range, in: &context) {
                 ranges.append(range)
             }
             searchStart = range.upperBound
         }
         return ranges
-    }
-
-    private static func isMentionBoundaryBefore(_ index: String.Index, in text: String) -> Bool {
-        guard index > text.startIndex else { return true }
-        let prev = text[text.index(before: index)]
-        guard let scalar = prev.unicodeScalars.last else { return true }
-        if scalar == "@" || scalar == "_" || scalar == "." || scalar == "+" || scalar == "-" || scalar == "%" {
-            return false
-        }
-        if CharacterSet.alphanumerics.contains(scalar), !CapsuleText.isUnspaced(scalar) {
-            return false
-        }
-        return true
-    }
-
-    private static func isMentionBoundaryAfter(_ index: String.Index, in text: String) -> Bool {
-        guard index < text.endIndex else { return true }
-        let next = text[index]
-        guard let scalar = next.unicodeScalars.first else { return true }
-        if scalar == "_" || scalar == "-" { return false }
-        if scalar == "." {
-            let afterDot = text.index(after: index)
-            if afterDot < text.endIndex,
-               let dotNext = text[afterDot].unicodeScalars.first,
-               CharacterSet.alphanumerics.contains(dotNext), !CapsuleText.isUnspaced(dotNext) {
-                return false
-            }
-            return true
-        }
-        if CharacterSet.alphanumerics.contains(scalar), !CapsuleText.isUnspaced(scalar) {
-            return false
-        }
-        return true
     }
 
     /// Triggers first-use sign-in for mentioned deferred connectors, then reaches every account
