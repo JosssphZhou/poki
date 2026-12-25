@@ -1104,6 +1104,7 @@ public final class SkillStore: @unchecked Sendable {
                     if r.updated > f.skills[i].updated, !f.skills[i].isLocked { f.skills[i] = r; replaced += 1 } else { kept += 1 }
                 } else { f.skills.append(r); added += 1 }
             }
+            Self.trim(&f.skills, to: Self.maxSkills, keeping: \.isLocked)
             for var n in incoming.notes where !f.notes.contains(where: { MemoryPage.sameArea($0.app, n.app) && normalizedText($0.text).caseInsensitiveCompare(n.text) == .orderedSame }) {
                 if agent { n.locked = nil; n.edited = nil; n.heard = nil; if Self.isReserved(n.by) { n.by = by } }
                 // Another note's id would make forgetting or undoing by id reach the wrong one.
