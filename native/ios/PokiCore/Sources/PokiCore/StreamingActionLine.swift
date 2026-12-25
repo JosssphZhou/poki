@@ -35,10 +35,6 @@ public struct StreamTextGuard: Sendable {
     public mutating func feed(_ delta: StreamDelta) -> String {
         guard diverged == nil else { return "" }
         let chars = Array(delta.text)
-        guard let offset = delta.offset else {
-            got.append(contentsOf: chars)
-            return emitNew()
-        }
         if delta.attempt < attempt {
             repeats += 1
             return ""
@@ -48,6 +44,10 @@ public struct StreamTextGuard: Sendable {
             restarts += 1
             got.removeAll(keepingCapacity: true)
             pending.removeAll(keepingCapacity: true)
+        }
+        guard let offset = delta.offset else {
+            got.append(contentsOf: chars)
+            return emitNew()
         }
         guard offset >= 0 else {
             return stop("a chunk with a negative offset")
