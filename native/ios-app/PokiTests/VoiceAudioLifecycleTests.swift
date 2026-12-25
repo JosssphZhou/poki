@@ -1382,6 +1382,8 @@ final class VoiceAudioLifecycleTests: XCTestCase {
     }
 
     func testRecoveredCodexTranscriptCannotStandInForPlayback() async throws {
+        // Case 1 & 2: Post-interruption turnCompleted(hasSpeech: true) with an 80-char assistant transcript.
+        // Without audio, exits to .listening well before the 30s server stall; with real audio, drains playback cleanly.
         for playsAudio in [false, true] {
             try await withIsolatedChatGPTStorage { storage in
                 let center = NotificationCenter()
@@ -1418,6 +1420,41 @@ final class VoiceAudioLifecycleTests: XCTestCase {
                 await h.time.advance(30)
                 XCTAssertFalse(h.voice.isOn)
             }
+        }
+
+        // Case 3: Interruption ended shortly before turnCompleted(hasSpeech: true) with an 80-char transcript
+        // and no audio samples still recovers to .listening before the 30s server stall.
+        try await withIsolatedChatGPTStorage { storage in
+            let center = NotificationCenter()
+            let codex = FakeSubscriptionVoice()
+            let h = VoiceHarness(codex: codex, storage: storage, audioNotificationCenter: center,
+                                 isExternalAudioActive: { false })
+            defer { h.voice.stop(); h.enterForeground() }
+            await h.connect()
+            h.enterBackground()
+            codex.userSaid("Check my schedule")
+            codex.notify("poki/backend/turnStarted", [:])
+            center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                        userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+            await h.time.advance(1)
+            center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                        userInfo: [
+                            AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                            AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+                        ])
+            XCTAssertEqual(h.link.resumeAudioCaptureCount, 1)
+            codex.notify("poki/backend/turnCompleted", ["status": "completed", "hasSpeech": true])
+            await h.time.advance(1)
+            let text = String(repeating: "b", count: 80)
+            codex.notify("thread/realtime/transcript/done", ["role": "assistant", "text": text])
+            await h.time.advance(11)
+            XCTAssertEqual(h.voice.phase, .listening)
+            XCTAssertTrue(h.voice.isOn)
+            await h.time.advance(25)
+            XCTAssertTrue(h.voice.isOn)
+            XCTAssertFalse(h.voice.lines.contains { $0.text.contains("The server did not answer") })
+            await h.time.advance(35)
+            XCTAssertFalse(h.voice.isOn)
         }
     }
 
@@ -1726,9 +1763,38 @@ final class VoiceAudioLifecycleTests: XCTestCase {
     }
 
     func testFirstFrameWaitCountsOnlyCaptureTimeWithoutExtendingBackgroundPermission() async throws {
-        for background in [false, true] {
+        enum Scenario {
+            case shortcutExpiredGrant
+            case shortcutActiveGrant
+            case foregroundDeliversFrame
+            case foregroundExhaustsRemainingBudget
+        }
+
+        for scenario in [
+            Scenario.shortcutExpiredGrant,
+            .shortcutActiveGrant,
+            .foregroundDeliversFrame,
+            .foregroundExhaustsRemainingBudget,
+        ] {
+            let background = scenario == .shortcutExpiredGrant || scenario == .shortcutActiveGrant
+            let initialUptime: TimeInterval = switch scenario {
+            case .shortcutExpiredGrant: 3.0
+            case .shortcutActiveGrant: 0.5
+            case .foregroundDeliversFrame, .foregroundExhaustsRemainingBudget: 0.0
+            }
+            let waitTimeout: Double = switch scenario {
+            case .shortcutExpiredGrant: 1.5
+            case .shortcutActiveGrant: 1.0
+            case .foregroundDeliversFrame, .foregroundExhaustsRemainingBudget: 8.0
+            }
+            let beforeChime: Double = switch scenario {
+            case .shortcutExpiredGrant: 0.1
+            case .shortcutActiveGrant: 0.5
+            case .foregroundDeliversFrame, .foregroundExhaustsRemainingBudget: 7.5
+            }
+
             let time = FakeTime()
-            let uptime = LockedClock(background ? 3 : 0)
+            let uptime = LockedClock(initialUptime)
             var starts = 0
             let audio = OpeningVoiceAudio(
                 session: 1, playReadyChime: false, zeroInputRecoveryEnabled: true,
@@ -1742,23 +1808,28 @@ final class VoiceAudioLifecycleTests: XCTestCase {
             defer { _ = audio.stopCapture(session: 1) }
             var result: LiveInputWaitResult?
             let task = Task { @MainActor in
-                result = await audio.waitForLiveInput(timeout: .seconds(background ? 1.5 : 8))
+                result = await audio.waitForLiveInput(timeout: .seconds(waitTimeout))
             }
             defer { task.cancel() }
-            let beforeChime = background ? 0.1 : 7.5
             await time.advance(beforeChime)
             uptime.now += beforeChime
             audio.suspendForInterruption()
             await time.advance(1.5)
             uptime.now += 1.5
             XCTAssertNil(result, "An interrupted microphone cannot deliver a first frame.")
-            XCTAssertEqual(audio.resumeFromInterruption(), !background)
+
+            let expectsResume = scenario != .shortcutExpiredGrant
+            XCTAssertEqual(audio.resumeFromInterruption(), expectsResume)
             await time.settle()
-            if background {
+
+            switch scenario {
+            case .shortcutExpiredGrant:
                 XCTAssertEqual(starts, 1, "The expired grant must not authorize a new recording.")
                 XCTAssertEqual(result, .timedOut, "Return control to the foreground recovery path.")
-            } else {
+            case .shortcutActiveGrant, .foregroundDeliversFrame:
+                XCTAssertEqual(starts, 2, "Valid permission must resume capture after a short chime.")
                 await time.advance(0.25)
+                uptime.now += 0.25
                 XCTAssertNil(result)
                 let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000, channels: 1, interleaved: true))
                 let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480))
@@ -1767,6 +1838,14 @@ final class VoiceAudioLifecycleTests: XCTestCase {
                 audio.input(buffer, at: AVAudioTime(sampleTime: 0, atRate: 48_000))
                 await time.settle()
                 XCTAssertEqual(result, .live)
+            case .foregroundExhaustsRemainingBudget:
+                XCTAssertEqual(starts, 2)
+                await time.advance(0.4)
+                uptime.now += 0.4
+                XCTAssertNil(result)
+                await time.advance(0.2)
+                uptime.now += 0.2
+                XCTAssertEqual(result, .timedOut, "Resuming must consume only the remaining capture budget.")
             }
             await time.advance(30)
         }

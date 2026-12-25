@@ -2726,7 +2726,11 @@ final class VoiceModel {
                         openingCapture?.controller.markRemoteReplied(session: number)
                         audible = true
                     }
-                    if freshMedia && (startingNewPlayback || backendCompletionWindow?.sawQuietSinceCompletion == true) {
+                    if freshMedia && (
+                        startingNewPlayback
+                            || backendCompletionWindow?.wasAudibleAtCompletion == false
+                            || backendCompletionWindow?.sawQuietSinceCompletion == true
+                    ) {
                         backendCompletionWindow?.sawFreshStartSinceCompletion = true
                     }
                     quiet = 0

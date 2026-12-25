@@ -42,6 +42,10 @@ final class LiveInputWaitClock {
 
     func wait(id: UUID, stream: AsyncStream<LiveInputWaitResult>, timeout: Duration,
               finish: @escaping (LiveInputWaitResult) -> Void) async -> LiveInputWaitResult {
+        if Task.isCancelled {
+            finish(.cancelled)
+            return .cancelled
+        }
         let now = uptime()
         waits[id] = Wait(start: now, limit: timeout + .seconds(VoiceAudioInterruptionPolicy.recoveryGraceSeconds),
                          finish: finish, remaining: timeout)
@@ -73,9 +77,9 @@ final class LiveInputWaitClock {
     private func arm(_ id: UUID, at now: TimeInterval) {
         guard var wait = waits[id] else { return }
         wait.alarm?.cancel()
-        if let since = wait.activeSince { wait.remaining -= .seconds(now - since) }
+        if let since = wait.activeSince { wait.remaining -= .seconds(max(0, now - since)) }
         wait.activeSince = suspended ? nil : now
-        let limit = wait.limit - .seconds(now - wait.start)
+        let limit = wait.limit - .seconds(max(0, now - wait.start))
         let delay = suspended && wait.remaining > .zero ? limit : min(limit, wait.remaining)
         let finish = wait.finish
         wait.alarm = Task { [sleep] in

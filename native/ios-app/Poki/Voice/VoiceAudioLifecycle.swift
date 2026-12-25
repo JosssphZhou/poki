@@ -242,6 +242,9 @@ struct VoiceBackgroundIdlePolicy: Sendable {
 struct VoicePlaybackCompletionPolicy: Sendable {
     static let backendNoSpeechDrainGrace: TimeInterval = 2.0
     static let postInterruptionMissingSpeechGrace: TimeInterval = 5.0
+    static let missingSpeechAfterTranscriptBackgroundGrace: TimeInterval = 10.0
+    static let missingSpeechAfterTranscriptForegroundGrace: TimeInterval = 15.0
+    static let missingSpeechAfterTranscriptBackgroundCap: TimeInterval = 25.0
     static let stalePreBackendLevelGraceBackground: TimeInterval = 6.0
     static let stalePreBackendLevelGraceForeground: TimeInterval = 10.0
     static let nonFreshMediaGrace: TimeInterval = 3.0
@@ -264,6 +267,10 @@ struct VoicePlaybackCompletionPolicy: Sendable {
         var sawFreshStartSinceCompletion = false
         var transcriptReceivedAt: Date?
         var transcriptChars = 0
+
+        var hasStartedPlayback: Bool {
+            sawFreshStartSinceCompletion || (wasAudibleAtCompletion && !sawQuietSinceCompletion)
+        }
     }
 
     static func transcriptDrainAllowance(characters: Int) -> TimeInterval {
@@ -286,11 +293,24 @@ struct VoicePlaybackCompletionPolicy: Sendable {
             return nil
         }
 
-        if window.resumedFromInterruption, !window.sawFreshStartSinceCompletion, !freshMedia,
-           elapsedSinceCompletion >= postInterruptionMissingSpeechGrace {
-            return "no reply audio arrived after interruption recovery"
+        // Phase 1: waiting for reply audio to begin. Text transcripts never substitute for audio progress.
+        if !window.hasStartedPlayback && !freshMedia {
+            if window.resumedFromInterruption,
+               elapsedSinceCompletion >= postInterruptionMissingSpeechGrace {
+                return "no reply audio arrived after interruption recovery"
+            }
+            if let transcriptAt = window.transcriptReceivedAt {
+                let transcriptGrace = inBackground
+                    ? missingSpeechAfterTranscriptBackgroundGrace
+                    : missingSpeechAfterTranscriptForegroundGrace
+                if now.timeIntervalSince(transcriptAt) >= transcriptGrace
+                    || (inBackground && elapsedSinceCompletion >= missingSpeechAfterTranscriptBackgroundCap) {
+                    return "no reply audio arrived after assistant transcript"
+                }
+            }
         }
 
+        // Phase 2: draining playback or bounding stalled media once audio has started.
         if !freshMedia, let nonFreshSince, now.timeIntervalSince(nonFreshSince) >= nonFreshMediaGrace {
             return "remote audio stalled without media progress after backend completion"
         }
@@ -302,7 +322,7 @@ struct VoicePlaybackCompletionPolicy: Sendable {
             }
         }
 
-        if let transcriptAt = window.transcriptReceivedAt {
+        if (window.hasStartedPlayback || freshMedia), let transcriptAt = window.transcriptReceivedAt {
             let allowance = transcriptDrainAllowance(characters: window.transcriptChars)
             if now.timeIntervalSince(transcriptAt) >= allowance {
                 return "playback end signal missing after final transcript"
