@@ -409,7 +409,8 @@ public enum FastVoiceDiagnosticSanitizer {
     ]
     private static let secretPatterns = [
         #"(?i)\b(?:bearer\s+[A-Za-z0-9._~+/=-]{6,}|poki_[0-9a-f]{8,}(?:\.[A-Za-z0-9._~+/=-]{8,})?|(?:sk|rk|pk)-[A-Za-z0-9._*-]{4,}|AIza[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{6,}|gh[pousr]_[A-Za-z0-9_]{6,})"#,
-        #"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"#,
+        // A transcript can join an address directly to Chinese words on either side.
+        #"(?i)(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![A-Z0-9_])"#,
         #"(?<!\d)(?:\+?\d[\d\s-]{7,}\d)(?!\d)"#,
     ]
     private static let currencyOrAmountPatterns = [
