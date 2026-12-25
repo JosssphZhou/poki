@@ -248,7 +248,7 @@ enum FastVoiceTranscriptionStore {
         }
         ModelKeys.saved += 1
         if storage.defaults === UserDefaults.standard {
-            SettingsVault.save()
+            SettingsVault.save(removing: trimmed.isEmpty ? [bailianWorkspaceIDDefaultsKey] : [])
         }
     }
 
