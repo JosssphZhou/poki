@@ -555,7 +555,7 @@ final class VoiceModel {
     var staged: TalkState?
     #endif
     /// Model audio off: for silent test runs. Speech is still transcribed into `lines`.
-    var muted = false { didSet { link?.setRemoteVolume(muted || quietMode || liveSpeechStopped || liveCloseTimeout != nil || standardAudioYielded ? 0 : 1) } }
+    var muted = false { didSet { link?.setRemoteVolume(muted || quietMode || liveSpeechStopped || liveCloseTimeout != nil || isStandardAudioYielded ? 0 : 1) } }
     enum FastVoiceStatus: Equatable, Sendable {
         case listening
         case working
@@ -975,8 +975,14 @@ final class VoiceModel {
     private var lastLines: [VoiceLine] = []
     private var inBackground = UIApplication.shared.applicationState == .background
 
-    private var awaitingPhoneTaskReturn = false
-    static let backgroundInitialUtteranceWindow: Duration = VoiceBackgroundIdlePolicy.initialUtteranceWindow
+    private enum StandardAudioOwnership: Equatable {
+        case active
+        case suspendedForInterruption
+        case permanentlyYielded
+    }
+
+    static let backgroundFollowUp: Duration = VoiceBackgroundIdlePolicy.followUpWindow
+    static let interruptionRecoveryGrace: Duration = .seconds(12)
     /// How long an unconfirmed Codex `handoff_request` may hold the session busy before timing out
     /// back to idle when no backend turn starts (e.g. an empty handoff transcript).
     static let codexHandoffGrace: Duration = .seconds(10)
@@ -1004,12 +1010,16 @@ final class VoiceModel {
     private var hadPriorSession = false
     private var hasUserTurnInSession = false
     private var hasCompletedTurnInSession = false
-    private var startedInBackgroundForInitialUtterance = false
+    private var sessionUsesMicrophone = false
     private var standardVoiceConnecting = false
-    private var standardAudioYielded = false
+    private var standardAudioOwnership: StandardAudioOwnership = .active
+    private var isStandardAudioYielded: Bool { standardAudioOwnership != .active }
+    private var interruptionRecoveryTask: Task<Void, Never>?
+    private var fastVoiceInterruptionGraceTask: Task<Void, Never>?
     private var backendCompletionWindow: VoicePlaybackCompletionPolicy.BackendCompletionWindow?
     private var realtimePlaybackFallback: Task<Void, Never>?
     private let audioNotificationCenter: NotificationCenter
+    private let isExternalAudioActive: @MainActor () -> Bool
     @ObservationIgnored private var audioSessionMonitor: VoiceAudioSessionMonitor?
     private let log = AppLog.shared
     /// Poki's approval for a tap (PokiCore's rules and approval card): text, app bundle id, app name.
@@ -1086,6 +1096,7 @@ final class VoiceModel {
          localExecutor: (any VoiceTaskExecuting)? = nil,
          storage: PokiStorage,
          audioNotificationCenter: NotificationCenter = .default,
+         isExternalAudioActive: (@MainActor () -> Bool)? = nil,
          fastVoiceAudioFactory: (@MainActor () -> FastVoiceAudio)? = nil,
          fastVoiceTranscriptionRegistry: FastVoiceTranscriptionRegistry? = nil,
          fastVoiceTranscriberFactory: (@MainActor (
@@ -1102,6 +1113,10 @@ final class VoiceModel {
          onFastVoicePrepare: (@MainActor () -> Void)? = nil) {
         self.storage = storage
         self.audioNotificationCenter = audioNotificationCenter
+        self.isExternalAudioActive = isExternalAudioActive ?? {
+            let av = AVAudioSession.sharedInstance()
+            return av.isOtherAudioPlaying || av.secondaryAudioShouldBeSilencedHint
+        }
         self.fastVoiceAudioFactory = fastVoiceAudioFactory
         self.fastVoiceTranscriptionRegistry = fastVoiceTranscriptionRegistry
         self.fastVoiceTranscriberFactory = fastVoiceTranscriberFactory
@@ -1132,9 +1147,6 @@ final class VoiceModel {
                     return
                 }
                 guard self.isOn else { return }
-                if !self.ready && !self.hasUserTurnInSession && !self.hasCompletedTurnInSession {
-                    self.startedInBackgroundForInitialUtterance = true
-                }
                 if self.idle {
                     self.endIfDone()
                     return
@@ -1149,7 +1161,6 @@ final class VoiceModel {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.inBackground = false
-                self.awaitingPhoneTaskReturn = false
                 self.keepOpen()
             }
         })
@@ -1158,7 +1169,7 @@ final class VoiceModel {
             notificationCenter: audioNotificationCenter,
             isActive: { [weak self] in
                 guard let self else { return false }
-                return self.hasActiveStandardVoiceAudio
+                return self.isMonitoringStandardVoiceAudio
             },
             onExternalAudio: { [weak self] event in
                 self?.handleExternalAudio(event)
@@ -1170,18 +1181,21 @@ final class VoiceModel {
         for observer in lifecycleObservers { NotificationCenter.default.removeObserver(observer) }
     }
 
-    /// True only while standard voice (link, dictation, opening capture, live close, or standard
-    /// voice connect) currently holds or is acquiring audio. Already-released mic states and
-    /// non-standard voice execution states return false so external audio never interrupts them.
-    private var hasActiveStandardVoiceAudio: Bool {
+    /// True while standard voice holds, is acquiring, or is temporarily suspended for a transient
+    /// audio interruption. Permanently yielded and non-standard voice states return false so
+    /// external audio notifications never reclaim or interfere with them.
+    private var isMonitoringStandardVoiceAudio: Bool {
+        if standardAudioOwnership == .permanentlyYielded {
+            return false
+        }
+        if standardAudioOwnership == .suspendedForInterruption {
+            return link != nil || openingCapture != nil || standardVoiceConnecting
+        }
         if liveCloseTimeout != nil || openingCapture != nil || openingDictation != nil {
             return true
         }
         if dictation != nil {
             return holdingMicrophone || phase == .hearing || phase == .speaking
-        }
-        if standardAudioYielded {
-            return false
         }
         return link != nil || standardVoiceConnecting
     }
@@ -1195,34 +1209,137 @@ final class VoiceModel {
     }
 
     private func handleExternalAudio(_ event: VoiceAudioSessionMonitor.ExternalAudioEvent) {
-        guard hasActiveStandardVoiceAudio else { return }
-        if hasRunningVoiceTask {
-            yieldAudioForExternalMedia(event)
-            return
-        }
+        guard isMonitoringStandardVoiceAudio else { return }
         switch event {
         case .interruptionBegan:
-            log.add("voice", "ending voice session on audio interruption to release microphone and audio session")
-            stop(immediately: true)
+            if liveCloseTimeout != nil {
+                log.add("voice", "ending closing live session on audio interruption")
+                stop(immediately: true)
+                return
+            }
+            if dictation != nil {
+                log.add("voice", "ending dictation on audio interruption")
+                stop(immediately: true)
+                return
+            }
+            suspendStandardAudio(reason: "audio interruption")
         case .secondaryAudioSilencedBegan:
-            log.add("voice", "ending voice session because external media audio began")
+            if liveCloseTimeout != nil {
+                log.add("voice", "ending closing live session because external media audio began")
+                stop(immediately: true)
+                return
+            }
+            if dictation != nil {
+                log.add("voice", "ending dictation because external media audio began")
+                stop(immediately: true)
+                return
+            }
+            suspendStandardAudio(reason: "external media audio")
+        case .interruptionEnded(_, let hasOptionsKey, let shouldResume):
+            guard standardAudioOwnership == .suspendedForInterruption else { return }
+            let external = isExternalAudioActive()
+            let hasGrant = backgroundRecordingGrant?.grant.isActive(at: monotonicUptime()) == true
+            let decision = VoiceAudioInterruptionPolicy.onEnded(
+                hasOptionsKey: hasOptionsKey,
+                shouldResume: shouldResume,
+                interruptedByExternalAudio: true,
+                otherAudioPlaying: external,
+                secondaryAudioSilenced: external,
+                inBackground: inBackground,
+                hasActiveBackgroundGrant: hasGrant,
+                hasActiveVoiceSession: true
+            )
+            switch decision {
+            case .allowRecovery:
+                _ = attemptResumeStandardAudio(reason: "audio interruption ended")
+            case .stayReleased(let why):
+                log.add("voice", "keeping standard voice audio suspended after interruption ended (\(why))")
+            }
+        case .secondaryAudioSilencedEnded:
+            guard standardAudioOwnership == .suspendedForInterruption else { return }
+            if !isExternalAudioActive() {
+                _ = attemptResumeStandardAudio(reason: "external media audio ended")
+            } else {
+                log.add("voice", "keeping standard voice audio suspended after secondary audio hint ended (external audio is active)")
+            }
+        }
+    }
+
+    private func suspendStandardAudio(reason: String) {
+        guard standardAudioOwnership == .active else { return }
+        log.add("voice", "suspending microphone and audio session on \(reason) while preserving voice session")
+        standardAudioOwnership = .suspendedForInterruption
+        keepOpen()
+        interruptionRecoveryTask?.cancel()
+        interruptionRecoveryTask = nil
+        livePlayback?.cancel()
+        livePlayback = nil
+        realtimePlaybackFallback?.cancel()
+        realtimePlaybackFallback = nil
+        backendCompletionWindow = nil
+        link?.setRemoteVolume(0)
+        link?.suspendAudioCapture()
+        holdingMicrophone = false
+        if phase == .speaking || phase == .hearing {
+            phase = hasRunningVoiceTask ? .thinking : .listening
+        }
+        if !hasRunningVoiceTask {
+            scheduleStandardInterruptionRecoveryCheck(session: session)
+        }
+    }
+
+    private func scheduleStandardInterruptionRecoveryCheck(session number: Int) {
+        interruptionRecoveryTask?.cancel()
+        interruptionRecoveryTask = Task { [weak self, time] in
+            await time.sleep(Self.interruptionRecoveryGrace)
+            guard let self, !Task.isCancelled, number == session else { return }
+            interruptionRecoveryTask = nil
+            guard standardAudioOwnership == .suspendedForInterruption else { return }
+            guard !hasRunningVoiceTask else { return }
+            if !isExternalAudioActive(), attemptResumeStandardAudio(reason: "external audio cleared") {
+                return
+            }
+            permanentlyYieldStandardAudio(reason: "persistent external audio remained active")
             stop(immediately: true)
         }
     }
 
-    private func yieldAudioForExternalMedia(_ event: VoiceAudioSessionMonitor.ExternalAudioEvent) {
-        let reason: String
-        switch event {
-        case .interruptionBegan: reason = "audio interruption"
-        case .secondaryAudioSilencedBegan: reason = "external media audio"
+    @discardableResult
+    private func attemptResumeStandardAudio(reason: String) -> Bool {
+        guard standardAudioOwnership == .suspendedForInterruption, let link else { return false }
+        interruptionRecoveryTask?.cancel()
+        interruptionRecoveryTask = nil
+        guard !isExternalAudioActive() else { return false }
+        guard link.resumeAudioCapture() else {
+            log.add("voice", "could not resume audio session after \(reason); yielding audio")
+            permanentlyYieldStandardAudio(reason: "audio resume failed after \(reason)")
+            if !hasRunningVoiceTask {
+                stop(immediately: true)
+            }
+            return false
         }
-        yieldStandardAudio(reason: reason)
+        standardAudioOwnership = .active
+        if sessionUsesMicrophone {
+            holdingMicrophone = true
+        }
+        link.setRemoteVolume(muted || quietMode || liveSpeechStopped || liveCloseTimeout != nil ? 0 : 1)
+        if usesLive, livePlayback == nil {
+            watchLivePlayback(link, session: session)
+        }
+        lastActivity = time.now()
+        log.add("voice", "resumed microphone and audio session after \(reason)")
+        if inBackground, idle {
+            endIfDone()
+        }
+        return true
     }
 
-    private func yieldStandardAudio(reason: String) {
-        guard !standardAudioYielded else { return }
-        log.add("voice", "yielding microphone and audio session on \(reason) while preserving running task")
-        standardAudioYielded = true
+    private func permanentlyYieldStandardAudio(reason: String) {
+        guard standardAudioOwnership != .permanentlyYielded else { return }
+        log.add("voice", "yielding microphone and audio session permanently on \(reason)")
+        standardAudioOwnership = .permanentlyYielded
+        interruptionRecoveryTask?.cancel()
+        interruptionRecoveryTask = nil
         quietMode = true
         liveSpeechStopped = true
         if backgroundRecordingGrant?.session == session {
@@ -1271,7 +1388,7 @@ final class VoiceModel {
                 fastVoiceAudio = nil
                 holdingMicrophone = false
             } else if fastVoiceSession == nil, hasRunningVoiceTask {
-                yieldStandardAudio(reason: "voice mode change")
+                permanentlyYieldStandardAudio(reason: "voice mode change")
             } else {
                 stop(ifOwningSession: session)
             }
@@ -1496,10 +1613,13 @@ final class VoiceModel {
         phase = .connecting
         fastVoiceCaptureFailure = nil
         needsChatGPTSignIn = false
-        standardAudioYielded = false
-        awaitingPhoneTaskReturn = false
+        standardAudioOwnership = .active
+        interruptionRecoveryTask?.cancel()
+        interruptionRecoveryTask = nil
+        fastVoiceInterruptionGraceTask?.cancel()
+        fastVoiceInterruptionGraceTask = nil
+        sessionUsesMicrophone = microphone
         hasCompletedTurnInSession = false
-        startedInBackgroundForInitialUtterance = inBackground
         backendCompletionWindow = nil
         realtimePlaybackFallback?.cancel()
         realtimePlaybackFallback = nil
@@ -2141,7 +2261,10 @@ final class VoiceModel {
             backgroundRecordingGrant = nil
         }
         standardVoiceConnecting = false
-        standardAudioYielded = false
+        standardAudioOwnership = .active
+        sessionUsesMicrophone = false
+        interruptionRecoveryTask?.cancel()
+        interruptionRecoveryTask = nil
         openingDictation?.cancel()
         openingDictation = nil
         waitsForOpeningDictation = false
@@ -2169,6 +2292,8 @@ final class VoiceModel {
         usesLocalDelegation = false
         localDelegationAccount = nil
         keepOpen()
+        interruptionRecoveryTask?.cancel()
+        interruptionRecoveryTask = nil
         openingTiming = nil
         livePlayback?.cancel()
         livePlayback = nil
@@ -2216,7 +2341,6 @@ final class VoiceModel {
         if ready || !calls.isEmpty { hadPriorSession = true }
         hasUserTurnInSession = false
         hasCompletedTurnInSession = false
-        startedInBackgroundForInitialUtterance = false
         cancelAllObservationRetries()
         pendingObservationEvents.removeAll()
         latestShownObservation = nil
@@ -2255,11 +2379,6 @@ final class VoiceModel {
     /// Confirmed Codex work, or a freshly requested handoff awaiting `turnStarted`.
     private var codexWorkPending: Bool { codexBusy || codexHandoffPending }
 
-    private var awaitingOpeningLiveReply: Bool {
-        inBackground && startedInBackgroundForInitialUtterance && usesLive && !usesCodexLive
-            && hasUserTurnInSession && !hasCompletedTurnInSession && !quietMode && !liveSpeechStopped
-    }
-
     private var answerDue: Bool {
         awaitingAnswer || deferredTranscriptResponse || liveAwaitingPlayback || !liveResultReceipts.isEmpty || !observationRetries.isEmpty
             || !pendingObservationEvents.isEmpty
@@ -2271,7 +2390,7 @@ final class VoiceModel {
     /// that is running is not the server's to answer for, and it has its own time limits.
     /// An unconfirmed `handoff_request` must not suppress server stall detection before `turnStarted`.
     private var waitingOnServer: Bool {
-        !ready || (awaitingOpeningLiveReply || awaitingAnswer || deferredTranscriptResponse || liveAwaitingPlayback || !liveResultReceipts.isEmpty || activeResponse != nil || wantsResponse
+        !ready || (awaitingAnswer || deferredTranscriptResponse || liveAwaitingPlayback || !liveResultReceipts.isEmpty || activeResponse != nil || wantsResponse
             || !pendingObservationEvents.isEmpty || pendingRealtimeTurns > 0 || phase == .hearing || phase == .speaking)
             && !calls.contains { $0.state == .running } && !codexBusy && !localDelegationBusy
     }
@@ -2306,27 +2425,40 @@ final class VoiceModel {
     }
 
     /// The answer has played and nothing it asked for is still running or still to be said.
-    private var idle: Bool { link != nil && ready && !answerDue && !awaitingOpeningLiveReply }
+    private var idle: Bool { link != nil && ready && !answerDue }
 
     private func endIfDone() {
-        if standardAudioYielded {
+        switch standardAudioOwnership {
+        case .permanentlyYielded:
             guard !hasRunningVoiceTask else { return }
             log.add("voice", "running task completed after yielding audio: ending conversation")
             stop(immediately: true)
             return
+        case .suspendedForInterruption:
+            guard !hasRunningVoiceTask else { return }
+            if interruptionRecoveryTask != nil { return }
+            if !isExternalAudioActive(), attemptResumeStandardAudio(reason: "task completed after transient interruption") {
+                break
+            }
+            permanentlyYieldStandardAudio(reason: "external audio remained active after task completion")
+            stop(immediately: true)
+            return
+        case .active:
+            break
         }
         guard endWindow == nil else { return }
-        if !inBackground && idle { awaitingPhoneTaskReturn = false }
-        let openingDelay = openingCapture?.controller.bufferedDuration ?? .zero
-        switch VoiceBackgroundIdlePolicy.evaluate(
-            inBackground: inBackground,
-            isIdle: idle,
-            awaitingPhoneTaskReturn: awaitingPhoneTaskReturn && !quietMode,
-            hasCompletedTurn: hasCompletedTurnInSession,
-            hasUserTurn: hasUserTurnInSession,
-            startedInBackgroundForInitialUtterance: startedInBackgroundForInitialUtterance,
-            openingBufferedDuration: openingDelay
-        ) {
+        let openingProtection: Duration = (hasUserTurnInSession || hasCompletedTurnInSession)
+            ? .zero
+            : (openingCapture?.controller.unconfirmedOpeningDuration ?? .zero)
+        let state: VoiceBackgroundIdlePolicy.State
+        if !inBackground {
+            state = .foreground
+        } else if !idle {
+            state = .active
+        } else {
+            state = .idle(openingProtectionDuration: openingProtection)
+        }
+        switch VoiceBackgroundIdlePolicy.evaluate(state) {
         case .keepOpen:
             return
         case .closeImmediately(let reason):
@@ -2338,7 +2470,7 @@ final class VoiceModel {
                 await time.sleep(delay)
                 guard let self, !Task.isCancelled, number == session else { return }
                 endWindow = nil
-                guard inBackground, idle else { return }
+                guard inBackground, idle, standardAudioOwnership == .active else { return }
                 log.add("voice", "\(reason) after \(delay): conversation ended")
                 stop()
             }
@@ -3164,6 +3296,7 @@ final class VoiceModel {
                         appendLiveCaption(text, role: .you, start: start ?? 0, end: end ?? 0)
                     }
                     liveCallerSpeech.discardReplay()
+                    exitLiveHearingIfNeeded()
                     endIfDone()
                     return
                 }
@@ -3183,6 +3316,7 @@ final class VoiceModel {
                 let detectedSource = VoiceBehaviorClassifier.source(from: event, transcript: liveCallerSpeech.text)
                 if !detectedSource.isInstructional { liveCallerSpeech.source = detectedSource }
                 if !liveCallerSpeech.source.isInstructional {
+                    exitLiveHearingIfNeeded()
                     endIfDone()
                     return
                 }
@@ -3192,6 +3326,7 @@ final class VoiceModel {
             } else {
                 appendLiveCaption(text, role: .poki, start: start ?? 0, end: end ?? 0)
                 openingCapture?.controller.markRemoteReplied(session: number)
+                exitLiveHearingIfNeeded()
                 if clock.delivered != nil { clock.reply += text }
             }
             endIfDone()
@@ -3207,6 +3342,8 @@ final class VoiceModel {
                 func ignoreDelegation(_ state: LiveDelegationState, _ reason: String) {
                     liveDelegations[id] = state
                     log.add("voice", "delegation \(id) ignored (\(reason))")
+                    exitLiveHearingIfNeeded()
+                    endIfDone()
                 }
                 if liveCallerSpeech.alreadyHandled {
                     liveCallerSpeech.clearPendingSpeech()
@@ -3228,6 +3365,8 @@ final class VoiceModel {
                 if VoiceTaskRelationClassifier.isSpokenAffirmation(rawText) {
                     liveDelegations[id] = hasPendingOnDeviceApproval ? .awaitingOnDeviceApproval : .acknowledgment
                     recordCompleteUtterance(rawText, itemID: itemID, delegationID: id, source: goalSource, on: link)
+                    exitLiveHearingIfNeeded()
+                    endIfDone()
                     return
                 }
                 if hadTranscript {
@@ -3262,6 +3401,9 @@ final class VoiceModel {
                 } else {
                     liveDelegations[id] = audio.map { .awaitingFirstTool(audio: $0, fallback: fallback) } ?? .active
                     log.add("voice", "delegation \(id) created")
+                    if quietMode || liveSpeechStopped {
+                        exitLiveHearingIfNeeded()
+                    }
                 }
                 recordCompleteUtterance(rawText, itemID: itemID, delegationID: id, source: goalSource, on: link)
             }
@@ -3308,6 +3450,10 @@ final class VoiceModel {
                 let itemID = event["item_id"] as? String
                 liveCallerSpeech.recordInput(id: itemID ?? eventID)
                 liveCallerSpeech.begin(itemID: itemID)
+                let startedSource = VoiceBehaviorClassifier.source(from: event)
+                if startedSource.isInstructional, phase != .speaking {
+                    phase = .hearing
+                }
                 endIfDone()
                 return
             }
@@ -3424,6 +3570,7 @@ final class VoiceModel {
                 goalTracker.bindResponse(id, itemID: nil)
             }
             activeResponse = id
+            if phase == .hearing { phase = .thinking }
             realtimePlaybackFallback?.cancel()
             realtimePlaybackFallback = nil
             keepOpen()
@@ -3892,6 +4039,7 @@ final class VoiceModel {
         if let index = calls.firstIndex(where: { $0.id == call.id }) { calls[index] = result }
         else { calls.append(result) }
         log.add("voice", "tool \(call.name) \(state == .done ? "done" : "failed") | control: \(Self.sanitizeLogText(output, limit: 120))")
+        if phase == .hearing { phase = .thinking }
         if phase == .thinking, !answerDue { phase = .listening }
         endIfDone()
     }
@@ -3965,12 +4113,19 @@ final class VoiceModel {
         return "g-\(call.session)-\(call.sequence)"
     }
 
+    private func exitLiveHearingIfNeeded() {
+        guard phase == .hearing else { return }
+        let working = calls.contains { $0.state == .running } || codexWorkPending || localDelegationBusy || activeResponse != nil
+        phase = working ? .thinking : .listening
+    }
+
     private func handleLiveClassifiedSpeech(on link: VoiceConnection) {
         if VoiceBehaviorClassifier.isIncompleteNoiseOrSourcePrefix(liveCallerSpeech.text) { return }
         if quietMode, VoiceBehaviorClassifier.isQuietPreservingControlPrefix(liveCallerSpeech.text) { return }
         let intent = VoiceBehaviorClassifier.classify(text: liveCallerSpeech.text, source: liveCallerSpeech.source)
         switch intent {
         case .nonOwner, .noise, .backchannel:
+            exitLiveHearingIfNeeded()
             return
         case .cancelTask:
             trace("reply stop requested by recognized voice command")
@@ -3984,13 +4139,18 @@ final class VoiceModel {
             quietLiveSpeech(on: link)
         case .pauseActions:
             pausePhoneActions(on: link)
+            exitLiveHearingIfNeeded()
         case .resumeActions:
             resumePhoneActions(on: link)
+            exitLiveHearingIfNeeded()
         case .progressQuery:
             handleProgressQuery(on: link)
+            if phase == .hearing { phase = .thinking }
         case .command:
+            let shouldBeginTurn = !answerDue && phase != .thinking
             if phase == .speaking { markInterrupted() }
             restoreAudio(on: link)
+            phase = .hearing
             beginUserTurn()
             if appAudio == nil, !VoiceTaskRelationClassifier.isSpokenAffirmation(liveCallerSpeech.text) {
                 let partialID = liveCallerSpeech.itemID ?? "live-partial-\(session)"
@@ -3999,7 +4159,7 @@ final class VoiceModel {
                                                   source: liveCallerSpeech.goalSource ?? defaultUtteranceSource, replace: true)
             }
             let moment = time.moment()
-            if !answerDue, phase != .thinking { beginTurn(at: moment) }
+            if shouldBeginTurn { beginTurn(at: moment) }
             else if clock.call == nil { refreshTurnSaid(at: moment) }
             recordHeard(at: moment, transcript: liveCallerSpeech.text)
         }
@@ -4717,6 +4877,9 @@ final class VoiceModel {
             }
             let wasCancelled = Task.isCancelled || cancellation.isCancelled || self.stopped(self.calls[index])
             let finalState: VoiceCall.State
+            if !wasCancelled, self.standardAudioOwnership == .suspendedForInterruption, !self.isExternalAudioActive() {
+                _ = self.attemptResumeStandardAudio(reason: "task completed after transient interruption")
+            }
             let finalOutput: String
             let stepStatus: VoiceStepStatus
             let isSilent: Bool
@@ -4731,12 +4894,12 @@ final class VoiceModel {
                     finalState = .done
                     finalOutput = summary
                     stepStatus = .verifiedCompleted
-                    isSilent = self.quietMode || self.standardAudioYielded
+                    isSilent = self.quietMode || self.isStandardAudioYielded
                 case .needsOwnerInput(let summary):
                     finalState = .done
                     finalOutput = summary
                     stepStatus = .needsOwnerInput
-                    isSilent = self.quietMode || self.standardAudioYielded
+                    isSilent = self.quietMode || self.isStandardAudioYielded
                 case .cancelled:
                     finalState = .failed
                     finalOutput = Self.stoppedStep
@@ -4746,12 +4909,12 @@ final class VoiceModel {
                     finalState = .failed
                     finalOutput = summary
                     stepStatus = .incomplete
-                    isSilent = self.quietMode || self.standardAudioYielded
+                    isSilent = self.quietMode || self.isStandardAudioYielded
                 case .failed(let reason):
                     finalState = .failed
                     finalOutput = reason
                     stepStatus = .blocked
-                    isSilent = self.quietMode || self.standardAudioYielded
+                    isSilent = self.quietMode || self.isStandardAudioYielded
                 }
             }
 
@@ -5103,9 +5266,6 @@ final class VoiceModel {
             log.add("voice", "tool refused during media questions")
             return VoicePhoneResult(text: Self.mediaToolRefusal, failed: true, screen: nil)
         }
-        if !inBackground, name == "open_app" || name == "do" {
-            awaitingPhoneTaskReturn = true
-        }
         if let phoneToolResult {
             return await phoneToolResult(name, arguments, cancellation)
         }
@@ -5166,7 +5326,10 @@ final class VoiceModel {
         let label = outcome == .unknown ? "unknown" : (state == .done ? "done" : "failed")
         log.add("voice", "tool \(calls[index].name) \(label) | \(summary)")
         logObservationCorrelation(calls[index], note: "finished")
-        if calls[index].silentResult || standardAudioYielded {
+        if standardAudioOwnership == .suspendedForInterruption, !isExternalAudioActive() {
+            _ = attemptResumeStandardAudio(reason: "task completed after transient interruption")
+        }
+        if calls[index].silentResult || isStandardAudioYielded {
             if phase == .thinking, !answerDue { phase = .listening }
             endIfDone()
             return
@@ -6381,6 +6544,9 @@ extension VoiceModel {
             self.pendingFastInput = nil
             switch outcome {
             case .completed, .dispatched, .failed:
+                if let audio = self.fastVoiceAudio, self.fastVoiceUsesMicrophone, audio.isSuspendedForInterruption {
+                    _ = audio.tryResumeAfterInterruption()
+                }
                 guard let audio = self.fastVoiceAudio, !self.fastVoiceUsesMicrophone || audio.isRunning else {
                     self.finishFastVoiceSession(session: number, failure: self.fastVoiceCaptureFailure)
                     return
@@ -6392,7 +6558,7 @@ extension VoiceModel {
                 }
                 self.fastVoiceStatus = .listening
                 self.phase = .listening
-                if !self.fastVoiceUsesMicrophone {
+                if !self.fastVoiceUsesMicrophone || self.fastVoiceTranscriber == nil {
                     self.startNextFastVoiceTranscription(session: number)
                 }
             case .needsOwnerApproval, .declined, .cancelled:
@@ -6461,6 +6627,20 @@ extension VoiceModel {
         finishFastVoiceSession(session: number, failure: fastVoiceFailure("transcription", error: error))
     }
 
+    private func scheduleFastVoiceInterruptionGrace(session number: Int) {
+        fastVoiceInterruptionGraceTask?.cancel()
+        fastVoiceInterruptionGraceTask = Task { [weak self, time] in
+            await time.sleep(Self.interruptionRecoveryGrace)
+            guard let self, !Task.isCancelled, session == number, fastVoiceSession == number else { return }
+            fastVoiceInterruptionGraceTask = nil
+            guard fastVoiceExecutingTurn == nil, let audio = fastVoiceAudio, audio.isSuspendedForInterruption else { return }
+            if audio.tryResumeAfterInterruption() {
+                return
+            }
+            stop(ifOwningSession: number)
+        }
+    }
+
     private func handleFastVoiceAudioLifecycleEvent(
         _ event: FastVoiceAudio.AudioLifecycleEvent,
         session number: Int
@@ -6469,30 +6649,60 @@ extension VoiceModel {
         let activeTurn = fastVoiceExecutingTurn != nil
         switch event {
         case .interruptionBegan(let reason, let state):
-            let action = activeTurn ? "yield_mic_keep_turn" : "yield_mic_stop_standby"
+            let action = activeTurn ? "yield_mic_keep_turn" : "suspend_mic_await_recovery"
             log.add(
                 "voice",
                 "fast voice audio event=interruption_began reason=\(reason) otherPlaying=\(state.isOtherAudioPlaying) secondarySilenced=\(state.secondaryAudioShouldBeSilencedHint) activeTurn=\(activeTurn) action=\(action)"
             )
-            if activeTurn {
-                retireFastVoiceTranscriber()
-                holdingMicrophone = false
-                return
+            retireFastVoiceTranscriber()
+            holdingMicrophone = false
+            if !activeTurn {
+                scheduleFastVoiceInterruptionGrace(session: number)
             }
-            stop(ifOwningSession: number)
 
         case .secondaryAudioSilencedBegan(let state):
-            let action = activeTurn ? "yield_mic_keep_turn" : "yield_mic_stop_standby"
+            let action = activeTurn ? "yield_mic_keep_turn" : "suspend_mic_await_recovery"
             log.add(
                 "voice",
                 "fast voice audio event=secondary_audio_hint otherPlaying=\(state.isOtherAudioPlaying) secondarySilenced=\(state.secondaryAudioShouldBeSilencedHint) activeTurn=\(activeTurn) action=\(action)"
             )
-            if activeTurn {
-                retireFastVoiceTranscriber()
-                holdingMicrophone = false
-                return
+            retireFastVoiceTranscriber()
+            holdingMicrophone = false
+            if !activeTurn {
+                scheduleFastVoiceInterruptionGrace(session: number)
             }
-            stop(ifOwningSession: number)
+
+        case .interruptionRecovered(let state):
+            fastVoiceInterruptionGraceTask?.cancel()
+            fastVoiceInterruptionGraceTask = nil
+            log.add(
+                "voice",
+                "fast voice audio event=interruption_recovered otherPlaying=\(state.isOtherAudioPlaying) secondarySilenced=\(state.secondaryAudioShouldBeSilencedHint) activeTurn=\(activeTurn) action=resumed_keep_session"
+            )
+            if fastVoiceUsesMicrophone {
+                holdingMicrophone = true
+                if fastVoiceTranscriber == nil {
+                    startNextFastVoiceTranscription(session: number)
+                }
+            }
+            if !activeTurn {
+                fastVoiceStatus = .listening
+                phase = .listening
+            }
+
+        case .interruptionRecoveryFailed(let state):
+            fastVoiceInterruptionGraceTask?.cancel()
+            fastVoiceInterruptionGraceTask = nil
+            let action = activeTurn ? "yield_mic_keep_turn" : "yield_mic_stop_standby"
+            log.add(
+                "voice",
+                "fast voice audio event=interruption_recovery_failed otherPlaying=\(state.isOtherAudioPlaying) secondarySilenced=\(state.secondaryAudioShouldBeSilencedHint) activeTurn=\(activeTurn) action=\(action)"
+            )
+            retireFastVoiceTranscriber()
+            holdingMicrophone = false
+            if !activeTurn {
+                stop(ifOwningSession: number)
+            }
 
         case .engineConfigurationChanged(let restarted, let state):
             if restarted {
@@ -6562,6 +6772,8 @@ extension VoiceModel {
         retireFastVoiceTranscriber()
         fastVoiceTask?.cancel()
         fastVoiceTask = nil
+        fastVoiceInterruptionGraceTask?.cancel()
+        fastVoiceInterruptionGraceTask = nil
         fastVoiceActions?.cancel()
         fastVoiceActions = nil
         fastVoiceAudio?.stop()

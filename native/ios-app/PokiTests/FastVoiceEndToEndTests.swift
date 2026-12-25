@@ -423,6 +423,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
         try ModelKeys.save("test-openai-key", for: .openai, storage: storage.storage)
 
         let center = NotificationCenter()
+        let time = FakeTime()
         let sessionAdapter = E2EAudioSessionAdapter()
         let engineAdapter = E2EAudioEngineAdapter()
         let recognizer = E2ESystemRecognizer()
@@ -431,6 +432,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
             clearTap: { _, _, _ in .clear },
             phoneTool: { _, _, _ in ("ok", false, nil) },
             readyCue: {},
+            time: time.clock,
             storage: storage.storage,
             fastVoiceAudioFactory: {
                 FastVoiceAudio(
@@ -456,7 +458,8 @@ final class FastVoiceEndToEndTests: XCTestCase {
         XCTAssertTrue(voice.isOn)
         XCTAssertTrue(sessionAdapter.active)
 
-        // External video/music begins: Fast Voice yields immediately and ends cleanly.
+        // Persistent external video/music begins: Fast Voice suspends mic immediately and ends cleanly after grace.
+        sessionAdapter.sessionState = .init(isOtherAudioPlaying: true, secondaryAudioShouldBeSilencedHint: true)
         center.post(
             name: AVAudioSession.silenceSecondaryAudioHintNotification,
             object: nil,
@@ -465,11 +468,13 @@ final class FastVoiceEndToEndTests: XCTestCase {
                     AVAudioSession.SilenceSecondaryAudioHintType.begin.rawValue,
             ]
         )
-        try await Task.sleep(for: .milliseconds(50))
+        await waitForCondition { !sessionAdapter.active && recognizer.cancelled }
 
-        XCTAssertFalse(voice.isOn)
         XCTAssertFalse(sessionAdapter.active)
         XCTAssertTrue(recognizer.cancelled)
+        await time.advance(12)
+        await waitForCondition { !voice.isOn }
+        XCTAssertFalse(voice.isOn)
     }
 
     @MainActor
@@ -2858,6 +2863,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
             try ModelKeys.save("test-deepseek-key", for: .deepseek, storage: storage.storage)
 
             let center = NotificationCenter()
+            let time = FakeTime()
             let sessionAdapter = E2EAudioSessionAdapter()
             let engineAdapter = E2EAudioEngineAdapter()
             var recognizers: [E2ESystemRecognizer] = []
@@ -2876,6 +2882,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
                     )
                 },
                 readyCue: {},
+                time: time.clock,
                 storage: storage.storage,
                 fastVoiceAudioFactory: {
                     FastVoiceAudio(
@@ -2904,6 +2911,8 @@ final class FastVoiceEndToEndTests: XCTestCase {
             XCTAssertTrue(sessionAdapter.active)
             XCTAssertFalse(recognizers[1].cancelled)
 
+            // Persistent external media begins during standby: suspends mic immediately, then closes once grace expires.
+            sessionAdapter.sessionState = .init(isOtherAudioPlaying: true, secondaryAudioShouldBeSilencedHint: true)
             center.post(
                 name: AVAudioSession.silenceSecondaryAudioHintNotification,
                 object: nil,
@@ -2912,13 +2921,16 @@ final class FastVoiceEndToEndTests: XCTestCase {
                         AVAudioSession.SilenceSecondaryAudioHintType.begin.rawValue,
                 ]
             )
-            await waitForCondition { !voice.isOn }
-
-            XCTAssertFalse(voice.isOn)
+            await waitForCondition { !sessionAdapter.active && recognizers[1].cancelled }
             XCTAssertFalse(sessionAdapter.active)
             XCTAssertTrue(recognizers[1].cancelled)
 
-            // Secondary audio hint .end must never reclaim the microphone.
+            await time.advance(12)
+            await waitForCondition { !voice.isOn }
+            XCTAssertFalse(voice.isOn)
+
+            // Secondary audio hint .end after the session closed must never reclaim the microphone.
+            sessionAdapter.sessionState = .idle
             center.post(
                 name: AVAudioSession.silenceSecondaryAudioHintNotification,
                 object: nil,
@@ -2932,6 +2944,99 @@ final class FastVoiceEndToEndTests: XCTestCase {
             XCTAssertFalse(voice.isOn)
             XCTAssertFalse(sessionAdapter.active)
             XCTAssertEqual(sessionAdapter.configureCount, 1)
+        }
+
+        // Case C: transient interruption during Fast Voice standby recovers seamlessly and handles Turn 2.
+        do {
+            let storage = try IsolatedTestStorage(prefix: "fast-voice-transient-standby")
+            defer { try? storage.tearDown() }
+            FastVoiceSettings.setEnabled(true, in: storage.storage)
+            ModelKeys.choose(.deepseek, model: "deepseek-flash", in: storage.storage)
+            try ModelKeys.save("test-deepseek-key", for: .deepseek, storage: storage.storage)
+
+            let center = NotificationCenter()
+            let time = FakeTime()
+            let sessionAdapter = E2EAudioSessionAdapter()
+            let engineAdapter = E2EAudioEngineAdapter()
+            var recognizers: [E2ESystemRecognizer] = []
+            var launchedCount = 0
+
+            let voice = VoiceModel(
+                clearTap: { _, _, _ in .clear },
+                phoneTool: { _, _, _ in ("ok", false, nil) },
+                fastVoicePhoneToolResult: { _, _, _ in
+                    launchedCount += 1
+                    return VoicePhoneResult(
+                        text: "app: Calculator (com.apple.calculator)\ndid: launch com.apple.calculator",
+                        failed: false,
+                        screen: nil,
+                        readApp: "com.apple.calculator",
+                        actionFinishedAt: Date(),
+                        actionFinishedUptime: 10.1
+                    )
+                },
+                readyCue: {},
+                time: time.clock,
+                storage: storage.storage,
+                fastVoiceAudioFactory: {
+                    FastVoiceAudio(
+                        sessionAdapter: sessionAdapter,
+                        engineAdapter: engineAdapter,
+                        notificationCenter: center,
+                        zeroInputWatchEnabled: false
+                    )
+                },
+                fastVoiceTranscriberFactory: { apiKey, onPartial, onFinal, onError in
+                    let recognizer = E2ESystemRecognizer()
+                    recognizers.append(recognizer)
+                    return FastVoiceTranscriber(
+                        apiKey: apiKey,
+                        systemRecognizerFactory: { recognizer },
+                        onPartial: onPartial,
+                        onFinal: onFinal,
+                        onError: onError
+                    )
+                }
+            )
+            defer { voice.stop() }
+
+            _ = await voice.start(microphone: true)
+            recognizers[0].emit("Open Calculator", isFinal: true)
+            await waitForCondition { recognizers.count == 2 && voice.fastVoiceStatus == .listening }
+            XCTAssertEqual(launchedCount, 1)
+
+            // Transient chime begins and ends 2 seconds later.
+            sessionAdapter.sessionState = .init(isOtherAudioPlaying: true, secondaryAudioShouldBeSilencedHint: true)
+            center.post(
+                name: AVAudioSession.interruptionNotification,
+                object: nil,
+                userInfo: [
+                    AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue,
+                    AVAudioSessionInterruptionReasonKey: AVAudioSession.InterruptionReason.default.rawValue,
+                ]
+            )
+            await waitForCondition { !sessionAdapter.active && !engineAdapter.running }
+            XCTAssertTrue(voice.isOn, "Transient interruption during Fast Voice standby must suspend instead of killing the session immediately")
+
+            await time.advance(2)
+            sessionAdapter.sessionState = .idle
+            center.post(
+                name: AVAudioSession.interruptionNotification,
+                object: nil,
+                userInfo: [
+                    AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                    AVAudioSessionInterruptionOptionKey: UInt(0),
+                ]
+            )
+            await waitForCondition { sessionAdapter.active && engineAdapter.running && recognizers.count == 3 }
+            XCTAssertTrue(voice.isOn)
+            XCTAssertEqual(voice.fastVoiceStatus, .listening)
+            XCTAssertEqual(sessionAdapter.configureCount, 2)
+
+            // Turn 2 runs cleanly on the recovered recognizer.
+            recognizers[2].emit("Open Calculator", isFinal: true)
+            await waitForCondition { launchedCount == 2 }
+            XCTAssertEqual(launchedCount, 2)
         }
     }
 
@@ -3135,6 +3240,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
             let gate = try XCTUnwrap(tapGate)
             let opCancel = try XCTUnwrap(tapCancel)
 
+            sessionAdapter.sessionState = .init(isOtherAudioPlaying: true, secondaryAudioShouldBeSilencedHint: true)
             center.post(
                 name: AVAudioSession.silenceSecondaryAudioHintNotification,
                 object: nil,

@@ -7,6 +7,9 @@ import WebRTC
 /// Common opening-capture lifecycle shared by WebRTC VPIO capture and WebSocket 16 kHz PCM capture.
 protocol OpeningAudioController: AnyObject, Sendable {
     var bufferedDuration: Duration { get }
+    /// Duration of opening audio still queued or already handed off to the transport without
+    /// remote confirmation (transcript, reply, or phone action).
+    var unconfirmedOpeningDuration: Duration { get }
     @MainActor func setBackgroundRecordingGrant(_ grant: BackgroundRecordingGrant?)
     @MainActor func clearBackgroundRecordingGrant(token: UUID)
     @MainActor func ensureRunning() -> Bool
@@ -214,6 +217,24 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, OpeningAudioController,
     var isPlaying: Bool { lock.withLock { playing } }
     var bufferedDuration: Duration {
         lock.withLock { .seconds(Double(queued.count - readIndex) / Self.sampleRate) }
+    }
+    var unconfirmedOpeningDuration: Duration {
+        lock.withLock {
+            switch state {
+            case .buffering:
+                return .seconds(Double(queued.count - readIndex) / Self.sampleRate)
+            case .sending:
+                let remainingQueued = queued.count - readIndex
+                guard !openingConfirmed, !remoteReplied, !phoneActionStarted,
+                      lastNonZeroOpeningFrame > 0, confirmedFrames < lastNonZeroOpeningFrame else {
+                    return .seconds(Double(remainingQueued) / Self.sampleRate)
+                }
+                let unconfirmedDelivered = max(0, min(deliveredFrames, openingEndFrame) - confirmedFrames)
+                return .seconds(Double(remainingQueued + unconfirmedDelivered) / Self.sampleRate)
+            case .waitingForOwner, .readyForDictation, .stopped:
+                return .zero
+            }
+        }
     }
     var bufferedFrameCount: Int {
         lock.withLock { queued.count - readIndex }
@@ -550,6 +571,44 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, OpeningAudioController,
         Self.finishWaiters(waiters, with: .stopped)
         stopAudioUnit()
         releaseAudioSessionActivations()
+    }
+
+    /// Suspends the VPIO audio unit and releases the audio session for a transient interruption
+    /// without discarding the active `.sending` WebRTC device delegate.
+    @MainActor func suspendForInterruption() {
+        let isStopped = lock.withLock { state.isStopped }
+        guard !isStopped else { return }
+        releaseForExternalAudio()
+    }
+
+    /// Reactivates `RTCAudioSession` and restarts VPIO after a transient audio interruption
+    /// while this audio device still serves an active voice session.
+    @MainActor func resumeFromInterruption() -> Bool {
+        let isStopped = lock.withLock { state.isStopped }
+        guard !isStopped else { return false }
+        guard !isExternalAudioActive() else { return false }
+        if !interruptedByExternalAudio, let unit = audioUnit,
+           queryAudioUnitRunState(unit) == .running, RTCAudioSession.sharedInstance().isActive {
+            return true
+        }
+        interruptedByExternalAudio = false
+        stopAudioUnit()
+        do {
+            try VoiceLink.activateAudioSession(configure: true)
+            audioSessionActivations += 1
+            try configureAndStartAudioUnit()
+            Self.logVoice("opening audio unit resumed after transient interruption")
+            let currentDelegate = lock.withLock { delegate }
+            currentDelegate?.dispatchAsync {
+                currentDelegate?.notifyAudioInputInterrupted()
+                currentDelegate?.notifyAudioOutputInterrupted()
+            }
+            return true
+        } catch {
+            interruptedByExternalAudio = true
+            Self.logVoice("opening audio unit resume failed after transient interruption: \(error.localizedDescription)")
+            return false
+        }
     }
 
     @MainActor private func handleInputMuteStateChanged() {

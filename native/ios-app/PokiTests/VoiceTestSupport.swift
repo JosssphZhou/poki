@@ -214,6 +214,9 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
     private(set) var remoteVolume = 1.0
     @MainActor var remoteSpeech = false
     @MainActor var remoteSpeechSampleOverride: RemoteSpeechSample?
+    @MainActor private(set) var suspendedAudioCapture = false
+    @MainActor private(set) var resumeAudioCaptureCount = 0
+    @MainActor var failResumeAudioCapture = false
     @MainActor private(set) var releasedAudioCapture = false
     @MainActor var failNetworkPath = false
     var failSend = false
@@ -283,7 +286,23 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
             return remoteSpeech ? .active(freshMedia: true) : .quiet
         }
     }
-    @MainActor func releaseAudioCapture() { releasedAudioCapture = true }
+    @MainActor func suspendAudioCapture() {
+        suspendedAudioCapture = true
+        attachedOpeningCapture?.audio.suspendForInterruption()
+    }
+    @MainActor func resumeAudioCapture() -> Bool {
+        guard !closed, !releasedAudioCapture, !failResumeAudioCapture else { return false }
+        if let capture = attachedOpeningCapture, !capture.audio.resumeFromInterruption() {
+            return false
+        }
+        suspendedAudioCapture = false
+        resumeAudioCaptureCount += 1
+        return true
+    }
+    @MainActor func releaseAudioCapture() {
+        suspendedAudioCapture = false
+        releasedAudioCapture = true
+    }
     func diagnose(_ write: @escaping @MainActor (String) -> Void) {}
 
     @MainActor func close() {
@@ -823,6 +842,7 @@ final class VoiceHarness {
         recentAppAudio: @escaping @MainActor () async -> AppAudioContext? = { nil },
         codex: (any SubscriptionVoice)? = nil, storage: PokiStorage, setDefaultBridge: Bool = true,
         audioNotificationCenter: NotificationCenter = .default,
+        isExternalAudioActive: (@MainActor () -> Bool)? = nil,
         clearTap: @escaping @MainActor (String, String?, String?) async -> TapClearance = { _, _, _ in .clear },
         phoneTool: @escaping @MainActor (String, String) async -> PhoneAnswer = { _, _ in ("", false, nil) }
     ) {
@@ -843,7 +863,8 @@ final class VoiceHarness {
             connection: { onEvent, onClosed in let link = made(); link.onEvent = onEvent; link.onClosed = onClosed; return link },
             time: time.clock, monotonicUptime: uptime, openingSpeech: openingAudio?.speech ?? .system,
             recentAppAudio: recentAppAudio, codex: codex, storage: storage,
-            audioNotificationCenter: audioNotificationCenter
+            audioNotificationCenter: audioNotificationCenter,
+            isExternalAudioActive: isExternalAudioActive
         )
         made = { [unowned self] in
             let link = FakeConnection()
@@ -888,10 +909,11 @@ final class VoiceHarness {
 
     @MainActor func assertQuietNoStallThenIdle(stallMessage: String, idleMessage: String,
                                                file: StaticString = #filePath, line: UInt = #line) async {
-        XCTAssertFalse(voice.isOn, idleMessage, file: file, line: line)
+        await time.advance(30)
+        XCTAssertTrue(voice.isOn, stallMessage, file: file, line: line)
         XCTAssertFalse(voice.lines.contains { $0.text.contains("The server did not answer") }, stallMessage, file: file, line: line)
         await time.advance(30)
-        XCTAssertFalse(voice.lines.contains { $0.text.contains("The server did not answer") }, stallMessage, file: file, line: line)
+        XCTAssertFalse(voice.isOn, idleMessage, file: file, line: line)
     }
 }
 

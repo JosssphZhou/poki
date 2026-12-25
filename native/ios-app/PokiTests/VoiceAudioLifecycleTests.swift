@@ -196,9 +196,9 @@ final class VoiceAudioLifecycleTests: XCTestCase {
 
             link.remoteSpeechSampleOverride = .stale
             await h.time.advance(0.2)
-            XCTAssertFalse(h.voice.isOn, "Stale remote audio level must end playback and release the background session immediately")
-            XCTAssertTrue(link.closed)
-            XCTAssertEqual(h.microphone, [true, false])
+            XCTAssertEqual(h.voice.phase, .listening, "Stale remote audio level must exit .speaking instead of staying stuck")
+            XCTAssertTrue(h.voice.isOn, "Session remains open during unified background follow-up grace window")
+            await h.assertEndsInBackground(after: 60)
         }
     }
 
@@ -225,9 +225,10 @@ final class VoiceAudioLifecycleTests: XCTestCase {
             // Backend finishes while the old remote audio level stays stuck high (simulating missing playback-end signal).
             codex.notify("poki/backend/turnCompleted", ["status": "completed", "hasSpeech": true])
             await h.time.advance(7)
-            XCTAssertFalse(h.voice.isOn, "Independent completion guard must force-end stuck pre-completion playback well before 95s")
-            XCTAssertTrue(link.closed)
-            XCTAssertEqual(h.microphone, [true, false])
+            XCTAssertEqual(h.voice.phase, .listening, "Independent completion guard must force-end stuck pre-completion playback well before 95s")
+            XCTAssertTrue(h.voice.isOn, "Background follow-up grace window remains open after forced playback end")
+            link.remoteSpeechSampleOverride = .stale
+            await h.assertEndsInBackground(after: 60)
         }
 
         // Case B: Backend completes with hasSpeech == false while playback level stays stuck high -> force stop in ~2s.
@@ -243,13 +244,14 @@ final class VoiceAudioLifecycleTests: XCTestCase {
             await h.startRemoteSpeech()
             codex.notify("poki/backend/turnCompleted", ["status": "completed", "hasSpeech": false])
             await h.time.advance(2.5)
-            XCTAssertFalse(h.voice.isOn, "Completed turn with no final speech must force-clear stuck playback and release microphone")
-            XCTAssertTrue(link.closed)
-            XCTAssertEqual(h.microphone, [true, false])
+            XCTAssertEqual(h.voice.phase, .listening, "Completed turn with no final speech must force-clear stuck playback")
+            XCTAssertTrue(h.voice.isOn, "Background follow-up grace window remains open after playback clears")
+            link.remoteSpeechSampleOverride = .stale
+            await h.assertEndsInBackground(after: 60)
         }
 
         // Case C: Non-Live Realtime response.done arrives without output_audio_buffer.stopped:
-        // active fresh speech is never cut off early, and once audio stops/stalls the fallback closes cleanly.
+        // active fresh speech is never cut off early, and once audio stops/stalls the fallback exits .speaking cleanly.
         let isolated = try IsolatedTestStorage(prefix: "voice-realtime-missing-stop")
         defer { try? isolated.tearDown() }
         let h = VoiceHarness(storage: isolated.storage)
@@ -268,9 +270,9 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         XCTAssertTrue(h.voice.isOn, "Active fresh Realtime speech after response.done must not be cut off early")
         h.link.remoteSpeechSampleOverride = .stale
         await h.time.advance(2.5)
-        XCTAssertFalse(h.voice.isOn, "Missing output_audio_buffer.stopped after speech stops must force-close in background instead of stalling")
-        XCTAssertTrue(h.link.closed)
-        XCTAssertEqual(h.microphone, [true, false])
+        XCTAssertEqual(h.voice.phase, .listening, "Missing output_audio_buffer.stopped after speech stops must force-exit .speaking instead of stalling")
+        XCTAssertTrue(h.voice.isOn)
+        await h.assertEndsInBackground(after: 60)
     }
 
     func testBackgroundLiveOpeningSpeechSurvivesUntilDelegationAndPlaybackFinish() async throws {
@@ -284,9 +286,11 @@ final class VoiceAudioLifecycleTests: XCTestCase {
             await h.time.advance(2)
             if sendsSpeechStart {
                 h.link.play(["type": "input_audio_buffer.speech_started", "item_id": "first"])
+                XCTAssertEqual(h.voice.phase, .hearing)
                 XCTAssertTrue(h.voice.isOn)
             }
             h.link.playLiveTranscript("Open", startMS: 0, endMS: 300, itemID: "first")
+            XCTAssertEqual(h.voice.phase, .hearing)
             XCTAssertTrue(h.voice.isOn)
             h.link.playLiveTranscript(" Settings", startMS: 300, endMS: 900, itemID: "first")
             await h.time.advance(16)
@@ -296,8 +300,9 @@ final class VoiceAudioLifecycleTests: XCTestCase {
             await h.startRemoteSpeech()
             XCTAssertEqual(h.voice.phase, .speaking)
             await h.stopRemoteSpeech()
-            XCTAssertFalse(h.voice.isOn)
-            XCTAssertEqual(h.microphone, [true, false])
+            XCTAssertEqual(h.voice.phase, .listening)
+            XCTAssertTrue(h.voice.isOn, "Completed background Live turn must stay open for follow-up grace window")
+            await h.assertEndsInBackground(after: 60, checkClosed: false)
         }
     }
 
@@ -316,20 +321,16 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         XCTAssertEqual(h.microphone, [true, false])
     }
 
-    func testBackgroundCompletedTurnEndsImmediatelyWhileInitialCaptureAndLiveCloseBehaveCleanly() async throws {
-        let isolated = try IsolatedTestStorage(prefix: "voice-bg-immediate")
+    func testBackgroundFollowUpGraceAndLiveCloseBehaveCleanly() async throws {
+        let isolated = try IsolatedTestStorage(prefix: "voice-bg-followup")
         defer { try? isolated.tearDown() }
 
-        // 1. Fresh background session preserves its initial listen window, then closes on timeout if nobody speaks.
+        // 1. Fresh background session preserves the unified 60s follow-up window, then closes on timeout if nobody speaks.
         let initial = VoiceHarness(storage: isolated.storage)
         defer { initial.voice.stop(); initial.enterForeground() }
         initial.enterBackground()
         await initial.talk()
-        await initial.time.advance(14)
-        XCTAssertTrue(initial.voice.isOn, "Freshly background-started voice must stay open during the initial utterance window")
-        await initial.time.advance(1)
-        XCTAssertFalse(initial.voice.isOn, "Silent background initial session must close once the initial window expires")
-        XCTAssertEqual(initial.microphone, [true, false])
+        await initial.assertEndsInBackground(after: 60)
         initial.enterForeground()
 
         // 2. OpenAI Live stop() releases audio capture and microphone immediately (no 3s hold),
@@ -357,8 +358,14 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         defer { try? isolated.tearDown() }
         let center = NotificationCenter()
 
-        // 1. Built-in mic mute interruption does not kill an active voice session; real external interruption releases immediately.
-        let h = VoiceHarness(storage: isolated.storage, audioNotificationCenter: center)
+        // 1. Built-in mic mute interruption does not kill an active voice session; persistent external media suspends
+        // audio immediately and ends the idle session once persistence grace expires without reclaiming.
+        var externalActive = false
+        let h = VoiceHarness(
+            storage: isolated.storage,
+            audioNotificationCenter: center,
+            isExternalAudioActive: { externalActive }
+        )
         defer { h.voice.stop(); h.enterForeground() }
         await h.talk()
         let logCapture = VoiceLogCapture("external-media")
@@ -384,6 +391,7 @@ final class VoiceAudioLifecycleTests: XCTestCase {
             $0.contains("reason=oldDeviceUnavailable") && $0.contains("cat=") && $0.contains("in=[") && $0.contains("out=[")
         })
 
+        externalActive = true
         center.post(
             name: AVAudioSession.interruptionNotification,
             object: nil,
@@ -392,23 +400,30 @@ final class VoiceAudioLifecycleTests: XCTestCase {
                 AVAudioSessionInterruptionReasonKey: AVAudioSession.InterruptionReason.default.rawValue,
             ]
         )
-        XCTAssertFalse(h.voice.isOn, "External audio interruption must end the session and release microphone immediately")
-        XCTAssertTrue(h.link.closed)
-        XCTAssertEqual(h.microphone, [true, false])
+        XCTAssertTrue(h.link.suspendedAudioCapture, "External audio interruption must suspend capture immediately")
+        XCTAssertEqual(h.microphone, [true, false], "External audio interruption must release microphone hold immediately")
 
-        // Interruption end without .shouldResume must not reclaim the session.
+        // Interruption end while external media is still active must not reclaim the session.
         center.post(
             name: AVAudioSession.interruptionNotification,
             object: nil,
             userInfo: [
                 AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
-                AVAudioSessionInterruptionOptionKey: UInt(0),
+                AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
             ]
         )
-        XCTAssertFalse(h.voice.isOn)
+        XCTAssertEqual(h.link.resumeAudioCaptureCount, 0, "Must not reclaim audio while external media is still playing")
+        await h.time.advance(12)
+        XCTAssertFalse(h.voice.isOn, "Persistent external audio must end the idle session cleanly after grace expires")
+        XCTAssertTrue(h.link.closed)
+        XCTAssertEqual(h.microphone, [true, false])
 
-        // 2. Secondary audio silence hint (.begin) also yields the session immediately.
-        let h2 = VoiceHarness(storage: isolated.storage, audioNotificationCenter: center)
+        // 2. Persistent secondary audio silence hint (.begin) also suspends immediately and closes after grace.
+        let h2 = VoiceHarness(
+            storage: isolated.storage,
+            audioNotificationCenter: center,
+            isExternalAudioActive: { externalActive }
+        )
         defer { h2.voice.stop(); h2.enterForeground() }
         await h2.talk()
         center.post(
@@ -416,17 +431,20 @@ final class VoiceAudioLifecycleTests: XCTestCase {
             object: nil,
             userInfo: [AVAudioSessionSilenceSecondaryAudioHintTypeKey: AVAudioSession.SilenceSecondaryAudioHintType.begin.rawValue]
         )
-        XCTAssertFalse(h2.voice.isOn, "silenceSecondaryAudioHint(.begin) must release the voice session for external media")
+        XCTAssertTrue(h2.link.suspendedAudioCapture)
+        XCTAssertEqual(h2.microphone, [true, false])
+        await h2.time.advance(12)
+        XCTAssertFalse(h2.voice.isOn, "Persistent silenceSecondaryAudioHint(.begin) must release the voice session for external media")
         XCTAssertTrue(h2.link.closed)
         XCTAssertEqual(h2.microphone, [true, false])
 
         // 3. OpeningVoiceAudio: inputMuteStateChange wakes liveInputWaiters immediately with .skippedMuted,
-        // and interruptionBegan -> interruptionEnded(options: 0) does not reclaim VPIO or RTCAudioSession.
+        // and interruptionBegan -> interruptionEnded(options: 0) does not reclaim VPIO or RTCAudioSession while buffering.
         let openingCenter = NotificationCenter()
         let sleepControl = ControllableSleep()
         defer { sleepControl.releaseAll() }
         var muted = false
-        var externalActive = false
+        var openingExternalActive = false
         let lifecycleEvents = TestEventQueue<OpeningAudioRecoveryPolicy.RestartTrigger>()
         let opening = OpeningVoiceAudio(
             session: 1,
@@ -436,7 +454,13 @@ final class VoiceAudioLifecycleTests: XCTestCase {
             sleep: { try await sleepControl.sleep($0) },
             isInputMuted: { muted },
             isInBackground: { false },
-            isExternalAudioActive: { externalActive },
+            isExternalAudioActive: { openingExternalActive },
+            renderAudioUnitInput: { _, _, _, _, _, frames, bufferList in
+                if let data = bufferList.pointee.mBuffers.mData?.assumingMemoryBound(to: Int16.self) {
+                    data.update(repeating: 0, count: Int(frames))
+                }
+                return noErr
+            },
             onLifecycleHandled: { lifecycleEvents.push($0) }
         )
         try opening.startCapture()
@@ -452,7 +476,7 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         XCTAssertEqual(muteOutcome, .skippedMuted, "inputMuteStateChangeNotification must wake blocked liveInputWaiters immediately")
         muted = false
 
-        externalActive = true
+        openingExternalActive = true
         openingCenter.post(
             name: AVAudioSession.interruptionNotification,
             object: nil,
@@ -476,7 +500,7 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         XCTAssertFalse(RTCAudioSession.sharedInstance().isActive)
 
         // Media services reset and ensureRunning after yielding must also stay released even after external audio stops.
-        externalActive = false
+        openingExternalActive = false
         openingCenter.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
         let resetHandled = await lifecycleEvents.next(timeout: .seconds(5), description: "media services reset while yielded")
         XCTAssertEqual(resetHandled, .mediaServicesReset)
@@ -699,6 +723,7 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         let executor = ControllableVoiceTaskExecutor()
         var mic: [Bool] = []
         var activeLink: FakeConnection?
+        var externalAudioActive = false
 
         let voice = VoiceModel(
             clearTap: { _, _, _ in .clear },
@@ -716,7 +741,8 @@ final class VoiceAudioLifecycleTests: XCTestCase {
             recentAppAudio: { nil },
             localExecutor: executor,
             storage: isolated.storage,
-            audioNotificationCenter: center
+            audioNotificationCenter: center,
+            isExternalAudioActive: { externalAudioActive }
         )
         defer {
             executor.release.signal()
@@ -736,8 +762,10 @@ final class VoiceAudioLifecycleTests: XCTestCase {
 
         if switchMode {
             voice.selectMode(fast: true)
+            XCTAssertTrue(link.releasedAudioCapture, "Switching mode must permanently release capture while preserving a running task")
         } else {
-            // External media interrupts while the Gemini task is actively executing.
+            // Persistent external media interrupts while the Gemini task is actively executing.
+            externalAudioActive = true
             center.post(
                 name: AVAudioSession.interruptionNotification,
                 object: nil,
@@ -746,15 +774,15 @@ final class VoiceAudioLifecycleTests: XCTestCase {
                     AVAudioSessionInterruptionReasonKey: AVAudioSession.InterruptionReason.default.rawValue,
                 ]
             )
-            // A follow-up secondary-audio hint after mic is already yielded must also not disturb the running task.
+            // A follow-up secondary-audio hint after mic is already suspended must also not disturb the running task.
             center.post(
                 name: AVAudioSession.silenceSecondaryAudioHintNotification,
                 object: nil,
                 userInfo: [AVAudioSessionSilenceSecondaryAudioHintTypeKey: AVAudioSession.SilenceSecondaryAudioHintType.begin.rawValue]
             )
+            XCTAssertTrue(link.suspendedAudioCapture, "External media interruption must suspend capture immediately while preserving a running task")
         }
 
-        XCTAssertTrue(link.releasedAudioCapture, "Yielding audio must release capture immediately even while preserving a running task")
         XCTAssertEqual(link.remoteVolume, 0, "Yielding audio must mute remote voice playback immediately")
         XCTAssertEqual(mic, [true, false], "Yielding audio must release microphone hold immediately")
         XCTAssertEqual(executor.cancelCount, 0, "Yielding audio must not cancel an actively running Gemini task")
@@ -763,7 +791,7 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         XCTAssertEqual(voice.phase, .thinking)
         XCTAssertFalse(link.closed, "Session stays open silently until the preserved task finishes")
 
-        // Let the preserved Gemini task finish cleanly.
+        // Let the preserved Gemini task finish cleanly while external media remains active (or after mode switch).
         executor.release.signal()
         await waitForCondition(timeout: 5) { voice.calls.first?.state == .done && !voice.isOn }
         XCTAssertEqual(voice.calls.first?.state, .done, "Preserved Gemini task must complete as .done after audio yield")
@@ -807,5 +835,375 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         XCTAssertEqual(tracker.evaluate(nil, at: 1.4), .quiet)
         XCTAssertEqual(tracker.evaluate(sample(packets: 10, timestamp: 2_000_000), at: 2), .stale)
         XCTAssertEqual(tracker.evaluate(sample(packets: 11, timestamp: 3_000_000), at: 3), .active(freshMedia: true))
+    }
+
+    func testBackgroundVoicePreservesUnifiedFollowUpGraceAcrossTurnsAppSwitchesAndNoise() async throws {
+        // Pure state-machine checks for VoiceBackgroundIdlePolicy.
+        XCTAssertEqual(VoiceBackgroundIdlePolicy.evaluate(.foreground), .keepOpen)
+        XCTAssertEqual(VoiceBackgroundIdlePolicy.evaluate(.active), .keepOpen)
+        XCTAssertEqual(
+            VoiceBackgroundIdlePolicy.evaluate(.idle(openingProtectionDuration: .zero)),
+            .closeAfter(delay: .seconds(60), reason: "nobody spoke in the background while idle")
+        )
+        XCTAssertEqual(
+            VoiceBackgroundIdlePolicy.evaluate(.idle(openingProtectionDuration: .milliseconds(3220))),
+            .closeAfter(delay: .milliseconds(63220), reason: "nobody spoke in the background while idle")
+        )
+        XCTAssertEqual(
+            VoiceBackgroundIdlePolicy.evaluate(.audioPermanentlyYielded),
+            .closeImmediately(reason: "running task completed after yielding audio")
+        )
+
+        // 1. Background-started Codex session (no foreground open_app/do) keeps 60s follow-up window after Turn 1 playback,
+        // survives noise/backchannel/empty transcripts, continues into Turn 2, and closes gracefully after 60s true idle.
+        try await withIsolatedChatGPTStorage { storage in
+            let codex = FakeSubscriptionVoice()
+            let h = VoiceHarness(codex: codex, storage: storage)
+            defer { h.voice.stop(); h.enterForeground() }
+            h.enterBackground()
+            await h.connect()
+
+            codex.userSaid("What is on my screen?")
+            await h.startRemoteSpeech()
+            await h.stopRemoteSpeech()
+            XCTAssertTrue(h.voice.isOn, "Background voice must not disconnect at 0ms when Turn 1 playback stops")
+            XCTAssertEqual(h.voice.phase, .listening)
+            XCTAssertEqual(h.microphone, [true])
+
+            // Noise, backchannel, and empty transcript in the background must not close the session immediately.
+            codex.notify("thread/realtime/transcript/delta", ["role": "user", "text": "[noise]"])
+            codex.notify("thread/realtime/transcript/done", ["role": "user", "text": "[noise]"])
+            XCTAssertTrue(h.voice.isOn, "Background noise transcript must not immediately disconnect")
+            codex.notify("thread/realtime/transcript/delta", ["role": "user", "text": ""])
+            codex.notify("thread/realtime/transcript/done", ["role": "user", "text": ""])
+            XCTAssertTrue(h.voice.isOn, "Empty background transcript must not immediately disconnect")
+            codex.notify("thread/realtime/transcript/done", ["role": "user", "text": "uh-huh"])
+            XCTAssertTrue(h.voice.isOn, "Background backchannel must not immediately disconnect")
+
+            // Follow-up Turn 2 at 45s into the grace window keeps the same session alive.
+            await h.time.advance(45)
+            XCTAssertTrue(h.voice.isOn)
+            codex.userSaid("Scroll down")
+            await h.startRemoteSpeech()
+            await h.stopRemoteSpeech()
+            XCTAssertTrue(h.voice.isOn)
+
+            // Once truly idle for 60s, the session closes gracefully and releases the microphone.
+            await h.assertEndsInBackground(after: 60)
+        }
+    }
+
+    func testOpeningAudioDrainBeforeRemoteConfirmationSurvivesImmediateBackgroundSwitch() async throws {
+        // 1. OpeningVoiceAudio keeps unconfirmedOpeningDuration intact even after queued frames drain in the first callback.
+        let probe = OpeningAudioProbe()
+        let audio = OpeningVoiceAudio(session: 1, playReadyChime: false, zeroInputRecoveryEnabled: false)
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000, channels: 1, interleaved: true))
+        let openingFrames = 154_560 // 3.22s at 48 kHz
+        let openingPCM = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(openingFrames)))
+        openingPCM.frameLength = AVAudioFrameCount(openingFrames)
+        let samples = try XCTUnwrap(openingPCM.int16ChannelData?[0])
+        for index in 0..<openingFrames { samples[index] = 1_200 }
+        audio.input(openingPCM, at: AVAudioTime(sampleTime: 0, atRate: 48_000))
+        XCTAssertEqual(audio.bufferedFrameCount, openingFrames)
+        XCTAssertGreaterThan(audio.unconfirmedOpeningDuration, .seconds(3.2))
+
+        _ = audio.initialize(with: probe)
+        _ = audio.initializeRecording()
+        _ = audio.startRecording()
+        XCTAssertTrue(audio.allowSending(session: 1))
+
+        // First callback after allowSending drains `queued` into WebRTC immediately.
+        let liveChunk = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480))
+        liveChunk.frameLength = 480
+        liveChunk.int16ChannelData?[0].initialize(repeating: 100, count: 480)
+        audio.input(liveChunk, at: AVAudioTime(sampleTime: AVAudioFramePosition(openingFrames), atRate: 48_000))
+        XCTAssertEqual(audio.bufferedDuration, .zero, "Queued buffer drains on the first callback")
+        XCTAssertGreaterThan(
+            audio.unconfirmedOpeningDuration,
+            .seconds(3.2),
+            "Unconfirmed opening duration must stay protected after queued frames drain until the server confirms"
+        )
+
+        audio.markRemoteReplied(session: 1)
+        XCTAssertEqual(audio.unconfirmedOpeningDuration, .zero)
+        _ = audio.stopCapture(session: 1)
+
+        // 2. SocketOpeningAudio maintains the same invariant across chunk drain until server confirmation.
+        let socketOpening = SocketOpeningAudio(session: 2, zeroInputRecoveryEnabled: false)
+        socketOpening.appendSamples([Int16](repeating: 900, count: 16_000)) // 1.0s at 16 kHz
+        XCTAssertTrue(socketOpening.allowSending(session: 2))
+        while socketOpening.dequeueChunk() != nil {}
+        XCTAssertEqual(socketOpening.bufferedDuration, .zero)
+        XCTAssertEqual(socketOpening.unconfirmedOpeningDuration, .seconds(1))
+        socketOpening.markRemoteReplied(session: 2)
+        XCTAssertEqual(socketOpening.unconfirmedOpeningDuration, .zero)
+        _ = socketOpening.stopCapture(session: 2)
+
+        // 3. End-to-end VoiceModel: start in foreground with opening capture, drain queued audio on connect,
+        // background 108ms later before server transcript arrives -> must stay open and deliver Turn 1.
+        try await withIsolatedChatGPTStorage { storage in
+            let openingProbe = OpeningAudioProbe()
+            let codex = FakeSubscriptionVoice()
+            let connectEntered = TestSignal()
+            let allowConnect = TestSignal()
+            codex.onPrepare = {
+                connectEntered.signal()
+                _ = await allowConnect.wait(timeout: .seconds(5), description: "allow codex connect after buffering")
+            }
+            let h = VoiceHarness(openingAudio: openingProbe, codex: codex, storage: storage)
+            defer { allowConnect.signal(); h.voice.stop(); h.enterForeground() }
+
+            let startTask = Task { @MainActor in
+                await h.voice.start(microphone: true, captureOpening: true)
+            }
+            let entered = await connectEntered.wait(timeout: .seconds(5), description: "codex start entered while buffering")
+            XCTAssertTrue(entered)
+            let capturedAudio = try XCTUnwrap(openingProbe.audio)
+            capturedAudio.input(openingPCM, at: AVAudioTime(sampleTime: 0, atRate: 48_000))
+            XCTAssertEqual(capturedAudio.bufferedFrameCount, openingFrames)
+            allowConnect.signal()
+            _ = await startTask.value
+            XCTAssertTrue(h.voice.isOn)
+
+            // Drain queued opening audio into WebRTC (bufferedDuration becomes zero while server hasn't confirmed).
+            capturedAudio.input(liveChunk, at: AVAudioTime(sampleTime: AVAudioFramePosition(openingFrames), atRate: 48_000))
+            XCTAssertEqual(capturedAudio.bufferedDuration, .zero)
+            XCTAssertGreaterThan(capturedAudio.unconfirmedOpeningDuration, .seconds(3.2))
+
+            // Switch to background 108ms after connect handoff: must NOT drop opening audio or close.
+            await h.time.advance(0.108)
+            h.enterBackground()
+            XCTAssertTrue(h.voice.isOn, "Backgrounding 108ms after opening audio drain must never drop the utterance or close")
+            XCTAssertFalse(h.link.closed)
+            XCTAssertEqual(h.microphone, [true])
+
+            // Server processes opening audio 2s later and completes Turn 1 cleanly.
+            await h.time.advance(2)
+            XCTAssertTrue(h.voice.isOn)
+            codex.userSaid("Check messages")
+            await h.startRemoteSpeech()
+            await h.stopRemoteSpeech()
+            XCTAssertTrue(h.voice.isOn)
+            await h.assertEndsInBackground(after: 60)
+        }
+    }
+
+    func testTransientAudioInterruptionRecoversStandardVoiceDuringRunningTaskAndStandby() async throws {
+        // Pure policy check: an active voice session recovers when external audio stops, even without .shouldResume
+        // and even in the background, while active external media still blocks reclaim.
+        XCTAssertEqual(
+            VoiceAudioInterruptionPolicy.onEnded(
+                hasOptionsKey: true,
+                shouldResume: false,
+                interruptedByExternalAudio: true,
+                otherAudioPlaying: false,
+                secondaryAudioSilenced: false,
+                inBackground: true,
+                hasActiveBackgroundGrant: false,
+                hasActiveVoiceSession: true
+            ),
+            .allowRecovery
+        )
+        XCTAssertEqual(
+            VoiceAudioInterruptionPolicy.onEnded(
+                hasOptionsKey: true,
+                shouldResume: true,
+                interruptedByExternalAudio: true,
+                otherAudioPlaying: true,
+                secondaryAudioSilenced: false,
+                inBackground: true,
+                hasActiveBackgroundGrant: false,
+                hasActiveVoiceSession: true
+            ),
+            .stayReleased(reason: "external audio is active")
+        )
+
+        // 1. Background Codex task hit by transient interruption (.began -> .ended without .shouldResume):
+        // recovers audio immediately without killing the session when the task completes.
+        try await withIsolatedChatGPTStorage { storage in
+            let center = NotificationCenter()
+            var externalAudio = false
+            let codex = FakeSubscriptionVoice()
+            let h = VoiceHarness(
+                codex: codex,
+                storage: storage,
+                audioNotificationCenter: center,
+                isExternalAudioActive: { externalAudio }
+            )
+            defer { h.voice.stop(); h.enterForeground() }
+            await h.connect()
+            h.enterBackground()
+            let link = try XCTUnwrap(h.links.last)
+
+            codex.userSaid("Check Moments")
+            codex.notify("poki/backend/turnStarted", [:])
+
+            externalAudio = true
+            center.post(
+                name: AVAudioSession.interruptionNotification,
+                object: nil,
+                userInfo: [
+                    AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue,
+                    AVAudioSessionInterruptionReasonKey: AVAudioSession.InterruptionReason.default.rawValue,
+                ]
+            )
+            XCTAssertTrue(link.suspendedAudioCapture)
+            XCTAssertFalse(link.releasedAudioCapture)
+            XCTAssertEqual(h.microphone, [true, false])
+            XCTAssertTrue(h.voice.isOn)
+
+            // Transient sound finishes and iOS posts .ended with options=0 (no .shouldResume).
+            externalAudio = false
+            center.post(
+                name: AVAudioSession.interruptionNotification,
+                object: nil,
+                userInfo: [
+                    AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                    AVAudioSessionInterruptionOptionKey: UInt(0),
+                ]
+            )
+            XCTAssertFalse(link.suspendedAudioCapture)
+            XCTAssertEqual(link.resumeAudioCaptureCount, 1)
+            XCTAssertEqual(link.remoteVolume, 1)
+            XCTAssertEqual(h.microphone, [true, false, true])
+
+            codex.notify("poki/backend/turnCompleted", ["status": "completed", "hasSpeech": false])
+            XCTAssertTrue(h.voice.isOn, "Recovered session must remain open after task completes instead of closing 1ms later")
+            XCTAssertFalse(link.closed)
+        }
+
+        // 2. Background Codex task hit by transient interruption where .ended never arrives,
+        // but external audio has stopped before task completion -> recovers automatically on task completion.
+        try await withIsolatedChatGPTStorage { storage in
+            let center = NotificationCenter()
+            var externalAudio = false
+            let codex = FakeSubscriptionVoice()
+            let h = VoiceHarness(
+                codex: codex,
+                storage: storage,
+                audioNotificationCenter: center,
+                isExternalAudioActive: { externalAudio }
+            )
+            defer { h.voice.stop(); h.enterForeground() }
+            await h.connect()
+            h.enterBackground()
+            let link = try XCTUnwrap(h.links.last)
+
+            codex.userSaid("Open chat")
+            codex.notify("poki/backend/turnStarted", [:])
+
+            externalAudio = true
+            center.post(
+                name: AVAudioSession.interruptionNotification,
+                object: nil,
+                userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+            )
+            XCTAssertTrue(link.suspendedAudioCapture)
+            XCTAssertEqual(h.microphone, [true, false])
+
+            // Brief sound ends quietly without delivering .ended; task finishes 18s later.
+            externalAudio = false
+            await h.time.advance(18)
+            codex.notify("poki/backend/turnCompleted", ["status": "completed", "hasSpeech": false])
+            XCTAssertTrue(h.voice.isOn, "Task completion after transient interruption clears must recover audio instead of disconnecting")
+            XCTAssertEqual(link.resumeAudioCaptureCount, 1)
+            XCTAssertEqual(h.microphone, [true, false, true])
+            await h.time.advance(59)
+            XCTAssertTrue(h.voice.isOn)
+            await h.time.advance(1)
+            XCTAssertFalse(h.voice.isOn)
+        }
+
+        // 3. Idle standby Standard Voice recovers seamlessly from a transient interruption (.began -> .ended).
+        let isolated = try IsolatedTestStorage(prefix: "voice-standby-transient-recovery")
+        defer { try? isolated.tearDown() }
+        let center = NotificationCenter()
+        var externalAudio = false
+        let h = VoiceHarness(
+            storage: isolated.storage,
+            audioNotificationCenter: center,
+            isExternalAudioActive: { externalAudio }
+        )
+        defer { h.voice.stop(); h.enterForeground() }
+        await h.talk()
+        h.enterBackground()
+
+        externalAudio = true
+        center.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+        )
+        XCTAssertTrue(h.voice.isOn)
+        XCTAssertTrue(h.link.suspendedAudioCapture)
+        XCTAssertEqual(h.microphone, [true, false])
+
+        await h.time.advance(2)
+        externalAudio = false
+        center.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+            ]
+        )
+        XCTAssertTrue(h.voice.isOn)
+        XCTAssertFalse(h.link.suspendedAudioCapture)
+        XCTAssertEqual(h.link.resumeAudioCaptureCount, 1)
+        XCTAssertEqual(h.microphone, [true, false, true])
+    }
+
+    func testBackgroundOpenAILiveSecondTurnAndForegroundToBackgroundSpeechStayProtected() async throws {
+        let isolated = try IsolatedTestStorage(prefix: "live-subsequent-turn-bg")
+        defer { try? isolated.tearDown() }
+
+        // 1. Start OpenAI Live in foreground, switch to background, then speak Turn 1 and Turn 2.
+        let h = VoiceHarness(storage: isolated.storage)
+        defer { h.voice.stop(immediately: true); h.enterForeground() }
+        await h.liveTalk()
+        h.enterBackground()
+        XCTAssertTrue(h.voice.isOn, "Backgrounding an OpenAI Live session must enter follow-up grace instead of closing at 0ms")
+
+        // Turn 1 after moving from foreground to background (with speech_started + delta).
+        h.link.play(["type": "input_audio_buffer.speech_started", "item_id": "turn-1"])
+        XCTAssertEqual(h.voice.phase, .hearing)
+        XCTAssertTrue(h.voice.isOn)
+        h.link.playLiveTranscript("Open", startMS: 0, endMS: 300, itemID: "turn-1")
+        h.link.playLiveTranscript(" Notes", startMS: 300, endMS: 700, itemID: "turn-1")
+        XCTAssertEqual(h.voice.phase, .hearing)
+        h.link.playDelegation("d1")
+        await h.startRemoteSpeech()
+        XCTAssertEqual(h.voice.phase, .speaking)
+        await h.stopRemoteSpeech()
+        XCTAssertEqual(h.voice.phase, .listening)
+        XCTAssertTrue(h.voice.isOn)
+
+        // Turn 2 in background (delta only, without speech_started): must enter .hearing and stay protected.
+        await h.time.advance(10)
+        h.link.playLiveTranscript("Create a note", startMS: 1200, endMS: 2000, itemID: "turn-2")
+        XCTAssertEqual(h.voice.phase, .hearing, "Second-turn OpenAI Live speech in background must enter protected .hearing state")
+        XCTAssertTrue(h.voice.isOn)
+        await h.time.advance(16)
+        XCTAssertTrue(h.voice.isOn)
+        h.link.playDelegation("d2")
+        await h.startRemoteSpeech()
+        XCTAssertEqual(h.voice.phase, .speaking)
+        await h.stopRemoteSpeech()
+        XCTAssertEqual(h.voice.phase, .listening)
+        XCTAssertTrue(h.voice.isOn)
+
+        // Turn 3 noise in background exits .hearing cleanly without stalling and preserves follow-up window.
+        h.link.play(["type": "input_audio_buffer.speech_started", "item_id": "turn-3-noise"])
+        XCTAssertEqual(h.voice.phase, .hearing)
+        h.link.playLiveTranscript("[noise]", startMS: 3000, endMS: 3200, itemID: "turn-3-noise")
+        XCTAssertEqual(h.voice.phase, .listening, "Noise transcript must exit .hearing cleanly")
+        XCTAssertTrue(h.voice.isOn)
+        await h.time.advance(35)
+        XCTAssertTrue(h.voice.isOn, "Noise turn must not trigger a 30s server stall error")
+        XCTAssertFalse(h.voice.lines.contains { $0.text.contains("The server did not answer") })
+        await h.time.advance(25)
+        XCTAssertFalse(h.voice.isOn, "Idle background Live session must still close cleanly after 60s")
+        XCTAssertEqual(h.microphone, [true, false])
     }
 }

@@ -14,6 +14,8 @@ protocol VoiceConnection: AnyObject, Sendable {
     @MainActor func ensureSocketOpeningCaptureRunning(_ capture: SocketOpeningAudio) -> Bool
     func hasRemoteSpeech() async -> Bool
     func remoteSpeechSample() async -> RemoteSpeechSample
+    @MainActor func suspendAudioCapture()
+    @MainActor func resumeAudioCapture() -> Bool
     @MainActor func releaseAudioCapture()
     var maxDataChannelMessageBytes: Int? { get }
     var screenImageBase64Limit: Int { get }
@@ -35,6 +37,8 @@ extension VoiceConnection {
     func remoteSpeechSample() async -> RemoteSpeechSample {
         await hasRemoteSpeech() ? .active(freshMedia: true) : .quiet
     }
+    @MainActor func suspendAudioCapture() { releaseAudioCapture() }
+    @MainActor func resumeAudioCapture() -> Bool { false }
     @MainActor func releaseAudioCapture() {}
     var maxDataChannelMessageBytes: Int? { nil }
     var screenImageBase64Limit: Int { VoiceScreen.base64Limit(forMaxMessageBytes: maxDataChannelMessageBytes) }
@@ -99,6 +103,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     private var volume = 1.0
     private var closing = false
     private var audioReleased = false
+    private var audioSuspended = false
     /// Until the connection is open, a failure is connect's to report (it may try again), not a loss.
     private var opened = false
     private var negotiatedMaxMessageBytes: Int?
@@ -428,9 +433,63 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     func setRemoteVolume(_ value: Double) {
         lock.withLock {
             volume = value
+            guard !audioSuspended, !audioReleased else {
+                remoteAudio?.source.volume = 0
+                remoteAudio?.isEnabled = false
+                return
+            }
             remoteAudio?.source.volume = value
             remoteAudio?.isEnabled = value > 0
         }
+    }
+
+    @MainActor
+    func suspendAudioCapture() {
+        localAudioTrack?.isEnabled = false
+        let pendingStats: [CheckedContinuation<RemoteSpeechSample, Never>] = lock.withLock {
+            audioSuspended = true
+            remoteAudio?.isEnabled = false
+            remoteAudio?.source.volume = 0
+            return cancelPendingStatsLocked()
+        }
+        for continuation in pendingStats {
+            continuation.resume(returning: .quiet)
+        }
+        openingCapture?.audio.suspendForInterruption()
+        guard holdsAudioSession else { return }
+        holdsAudioSession = false
+        diagnostics?("microphone track suspended")
+        Self.deactivateAudioSession { [weak self] in
+            self?.diagnostics?("audio session suspend release failed")
+        }
+    }
+
+    @MainActor
+    func resumeAudioCapture() -> Bool {
+        let state: (canResume: Bool, wasSuspended: Bool) = lock.withLock {
+            (!closing && !audioReleased, audioSuspended)
+        }
+        guard state.canResume else { return false }
+        guard state.wasSuspended else { return true }
+        if let openingCapture {
+            guard openingCapture.audio.resumeFromInterruption() else { return false }
+        } else if localAudioTrack != nil && !holdsAudioSession {
+            do {
+                try Self.activateAudioSession(configure: true)
+                holdsAudioSession = true
+            } catch {
+                diagnostics?("audio session resume failed: \(error.localizedDescription)")
+                return false
+            }
+        }
+        localAudioTrack?.isEnabled = true
+        lock.withLock {
+            audioSuspended = false
+            remoteAudio?.source.volume = volume
+            remoteAudio?.isEnabled = volume > 0
+        }
+        diagnostics?("microphone track resumed")
+        return true
     }
 
     @MainActor
@@ -443,6 +502,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         localAudioTrack = nil
         let pendingStats: [CheckedContinuation<RemoteSpeechSample, Never>] = lock.withLock {
             audioReleased = true
+            audioSuspended = false
             remoteAudio?.isEnabled = false
             remoteAudio?.source.volume = 0
             return cancelPendingStatsLocked()

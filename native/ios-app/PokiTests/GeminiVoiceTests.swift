@@ -374,6 +374,8 @@ private final class OpeningObservingSocketLink: VoiceConnection, @unchecked Send
     func setRemoteVolume(_ value: Double) { wrapped.setRemoteVolume(value) }
     func hasRemoteSpeech() async -> Bool { await wrapped.hasRemoteSpeech() }
     func remoteSpeechSample() async -> RemoteSpeechSample { await wrapped.remoteSpeechSample() }
+    @MainActor func suspendAudioCapture() { wrapped.suspendAudioCapture() }
+    @MainActor func resumeAudioCapture() -> Bool { wrapped.resumeAudioCapture() }
     @MainActor func releaseAudioCapture() { wrapped.releaseAudioCapture() }
     func diagnose(_ write: @escaping @MainActor (String) -> Void) { wrapped.diagnose(write) }
     func close() { wrapped.close() }

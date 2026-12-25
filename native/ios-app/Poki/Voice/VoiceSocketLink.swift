@@ -167,6 +167,25 @@ final class SocketOpeningAudio: NSObject, OpeningAudioController, @unchecked Sen
         lock.withLock { .seconds(Double(queued.count - readIndex) / Self.sampleRate) }
     }
 
+    var unconfirmedOpeningDuration: Duration {
+        lock.withLock {
+            switch state {
+            case .buffering:
+                return .seconds(Double(queued.count - readIndex) / Self.sampleRate)
+            case .sending:
+                let remainingQueued = queued.count - readIndex
+                guard !openingConfirmed, !remoteReplied, !phoneActionStarted,
+                      lastNonZeroOpeningFrame > 0, confirmedFrames < lastNonZeroOpeningFrame else {
+                    return .seconds(Double(remainingQueued) / Self.sampleRate)
+                }
+                let unconfirmedDelivered = max(0, min(deliveredFrames, openingEndFrame) - confirmedFrames)
+                return .seconds(Double(remainingQueued + unconfirmedDelivered) / Self.sampleRate)
+            case .waitingForOwner, .readyForDictation, .stopped:
+                return .zero
+            }
+        }
+    }
+
     var bufferedFrameCount: Int {
         lock.withLock { queued.count - readIndex }
     }
@@ -851,6 +870,45 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
 
     func remoteSpeechSample() async -> RemoteSpeechSample {
         await MainActor.run { playback.pendingBuffers > 0 ? .active(freshMedia: true) : .quiet }
+    }
+
+    @MainActor
+    func suspendAudioCapture() {
+        releaseAudioForInterruption(yieldToExternalMedia: false)
+    }
+
+    @MainActor
+    func resumeAudioCapture() -> Bool {
+        guard !closed, !yieldedToExternalMedia, !isExternalAudioActive() else { return false }
+        if audioStarted, !interruptedByAudioSession, engine.isRunning {
+            return true
+        }
+        interruptedByAudioSession = false
+        audioStarted = true
+        do {
+            let audio = AVAudioSession.sharedInstance()
+            if microphoneOn {
+                try Self.configureMicrophoneAudioSession(audio, deactivateFirst: false)
+                if !engine.inputNode.isVoiceProcessingEnabled {
+                    #if targetEnvironment(simulator)
+                    try? engine.inputNode.setVoiceProcessingEnabled(true)
+                    #else
+                    try engine.inputNode.setVoiceProcessingEnabled(true)
+                    #endif
+                }
+            } else {
+                try audio.setCategory(.playback, mode: .default)
+                try audio.setActive(true)
+            }
+            try runEngine()
+            player.volume = remoteVolume
+            return true
+        } catch {
+            interruptedByAudioSession = true
+            audioStarted = false
+            AppLog.shared.add("voice", "voice-socket audio resume failed after transient interruption: \(error.localizedDescription)")
+            return false
+        }
     }
 
     @MainActor

@@ -638,4 +638,74 @@ final class FastVoiceAudioTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(80))
         XCTAssertEqual(engine.startCount, 2)
     }
+
+    @MainActor
+    func testFastVoiceAudioRecoversAfterTransientInterruptionAndStaysReleasedWhileExternalMediaPlays() async throws {
+        let center = NotificationCenter()
+        let session = StubFastVoiceAudioSessionAdapter()
+        let engine = StubFastVoiceAudioEngineAdapter()
+        let audio = FastVoiceAudio(
+            sessionAdapter: session,
+            engineAdapter: engine,
+            notificationCenter: center,
+            zeroInputWatchEnabled: false,
+            isInputMuted: { false }
+        )
+
+        var events: [FastVoiceAudio.AudioLifecycleEvent] = []
+        audio.onAudioLifecycleEvent = { events.append($0) }
+        try audio.start { _ in }
+        defer { audio.stop() }
+        XCTAssertTrue(audio.isRunning)
+        XCTAssertEqual(session.configureCount, 1)
+
+        // Transient interruption begins while another app briefly takes audio.
+        session.sessionState = .init(isOtherAudioPlaying: true, secondaryAudioShouldBeSilencedHint: true)
+        center.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue,
+                AVAudioSessionInterruptionReasonKey: AVAudioSession.InterruptionReason.default.rawValue,
+            ]
+        )
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertFalse(audio.isRunning)
+        XCTAssertTrue(audio.isSuspendedForInterruption)
+        XCTAssertEqual(session.deactivateNotifyingOthersCount, 1)
+
+        // While external media is still active, .ended must NOT reclaim.
+        center.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+            ]
+        )
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertFalse(audio.isRunning)
+        XCTAssertTrue(audio.isSuspendedForInterruption)
+        XCTAssertEqual(session.configureCount, 1)
+
+        // Once external audio stops, .ended (even with options=0) recovers capture cleanly.
+        session.sessionState = .idle
+        center.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                AVAudioSessionInterruptionOptionKey: UInt(0),
+            ]
+        )
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(audio.isRunning)
+        XCTAssertFalse(audio.isSuspendedForInterruption)
+        XCTAssertEqual(session.configureCount, 2)
+        XCTAssertEqual(engine.startCount, 2)
+        XCTAssertTrue(events.contains {
+            if case .interruptionRecovered = $0 { return true }
+            return false
+        })
+    }
 }

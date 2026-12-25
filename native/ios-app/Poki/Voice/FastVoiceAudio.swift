@@ -412,11 +412,14 @@ final class FastVoiceAudio {
 
     enum AudioLifecycleEvent: Equatable, Sendable {
         case interruptionBegan(reason: String, sessionState: VoiceAudioSessionPolicy.SessionAudioState)
+        case interruptionRecovered(sessionState: VoiceAudioSessionPolicy.SessionAudioState)
+        case interruptionRecoveryFailed(sessionState: VoiceAudioSessionPolicy.SessionAudioState)
         case secondaryAudioSilencedBegan(sessionState: VoiceAudioSessionPolicy.SessionAudioState)
         case engineConfigurationChanged(restarted: Bool, sessionState: VoiceAudioSessionPolicy.SessionAudioState)
     }
 
     private(set) var isRunning = false
+    private(set) var isSuspendedForInterruption = false
     private(set) var hasObservedNonZeroInput = false
     private(set) var failureSnapshot: VoiceAudioSessionSnapshot?
     var onExternalMediaInterruption: (@MainActor () -> Void)?
@@ -560,11 +563,59 @@ final class FastVoiceAudio {
         recoveryTask = nil
         let wasRunning = isRunning
         isRunning = false
+        isSuspendedForInterruption = false
         generation &+= 1
         recentConfigRestarts.removeAll()
         pcmHandler = nil
         failureHandler = nil
         removeObservers()
+        engineAdapter.stop()
+        if wasRunning {
+            sessionAdapter.deactivateNotifyingOthers()
+        }
+        finishAllLiveInputWaiters(with: .stopped)
+    }
+
+    func currentSessionState() -> VoiceAudioSessionPolicy.SessionAudioState {
+        sessionAdapter.currentSessionState()
+    }
+
+    @discardableResult
+    func tryResumeAfterInterruption() -> Bool {
+        guard isSuspendedForInterruption, pcmHandler != nil else { return false }
+        let state = sessionAdapter.currentSessionState()
+        guard !state.isOtherAudioPlaying, !state.secondaryAudioShouldBeSilencedHint else { return false }
+        do {
+            if backgroundGrant != nil {
+                try sessionAdapter.configureForBackgroundCapture()
+            } else {
+                try sessionAdapter.configureForCapture()
+            }
+            try startEngine()
+            policy.reset()
+            isSuspendedForInterruption = false
+            isRunning = true
+            onAudioLifecycleEvent?(.interruptionRecovered(sessionState: state))
+            return true
+        } catch {
+            failureSnapshot = .current()
+            let notify = onAudioLifecycleEvent
+            stop()
+            notify?(.interruptionRecoveryFailed(sessionState: state))
+            return false
+        }
+    }
+
+    private func suspendForInterruption() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        let wasRunning = isRunning
+        isRunning = false
+        isSuspendedForInterruption = true
+        generation &+= 1
+        recentConfigRestarts.removeAll()
+        if let engineObserver { notificationCenter.removeObserver(engineObserver) }
+        engineObserver = nil
         engineAdapter.stop()
         if wasRunning {
             sessionAdapter.deactivateNotifyingOthers()
@@ -647,8 +698,9 @@ final class FastVoiceAudio {
                 let type = VoiceAudioSessionPolicy.interruptionType(from: note.userInfo)
                 let rawReason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
                 let reason = rawReason.flatMap(AVAudioSession.InterruptionReason.init(rawValue:))
+                let rawOptions = VoiceAudioSessionPolicy.interruptionOptionsRawValue(from: note.userInfo)
                 Task { @MainActor [weak self] in
-                    self?.handleInterruption(type: type, reason: reason)
+                    self?.handleInterruption(type: type, reason: reason, optionsRawValue: rawOptions)
                 }
             }
         )
@@ -703,36 +755,64 @@ final class FastVoiceAudio {
 
     private func handleInterruption(
         type: AVAudioSession.InterruptionType?,
-        reason: AVAudioSession.InterruptionReason?
+        reason: AVAudioSession.InterruptionReason?,
+        optionsRawValue: UInt?
     ) {
-        guard isRunning, let type else { return }
+        guard let type else { return }
         switch type {
         case .began:
+            guard isRunning else { return }
             guard VoiceAudioInterruptionPolicy.onBegan(reason: reason) == .releaseAudioSession else { return }
             let state = sessionAdapter.currentSessionState()
             let reasonName = VoiceAudioSessionSnapshot.interruptionReasonName(reason)
             _ = policy.handleInterruptionBegan(sessionState: state)
             let notifyEvent = onAudioLifecycleEvent
             let notifyLegacy = onExternalMediaInterruption
-            stop()
+            suspendForInterruption()
             notifyEvent?(.interruptionBegan(reason: reasonName, sessionState: state))
             notifyLegacy?()
         case .ended:
-            break
+            guard isSuspendedForInterruption else { return }
+            let state = sessionAdapter.currentSessionState()
+            let shouldResume = optionsRawValue.map {
+                AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume)
+            } ?? false
+            let decision = VoiceAudioInterruptionPolicy.onEnded(
+                hasOptionsKey: optionsRawValue != nil,
+                shouldResume: shouldResume,
+                interruptedByExternalAudio: true,
+                otherAudioPlaying: state.isOtherAudioPlaying,
+                secondaryAudioSilenced: state.secondaryAudioShouldBeSilencedHint,
+                inBackground: UIApplication.shared.applicationState == .background,
+                hasActiveBackgroundGrant: backgroundGrant != nil,
+                hasActiveVoiceSession: true
+            )
+            if decision == .allowRecovery {
+                _ = tryResumeAfterInterruption()
+            }
         @unknown default:
             break
         }
     }
 
     private func handleSecondaryAudioHint(_ hint: AVAudioSession.SilenceSecondaryAudioHintType?) {
-        guard isRunning, let hint else { return }
-        if policy.handleSecondaryAudioHint(type: hint) == .releaseSession {
-            let state = sessionAdapter.currentSessionState()
-            let notifyEvent = onAudioLifecycleEvent
-            let notifyLegacy = onExternalMediaInterruption
-            stop()
-            notifyEvent?(.secondaryAudioSilencedBegan(sessionState: state))
-            notifyLegacy?()
+        guard let hint else { return }
+        switch hint {
+        case .begin:
+            guard isRunning else { return }
+            if policy.handleSecondaryAudioHint(type: hint) == .releaseSession {
+                let state = sessionAdapter.currentSessionState()
+                let notifyEvent = onAudioLifecycleEvent
+                let notifyLegacy = onExternalMediaInterruption
+                suspendForInterruption()
+                notifyEvent?(.secondaryAudioSilencedBegan(sessionState: state))
+                notifyLegacy?()
+            }
+        case .end:
+            guard isSuspendedForInterruption else { return }
+            _ = tryResumeAfterInterruption()
+        @unknown default:
+            break
         }
     }
 
