@@ -126,6 +126,27 @@ final class LocalModelErrorDiagnosticTests: XCTestCase {
         XCTAssertEqual(try readEntries(in: storage).compactMap(\.httpStatus), [503, 429])
     }
 
+    func testCancelledRequestDoesNotWriteErrorDiagnostic() async throws {
+        let isolated = try IsolatedTestStorage(prefix: "poki-model-err-cancel")
+        defer { try? isolated.tearDown() }
+        let storage = isolated.storage
+        for error in [CancellationError() as any Error, URLError(.cancelled)] {
+            let client = LocalModelDiagnosticHTTPClient(
+                flow: "chat", provider: "fixture", model: "fixture", apiKey: nil, storage: storage,
+                underlying: StubHTTPClient { _, _ in throw error }
+            )
+            let request = URLRequest(url: URL(string: "https://example.invalid")!)
+            do {
+                _ = try await client.send(request)
+                XCTFail("Expected cancellation to reach the caller")
+            } catch let caught {
+                XCTAssertEqual((caught as NSError).domain, (error as NSError).domain)
+                XCTAssertEqual((caught as NSError).code, (error as NSError).code)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: LocalModelErrorDiagnosticLog.fileURL(in: storage).path))
+        }
+    }
+
     func testTransportTimeoutLogsDomainCodeAndConnectOrHeadersPhase() async throws {
         let isolated = try IsolatedTestStorage(prefix: "poki-model-err-diag")
         defer { try? isolated.tearDown() }

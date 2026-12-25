@@ -187,8 +187,12 @@ final class LocalModelDiagnosticHTTPClient: ProviderHTTPClient, @unchecked Senda
         do {
             response = try await underlying.send(request, timeoutPolicy: timeoutPolicy)
         } catch {
-            let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
             let nsError = error as NSError
+            if error is CancellationError
+                || (nsError.domain == NSURLErrorDomain && nsError.code == URLError.cancelled.rawValue) {
+                throw error
+            }
+            let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
             let status = (error as? ProviderError)?.providerStatusCode
             recordOnce(diagnostic,
                 phase: "connect_or_headers",
