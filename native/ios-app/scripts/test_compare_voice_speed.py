@@ -290,6 +290,14 @@ class VoiceSpeedCompareTests(unittest.TestCase):
         self.assertIn("**NOT FASTER (regressed)**", proc.stdout)
         self.assertIn("| 75.0% (6/8) | 62.5% (5/8) |", proc.stdout)
 
+    def test_voice_jsonl_physical_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "turns.jsonl"
+            rows = [{"n": 1, "reply": "before\u2028after"}, {"n": 2, "reply": "a\u0085b\u2029c"}]
+            path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\r\n" for row in rows), encoding="utf-8")
+            self.assertEqual(MOD.load_measurements_jsonl([path]), rows)
+            self.assertEqual(MOD._find_bridge_turn_report(path, 1, 2), rows[1])
+
     def test_speedup_verdict_gates_confirmation_variation_tail_and_safety_counters(self):
         good_records = make_paired_rounds(
             [{"target_confirmed_ms": 1200 + i * 5} for i in range(5)],

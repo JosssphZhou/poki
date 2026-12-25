@@ -1723,10 +1723,16 @@ def _host_load_1m() -> float | None:
         return None
 
 
+def _jsonl_lines(path: Path, *, errors: str = "strict") -> list[str]:
+    # Text file iteration recognizes physical newlines only, including CRLF.
+    with path.open(encoding="utf-8", errors=errors) as stream:
+        return list(stream)
+
+
 def _find_bridge_turn_report(path: Path | None, lines_before: int, utterance_index: int) -> dict[str, Any] | None:
     if not path or not path.exists():
         return None
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    lines = _jsonl_lines(path, errors="replace")
     for raw_line in lines[lines_before:]:
         if not raw_line.strip():
             continue
@@ -1769,7 +1775,7 @@ def run_simulator_trial(
 
     bridge_lines_before = 0
     if bridge_report_jsonl and bridge_report_jsonl.exists():
-        bridge_lines_before = len(bridge_report_jsonl.read_text(encoding="utf-8", errors="replace").splitlines())
+        bridge_lines_before = len(_jsonl_lines(bridge_report_jsonl, errors="replace"))
 
     launch_args = ["launch", "--terminate-running-process", udid, bid, *_locale_args(sample.get("locale", "en"))]
     if entry_mode == "rehearsal":
@@ -1904,7 +1910,7 @@ def run_simulator_trial(
 def load_measurements_jsonl(paths: list[Path]) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for path in paths:
-        for line_no, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        for line_no, raw in enumerate(_jsonl_lines(path), start=1):
             stripped = raw.strip()
             if not stripped:
                 continue
