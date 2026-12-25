@@ -189,6 +189,10 @@ extension SkillStore {
         }
         guard i.map({ f.pages[$0] }) == expected else { return false }
         if var before = change.pageBefore {
+            // A merged backup may have reused a removed line's id in another area.
+            // Leave the undo available rather than making id-based edits ambiguous.
+            let elsewhere = Set(f.pages.enumerated().filter { $0.offset != i }.flatMap { $0.element.lines.map(\.id) })
+            guard !before.lines.contains(where: { elsewhere.contains($0.id) }) else { return false }
             // Rejecting an agent edit protects the restored page from the same write again.
             if change.by != Self.owner { before.locked = true }
             if let i { f.pages[i] = before } else if before.app == nil { f.pages.insert(before, at: 0) } else { f.pages.append(before) }
