@@ -686,7 +686,10 @@ public final class SkillStore: @unchecked Sendable {
         if let backupDirectory, let data = try? Self.backupData(snapshot) {
             try? FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
             let target = backupDirectory.appendingPathComponent(Self.backupName)
-            try? data.write(to: target, options: .atomic)
+            // Only claim this backup after it reached disk. A failed mirror must not
+            // make our previous backup look like an external restore.
+            do { try data.write(to: target, options: .atomic) }
+            catch { return }
             let hash = Self.hash(data)
             lastBackupHash = hash
             try? hash.write(to: backupDirectory.appendingPathComponent(".last-written"), atomically: true, encoding: .utf8)
