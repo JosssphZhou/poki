@@ -618,7 +618,8 @@ public final class SkillStore: @unchecked Sendable {
             } else {
                 // A file this version cannot read is set aside, not written over with an empty memory.
                 let aside = url.deletingPathExtension().appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString).json")
-                try? FileManager.default.copyItem(at: url, to: aside)
+                pendingOriginal = (data, aside)
+                try? preserveOriginal()
             }
         }
         if let backupDirectory { lastBackupHash = try? String(contentsOf: backupDirectory.appendingPathComponent(".last-written"), encoding: .utf8) }
@@ -675,7 +676,7 @@ public final class SkillStore: @unchecked Sendable {
     }
 
     private func persist(_ snapshot: MemoryFile) throws {
-        // Never replace an unsupported schema before its unrecognized fields are recoverable.
+        // Never replace unreadable or unsupported memory before its unrecognized fields are recoverable.
         try preserveOriginal()
         if let url {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
