@@ -299,6 +299,12 @@ final class MacForwardRuntime {
         registeredSessionTools = Set(snapshot.registeredToolNames)
     }
 
+    /// Discovery and token exchange can suspend across a re-pair at the same endpoint.
+    func activateSession(_ snapshot: MacForwardSessionSnapshot, discoveredAt revision: Int) {
+        activateSession(snapshot)
+        sessionConfigRevision = revision
+    }
+
     func handlesTool(_ name: String) -> Bool {
         registeredSessionTools.contains(name)
     }
