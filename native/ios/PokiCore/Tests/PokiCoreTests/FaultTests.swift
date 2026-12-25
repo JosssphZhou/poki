@@ -1306,6 +1306,48 @@ final class GymTests: XCTestCase {
         XCTAssertTrue(look.text.contains("Call look or status again in a few seconds"), look.text)
     }
 
+    func testFullPictureDuringHandoffUsesHostCaptureInsteadOfPreviousRead() async {
+        let (core, wda, host) = makeCore()
+        _ = await core.call("look", [:])
+        _ = await core.call("do", ["actions": [["handoff": ["kind": "other", "text": "Check the screen"]]]])
+        let capture = Data("current host screen".utf8)
+        host.ownScreenshot.value = capture
+        wda.set("GET /screenshot") { _ in (500, ["value": ["error": "unknown error"]]) }
+        let held = await core.call("do", ["actions": [["tap": [100, 120]]], "picture": "full"])
+        XCTAssertTrue(held.waitingForOwner, held.text)
+        XCTAssertTrue(held.text.contains("taken apart from the runner"), held.text)
+        XCTAssertEqual(held.png, capture)
+        XCTAssertNil(held.jpeg)
+        XCTAssertTrue(wda.bodies("POST /wda/tap").isEmpty)
+    }
+
+    func testBusyResponsesRespectPictureChoiceUsingTheirOwnCapture() async {
+        let (core, wda, _) = makeCore { $0.busyWait = 0.01; $0.readTimeout = 4 }
+        _ = await core.call("look", [:])
+        let held = LockedBox(true)
+        let reads = wda.sent.filter { $0 == "GET /source" }.count
+        wda.hold("GET /source", while: held)
+        async let slow = core.call("look", [:])
+        let started = await eventually { wda.sent.filter { $0 == "GET /source" }.count > reads }
+        XCTAssertTrue(started)
+
+        let capture = Data("busy screen".utf8)
+        wda.set("GET /screenshot") { _ in (200, ["value": .string(capture.base64EncodedString())]) }
+        let omitted = await core.call("look", ["picture": false])
+        let full = await core.call("do", ["actions": [["tap": 1]], "picture": "full"])
+        held.value = false
+        _ = await slow
+
+        XCTAssertTrue(omitted.text.hasPrefix("busy:"), omitted.text)
+        XCTAssertNil(omitted.jpeg)
+        XCTAssertNil(omitted.png)
+        XCTAssertTrue(omitted.text.contains("picture: left out"), omitted.text)
+        XCTAssertTrue(full.text.hasPrefix("busy:"), full.text)
+        XCTAssertEqual(full.png, capture)
+        XCTAssertNil(full.jpeg)
+        XCTAssertTrue(wda.bodies("POST /wda/tap").isEmpty)
+    }
+
     func testABusyGateAnswersWithThePicture() async {
         let (core, wda, _) = makeCore { $0.busyWait = 0.2 }
         _ = await core.call("look", [:])
