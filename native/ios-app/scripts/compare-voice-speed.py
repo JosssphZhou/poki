@@ -1734,7 +1734,7 @@ def _find_bridge_turn_report(path: Path | None, lines_before: int, utterance_ind
             parsed_line = json.loads(raw_line)
         except json.JSONDecodeError:
             continue
-        if int(parsed_line.get("n", -1)) == utterance_index:
+        if isinstance(parsed_line, dict) and _parse_int_or_none(parsed_line.get("n")) == utterance_index:
             return parsed_line
     return None
 

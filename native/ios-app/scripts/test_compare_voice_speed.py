@@ -709,6 +709,15 @@ class VoiceSpeedCompareTests(unittest.TestCase):
             self.assertFalse(row["verified_success"])
             self.assertIn("timeout", row["error"])
 
+    def test_voice_bridge_turn_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "turns.jsonl"
+            expected = {"n": "1", "reply": "actual"}
+            rows = [None, {"n": None}, {"n": "unknown"}, {"n": True}, {"n": 1.5}, expected]
+            path.write_text("\n".join(map(json.dumps, rows)))
+            self.assertEqual(MOD._find_bridge_turn_report(path, 0, 1), expected)
+            self.assertIsNone(MOD._find_bridge_turn_report(path, 0, 2))
+
 
 if __name__ == "__main__":
     unittest.main()
