@@ -909,16 +909,34 @@ public final class SkillStore: @unchecked Sendable {
         let clean = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxNoteLength))
         guard !clean.isEmpty else { return nil }
         return withFile(true) { f in
+            guard by == Self.owner || !f.pages.contains(where: { MemoryPage.sameArea($0.app, app) && $0.isLocked }) else { return nil }
             if let same = f.notes.first(where: { MemoryPage.sameArea($0.app, app) && $0.text.caseInsensitiveCompare(clean) == .orderedSame }) { return same }
             let note = MemoryNote(id: String(UUID().uuidString.prefix(8)).lowercased(), text: clean, by: by, at: Date(),
                                   locked: locked ? true : nil, app: app, heard: heard)
             let previous = f
             f.notes.append(note)
-            Self.trim(&f.notes, to: Self.maxNotes, keeping: \.isLocked)
+            Self.trimNotes(in: &f)
             guard f.notes.contains(where: { $0.id == note.id }) else { f = previous; return nil }
             Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.added, id: Self.newID(), at: Date(), by: by, note: note))
             return note
         }
+    }
+
+    /// An explicit owner save: commit the note before a caller discards its source.
+    /// Automatic agents must keep using remember, which respects whole-page locks.
+    public func rememberOwnerNote(_ text: String, app: String? = nil) -> MemoryNote? {
+        var committed = false
+        let note: MemoryNote? = withFile { file in
+            let staged = SkillStore(url: nil)
+            staged.file = file
+            guard let note = staged.remember(text, by: Self.owner, app: app, locked: true) else { return nil }
+            do { try persist(staged.file) } catch { return nil }
+            file = staged.file
+            committed = true
+            return note
+        }
+        if committed { onChange?() }
+        return note
     }
 
     /// Forgets a note; an agent cannot forget a locked one. The log keeps it for undo.
@@ -926,7 +944,7 @@ public final class SkillStore: @unchecked Sendable {
     public func forgetNote(_ idOrText: String, by: String = SkillStore.owner) -> Bool {
         withFile(true) { f in
             guard let i = Self.noteIndex(idOrText, in: f.notes),
-                  !f.notes[i].isLocked || by == Self.owner else { return false }
+                  by == Self.owner || (!f.notes[i].isLocked && !f.pages.contains(where: { MemoryPage.sameArea($0.app, f.notes[i].app) && $0.isLocked })) else { return false }
             let old = f.notes.remove(at: i)
             Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.forgot, id: Self.newID(), at: Date(), by: by, note: old))
             return true
@@ -1034,6 +1052,11 @@ public final class SkillStore: @unchecked Sendable {
     static func newID() -> String { UUID().uuidString.lowercased() }
 
     /// Drops the oldest unlocked items over the cap; locked ones are never dropped.
+    private static func trimNotes(in f: inout MemoryFile) {
+        let lockedAreas = Set(f.pages.filter(\.isLocked).map { $0.app?.lowercased() })
+        Self.trim(&f.notes, to: Self.maxNotes) { $0.isLocked || lockedAreas.contains($0.app?.lowercased()) }
+    }
+
     private static func trim<T>(_ items: inout [T], to cap: Int, keeping kept: (T) -> Bool) {
         while items.count > cap, let i = items.firstIndex(where: { !kept($0) }) { items.remove(at: i) }
     }
@@ -1125,6 +1148,7 @@ public final class SkillStore: @unchecked Sendable {
             }
             Self.trim(&f.skills, to: Self.maxSkills, keeping: \.isLocked)
             for var n in incoming.notes where !f.notes.contains(where: { MemoryPage.sameArea($0.app, n.app) && normalizedText($0.text).caseInsensitiveCompare(n.text) == .orderedSame }) {
+                if agent, f.pages.contains(where: { MemoryPage.sameArea($0.app, n.app) && $0.isLocked }) { continue }
                 if agent { n.locked = nil; n.edited = nil; n.heard = nil; if Self.isReserved(n.by) { n.by = by } }
                 // Another note's id would make forgetting or undoing by id reach the wrong one.
                 if f.notes.contains(where: { $0.id == n.id }) { n.id = String(UUID().uuidString.prefix(8)).lowercased() }
@@ -1145,8 +1169,7 @@ public final class SkillStore: @unchecked Sendable {
                     }
                 }
             }
-            let lockedAreas = Set(f.pages.filter(\.isLocked).map { $0.app?.lowercased() })
-            Self.trim(&f.notes, to: Self.maxNotes) { $0.isLocked || lockedAreas.contains($0.app?.lowercased()) }
+            Self.trimNotes(in: &f)
             notes = f.notes.filter { appendedNoteIDs.contains($0.id) }.count
             try persist(f)
             current = f
