@@ -16,7 +16,8 @@ final class SkillImportCapTests: XCTestCase {
         XCTAssertTrue(store.save(skill("locked-a", locked: true)))
         XCTAssertTrue(store.save(skill("locked-b", locked: true)))
         let incoming = (0...SkillStore.maxSkills).map { skill("import-\($0)") }
-        _ = try store.importData(SkillStore.encoder.encode(MemoryFile(skills: incoming)), by: "import")
+        let summary = try store.importData(SkillStore.encoder.encode(MemoryFile(skills: incoming)), by: "import")
+        XCTAssertTrue(summary.hasPrefix("imported: \(SkillStore.maxSkills - 2) skills added,"), summary)
         XCTAssertEqual(store.skills.count, SkillStore.maxSkills)
         XCTAssertTrue(store.skill(named: "locked-a")?.isLocked == true)
         XCTAssertTrue(store.skill(named: "locked-b")?.isLocked == true)
@@ -25,6 +26,29 @@ final class SkillImportCapTests: XCTestCase {
         let reopened = SkillStore(url: url)
         XCTAssertEqual(reopened.skills.count, SkillStore.maxSkills)
         XCTAssertEqual(reopened.skills.map(\.name), store.skills.map(\.name))
+    }
+
+    func testImportDoesNotCountAReplacementEvictedByTheSameImport() throws {
+        let store = SkillStore(url: nil)
+        var old = skill("first")
+        old.updated = Date(timeIntervalSince1970: 1)
+        XCTAssertTrue(store.save(old))
+        let incoming = [skill("FIRST")] + (0..<SkillStore.maxSkills).map { skill("new-\($0)") }
+        let summary = try store.importData(SkillStore.encoder.encode(MemoryFile(skills: incoming)), by: "import")
+        XCTAssertNil(store.skill(named: "first"))
+        XCTAssertTrue(summary.hasPrefix("imported: \(SkillStore.maxSkills) skills added, 0 replaced"), summary)
+    }
+
+    func testImportCountsEachRetainedSkillOnce() throws {
+        let store = SkillStore(url: nil)
+        var old = skill("existing")
+        old.updated = Date(timeIntervalSince1970: 1)
+        XCTAssertTrue(store.save(old))
+        XCTAssertTrue(store.save(skill("untouched")))
+        let incoming = [skill("EXISTING"), skill("new"), skill("NEW")]
+        let summary = try store.importData(SkillStore.encoder.encode(MemoryFile(skills: incoming)), by: "import")
+        XCTAssertEqual(store.skills.count, 3)
+        XCTAssertTrue(summary.hasPrefix("imported: 1 skills added, 1 replaced by newer ones, 0 kept"), summary)
     }
 
     func testImportNeverEvictsLockedSkillsEvenWhenTheyExceedTheCap() throws {
