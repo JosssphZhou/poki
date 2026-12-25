@@ -424,6 +424,9 @@ public final class PokiCore: @unchecked Sendable {
     /// Each MCP session's client, by the name it gave at initialize (skills and notes say who saved them).
     let clientNames = LockedBox<[String: String]>([:])
     /// The computer each session came from (its hello), for the owner's list of computers.
+    // Recognize computer sessions issued during this process without retaining ended IDs.
+    // Older process namespaces remain resumable after a restart.
+    private let computerSessionPrefix = UUID().uuidString.lowercased() + "."
     let sessionComputers = LockedBox<[String: ClientComputer]>([:])
 
     /// Why a computer may not work on the iPhone now, nil when it may.
@@ -642,9 +645,6 @@ public final class PokiCore: @unchecked Sendable {
             if let session { headers["mcp-session-id"] = session }
             return RelayResponse(id: request.id, status: status, headers: headers, body: body?.serialized() ?? "")
         }
-        if let session = request.headers["mcp-session-id"], !sessions.value.contains(session) {
-            return answer(404, rpcError(nil, -32001, "Session not found. Initialize a new session."))
-        }
         switch request.method {
         case "GET": return RelayResponse(id: request.id, status: 405, headers: ["allow": "POST, DELETE"], body: "")
         case "DELETE":
@@ -664,6 +664,10 @@ public final class PokiCore: @unchecked Sendable {
             return answer(400, rpcError(nil, -32700, "Parse error"))
         }
         let session = request.headers["mcp-session-id"]
+        if let session, session.hasPrefix(computerSessionPrefix), message["method"]?.string != "initialize",
+           sessionComputers.value[session] == nil {
+            return answer(404, rpcError(nil, -32001, "Session ended. Initialize a new session."))
+        }
         if let batch = message.array {
             var replies: [JSON] = []
             for item in batch { if let r = await rpc(item, session: session, answerBy: request.answerBy, connector: request.headers[Self.connectorHeader]).reply { replies.append(r) } }
@@ -688,10 +692,10 @@ public final class PokiCore: @unchecked Sendable {
             host?.warmUp()
             let asked = message["params"]?["protocolVersion"]?.string ?? Self.protocolVersions[0]
             let version = Self.protocolVersions.contains(asked) ? asked : Self.protocolVersions[0]
-            let newSession = UUID().uuidString.lowercased()
+            let computer = ClientComputer(message["params"]?["_meta"]?["poki/client"])
+            let newSession = (computer == nil ? "" : computerSessionPrefix) + UUID().uuidString.lowercased()
             sessions.update { _ = $0.insert(newSession) }
             let info = message["params"]?["clientInfo"]
-            let computer = ClientComputer(message["params"]?["_meta"]?["poki/client"])
             if let computer { sessionComputers.update { $0[newSession] = computer } }
             sessionSignal.value?(.started(id: newSession, client: info?["name"]?.string ?? "An agent", version: info?["version"]?.string, connector: connector, computer: computer))
             if let client = message["params"]?["clientInfo"]?["name"]?.string, !client.isEmpty { clientNames.update { $0[newSession] = String(client.prefix(40)) } }
@@ -707,12 +711,17 @@ public final class PokiCore: @unchecked Sendable {
         case "tools/call":
             let name = message["params"]?["name"]?.string ?? ""
             let args = message["params"]?["arguments"] ?? .object([:])
-            // An initialized client may have omitted its name. Keep a fallback for the app's record.
+            // A resumed session can predate this process. Reject ended computer sessions
+            // again here because DELETE may interleave with a batch.
+            let computer = session.flatMap { sessionComputers.value[$0] }
+            if let session, session.hasPrefix(computerSessionPrefix), computer == nil {
+                return (rpcError(id, -32001, "Session ended."), nil)
+            }
             if let session, clientNames.value[session] == nil {
                 clientNames.update { $0[session] = "" }
                 sessionSignal.value?(.started(id: session, client: "", version: nil, connector: connector))
             }
-            if let session, let refusal = computerRefusal(sessionComputers.value[session]) {
+            if let refusal = computerRefusal(computer) {
                 return (result(["content": .array([["type": "text", "text": .string("error: \(refusal) Nothing was sent.")]]), "isError": true]), nil)
             }
             let output = await call(name, args, session: session, answerBy: answerBy)

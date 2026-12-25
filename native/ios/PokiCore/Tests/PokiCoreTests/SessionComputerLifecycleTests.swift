@@ -46,11 +46,24 @@ final class SessionComputerLifecycleTests: XCTestCase {
             XCTAssertNil(core.sessionComputers.value[session])
             let after = await core.handle(RelayRequest(id: "after", method: "POST", headers: ["mcp-session-id": session], body: tool.serialized()))
             XCTAssertEqual(after.status, 404, "Ended sessions must initialize again")
+            let stale = ["mcp-session-id": session]
+            let batch = await core.handle(RelayRequest(id: "batch", method: "POST", headers: stale,
+                                                       body: JSON.array([tool]).serialized()))
+            XCTAssertEqual(batch.status, 404)
             XCTAssertEqual(calls.value, access == true ? 1 : 0, "Deleted session must not dispatch a host tool")
+            for (method, status) in [("GET", 405), ("DELETE", 200)] {
+                let response = await core.handle(RelayRequest(id: method, method: method, headers: stale, body: ""))
+                XCTAssertEqual(response.status, status)
+            }
+            let fresh = await core.handle(RelayRequest(id: "fresh", method: "POST", headers: stale, body: hello.serialized()))
+            XCTAssertNotEqual(try XCTUnwrap(fresh.headers["mcp-session-id"]), session)
+            let (restarted, _, _) = makeCore()
+            let resumed = await restarted.handle(RelayRequest(id: "resume", method: "POST", headers: stale, body: tool.serialized()))
+            XCTAssertEqual(resumed.status, 200)
         }
     }
 
-    func testUnknownSessionCannotDispatchSingleOrBatchRequestsAndCanReinitialize() async throws {
+    func testPriorSessionResumesAndStaleHeaderRespectsMethodDispatch() async throws {
         let (core, _, _) = makeCore()
         let calls = LockedBox(0)
         core.setHostTools([HostTool(name: "probe", description: "Synthetic dispatch probe", schemaJSON: "{}") { _, _, _ in
@@ -59,16 +72,21 @@ final class SessionComputerLifecycleTests: XCTestCase {
         }])
         let tool: JSON = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "probe"]]
         for body in [tool, JSON.array([tool])] {
-            let refused = await core.handle(RelayRequest(id: "stale", method: "POST", headers: ["mcp-session-id": "unknown-session"], body: body.serialized()))
-            XCTAssertEqual(refused.status, 404)
+            let resumed = await core.handle(RelayRequest(id: "stale", method: "POST", headers: ["mcp-session-id": "unknown-session"], body: body.serialized()))
+            XCTAssertEqual(resumed.status, 200)
         }
-        XCTAssertEqual(calls.value, 0)
+        XCTAssertEqual(calls.value, 2)
+        let stale = ["mcp-session-id": "unknown-session"]
+        for (method, status) in [("GET", 405), ("DELETE", 200)] {
+            let response = await core.handle(RelayRequest(id: method, method: method, headers: stale, body: ""))
+            XCTAssertEqual(response.status, status)
+        }
         let hello: JSON = ["jsonrpc": "2.0", "id": 2, "method": "initialize"]
-        let initialized = await core.handle(RelayRequest(id: "hello", method: "POST", headers: [:], body: hello.serialized()))
+        let initialized = await core.handle(RelayRequest(id: "hello", method: "POST", headers: stale, body: hello.serialized()))
         let session = try XCTUnwrap(initialized.headers["mcp-session-id"])
         let accepted = await core.handle(RelayRequest(id: "new", method: "POST", headers: ["mcp-session-id": session], body: tool.serialized()))
         XCTAssertEqual(accepted.status, 200)
-        XCTAssertEqual(calls.value, 1)
+        XCTAssertEqual(calls.value, 3)
     }
 
 }
