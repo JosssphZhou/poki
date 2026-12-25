@@ -137,22 +137,28 @@ enum MacForwardWire {
     }
 
     static func extractJSONRPCObject(data: Data, contentType: String?, expectedID: Int?) throws -> [String: Any] {
+        func matchesRequest(_ object: [String: Any]) -> Bool {
+            guard let expectedID else { return true }
+            // JSON booleans also bridge to NSNumber and can compare equal to 1.
+            guard let id = object["id"] as? NSNumber, CFGetTypeID(id) != CFBooleanGetTypeID() else { return false }
+            return id == NSNumber(value: expectedID)
+        }
         let normalizedType = contentType?.lowercased() ?? ""
         if normalizedType.contains("text/event-stream") {
             let events = parseSSEJSONObjects(data: data)
-            if let expectedID,
-               let matched = events.first(where: { ($0["id"] as? Int) == expectedID }) {
+            if let matched = events.first(where: {
+                matchesRequest($0) && ($0["result"] != nil || $0["error"] != nil)
+            }) {
                 return matched
             }
-            if let fallback = events.first(where: { $0["result"] != nil || $0["error"] != nil }) {
-                return fallback
-            }
+            if !events.isEmpty { throw MacForwardError.protocolError("no matching SSE response") }
             throw MacForwardError.protocolError("empty SSE response")
         }
 
         guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw MacForwardError.protocolError("unreadable JSON response")
         }
+        guard matchesRequest(object) else { throw MacForwardError.protocolError("unexpected response ID") }
         return object
     }
 
