@@ -12,6 +12,7 @@ enum ConnectionCheck {
         case works(model: String)
         case badKey(reason: String?)
         case unreachable(reason: String?)
+        case customTransport(CustomEndpointClient.TransportIssue)
         case noEndpoint
         case timedOut
         case noModel(String, reason: String?)
@@ -28,6 +29,7 @@ enum ConnectionCheck {
             case .works(let model): AppLocalization.text(LocalizedStringResource("Connection works. Model: \(model)"))
             case .badKey: AppLocalization.text(LocalizedStringResource("The key is not valid. Check that it was copied in full."))
             case .unreachable: AppLocalization.text(LocalizedStringResource("Poki can’t reach this address. Check the address and the network."))
+            case .customTransport(let issue): issue.words
             case .noEndpoint: AppLocalization.text(LocalizedStringResource("The address answers, but has no chat API there. Check that it ends in /v1."))
             case .timedOut: AppLocalization.text(LocalizedStringResource("No answer within 10 seconds. Check the address and the network, then try again."))
             case .noModel(let model, _): AppLocalization.text(LocalizedStringResource("The model \(model) doesn’t exist, or this key can’t use it."))
@@ -41,7 +43,7 @@ enum ConnectionCheck {
         var detail: String? {
             switch self {
             case .badKey(let reason), .unreachable(let reason), .noModel(_, let reason), .notAllowed(let reason), .failed(_, let reason): reason
-            case .works, .noEndpoint, .timedOut: nil
+            case .works, .noEndpoint, .timedOut, .customTransport: nil
             }
         }
     }
@@ -127,7 +129,7 @@ enum ConnectionCheck {
         switch result {
         case .noEndpoint, .noModel: true
         case .failed(let status, _): status.map { [400, 404, 405, 415, 422, 501].contains($0) || (200..<300).contains($0) } ?? true
-        case .works, .badKey, .unreachable, .timedOut, .notAllowed: false
+        case .works, .badKey, .unreachable, .customTransport, .timedOut, .notAllowed: false
         }
     }
 
@@ -149,6 +151,7 @@ enum ConnectionCheck {
     /// the server's JSON.
     static func classify(_ seen: Probe.Seen, message: String, key: String, model: String, custom: Bool) -> Result {
         if let failure = seen.failure {
+            if custom, let issue = CustomEndpointClient.TransportIssue(failure) { return .customTransport(issue) }
             switch failure {
             case .timedOut: return .timedOut
             case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet, .networkConnectionLost,
@@ -246,7 +249,7 @@ enum ConnectionCheck {
             do {
                 response = try await inner.send(request, timeoutPolicy: timeoutPolicy)
             } catch {
-                lock.withLock { failure = (error as? URLError)?.code }
+                noteFailure(error)
                 throw error
             }
             lock.withLock { status = response.statusCode }
@@ -260,12 +263,17 @@ enum ConnectionCheck {
                         }
                         continuation.finish()
                     } catch {
+                        self.noteFailure(error)
                         continuation.finish(throwing: error)
                     }
                 }
                 continuation.onTermination = { _ in task.cancel() }
             }
             return ProviderHTTPResponse(statusCode: response.statusCode, headers: response.headers, body: tee)
+        }
+
+        private func noteFailure(_ error: Error) {
+            lock.withLock { failure = (error as? URLError)?.code }
         }
 
         private func keep(_ chunk: Data) {

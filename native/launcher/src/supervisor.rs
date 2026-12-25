@@ -22,7 +22,10 @@ use tokio::sync::watch;
 pub struct Config {
     #[serde(default = "default_address")]
     pub device_address: IpAddr,
+    #[serde(default)]
     pub pairing_file: PathBuf,
+    #[serde(default)]
+    pub mounted_only: bool,
     #[serde(default)]
     pub host_name: Option<String>,
     #[serde(default)]
@@ -42,6 +45,16 @@ pub struct Config {
     /// the app opens its own session on the image. None: no such fallback.
     #[serde(default)]
     pub ddi_marker: Option<PathBuf>,
+}
+
+impl Config {
+    pub(crate) fn valid(&self) -> bool {
+        if self.mounted_only {
+            self.in_process && self.ddi_marker.as_ref().is_some_and(|path| !path.as_os_str().is_empty())
+        } else {
+            !self.pairing_file.as_os_str().is_empty()
+        }
+    }
 }
 
 /// The longest a disk image mount may take (Apple's signing server plus the upload).
@@ -95,7 +108,7 @@ impl Launcher {
     }
 
     pub fn status(&self) -> Value {
-        self.status.lock().unwrap().clone()
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn set(&self, state: &str, attempt: u32, extra: Value) {
@@ -103,7 +116,7 @@ impl Launcher {
         if let (Some(object), Value::Object(more)) = (value.as_object_mut(), extra) {
             object.extend(more);
         }
-        *self.status.lock().unwrap() = value.clone();
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = value.clone();
         (self.emit)(value);
     }
 
@@ -116,7 +129,7 @@ impl Launcher {
     /// Runs the supervisor on a thread of its own with a single-threaded runtime: idevice's futures
     /// are not all provably Send, which a multi-threaded spawn would need.
     pub fn start(self: std::sync::Arc<Self>) {
-        let mut thread = self.thread.lock().unwrap();
+        let mut thread = self.thread.lock().unwrap_or_else(|e| e.into_inner());
         if thread.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
@@ -141,7 +154,7 @@ impl Launcher {
     pub fn stop(&self) {
         self.commands.send_replace(Command::Stop);
         // The thread sees the command at its next step and ends; it is not waited for here.
-        self.thread.lock().unwrap().take();
+        self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.set("idle", 0, json!({}));
     }
 
@@ -165,7 +178,7 @@ impl Launcher {
             match outcome {
                 Some(Ok(())) => attempt = 0,
                 Some(Err(failure)) => self.fail(attempt, &failure),
-                None if self.config.in_process => {
+                None if self.config.in_process || self.config.mounted_only => {
                     self.set("idle", 0, json!({}));
                     return;
                 }
@@ -215,6 +228,16 @@ impl Launcher {
     /// One launch and the watch over it. Ok when a running runner later stopped answering.
     async fn once(me: std::sync::Arc<Self>, attempt: u32, commands: &mut watch::Receiver<Command>) -> Result<(), Failure> {
         let config = me.config.clone();
+        if config.mounted_only {
+            if !config.valid() {
+                return Err(Failure::new("mounted-only launch requires an in-process session and image marker").code("invalid_config"));
+            }
+            if !config.ddi_marker.as_deref().is_some_and(Path::is_file) {
+                return Err(Failure::new("the developer disk image is not mounted").code("ddi_not_mounted"));
+            }
+            let status = json!({"runner": "in-process", "code": "local_ddi"});
+            return Self::hold_in_process(&me, attempt, status, commands).await;
+        }
         me.set("connecting", attempt, json!({}));
         let mut pairing = Pairing::read(&config.pairing_file, config.host_name.as_deref())?;
         let kind = pairing.kind().name();
@@ -303,5 +326,58 @@ impl Launcher {
         drop(device);
         me.set("launching", attempt, json!({"pairing": kind, "ios": ios, "detail": reason}));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+
+    fn launcher(emit: impl Fn(Value) + Send + Sync + 'static) -> Arc<Launcher> {
+        let config = serde_json::from_value(json!({"pairing_file": "", "in_process": true})).unwrap();
+        Arc::new(Launcher::new(config, Box::new(emit)))
+    }
+
+    fn poison<T: Send>(mutex: &Mutex<T>) {
+        thread::scope(|scope| {
+            let holder = scope.spawn(|| {
+                let _guard = mutex.lock().expect("mutex should start healthy");
+                panic!("poison the mutex");
+            });
+            assert!(holder.join().is_err());
+        });
+    }
+
+    #[test]
+    fn status_remains_readable_and_writable_after_poisoning() {
+        let launcher = launcher(|_| {});
+        launcher.set("connecting", 1, json!({}));
+        poison(&launcher.status);
+        assert_eq!(launcher.status()["state"], "connecting");
+
+        launcher.set("running", 2, json!({}));
+        let status = launcher.status();
+        assert_eq!(status["state"], "running");
+        assert_eq!(status["attempt"], 2);
+    }
+
+    #[test]
+    fn launcher_can_stop_and_start_after_thread_lock_poisoning() {
+        let (failed, events) = mpsc::channel();
+        let launcher = launcher(move |event| {
+            if event["state"] == "failed" {
+                let _ = failed.send(event);
+            }
+        });
+        poison(&launcher.thread);
+        launcher.stop();
+        launcher.clone().start();
+        let failure = events.recv_timeout(Duration::from_secs(5));
+        launcher.stop();
+
+        assert_eq!(failure.expect("launcher should report the missing pairing file")["code"], "pairing");
+        assert_eq!(launcher.status()["state"], "idle");
     }
 }

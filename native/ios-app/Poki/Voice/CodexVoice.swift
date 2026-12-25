@@ -11,7 +11,7 @@ import Observation
 @Observable
 final class CodexVoice: SubscriptionVoice {
     static let shared = CodexVoice()
-    static let model = "gpt-live-1-codex"
+    static let model = "gpt-live-1.1-codex"
 
     struct Authorization {
         let url: URL
@@ -46,6 +46,7 @@ final class CodexVoice: SubscriptionVoice {
 
     typealias JSON = [String: Any]
     private struct Pending {
+        let id: UUID
         let continuation: CheckedContinuation<JSON, any Error>
         let timeout: Task<Void, Never>
     }
@@ -62,6 +63,7 @@ final class CodexVoice: SubscriptionVoice {
     @ObservationIgnored private var sessionInstructions: String?
     @ObservationIgnored private var activeTurnID: String?
     @ObservationIgnored private var inFlightTools = 0
+    @ObservationIgnored private var toolDeliveryFailedInTurn = false
     @ObservationIgnored private var pendingFinalSpeech: String?
     @ObservationIgnored private var deferredTurnCompleted: JSON?
     @ObservationIgnored private var nextRequest = 0
@@ -150,6 +152,7 @@ final class CodexVoice: SubscriptionVoice {
     private func resetTurnSync() {
         activeTurnID = nil
         inFlightTools = 0
+        toolDeliveryFailedInTurn = false
         pendingFinalSpeech = nil
         deferredTurnCompleted = nil
     }
@@ -163,13 +166,24 @@ final class CodexVoice: SubscriptionVoice {
     }
 
     private func requireAccount(_ generation: UUID) async throws {
+        try await ensureAccount(refreshToken: false, generation: generation)
+    }
+
+    func refreshAccount() async throws {
+        try await ensureAccount(refreshToken: true, generation: nil)
+    }
+
+    private func ensureAccount(refreshToken: Bool, generation: UUID?) async throws {
+        func verifyGeneration() throws {
+            if let generation { try check(generation) }
+        }
         try startRuntime()
         if needsAccountReload {
             try await reloadAccountCache()
-            try check(generation)
+            try verifyGeneration()
         }
-        let state = try await request("account/read", ["refreshToken": false], checkStorage: false)
-        try check(generation)
+        let state = try await request("account/read", ["refreshToken": refreshToken], checkStorage: false)
+        try verifyGeneration()
         if (state["account"] as? JSON)?["type"] as? String == "chatgpt" { return }
 
         switch runPrepareStorage() {
@@ -177,29 +191,9 @@ final class CodexVoice: SubscriptionVoice {
             throw Failure.unavailable
         case .migrated, .ready:
             try await reloadAccountCache()
-            try check(generation)
-            let reloaded = try await request("account/read", ["refreshToken": false], checkStorage: false)
-            try check(generation)
-            guard (reloaded["account"] as? JSON)?["type"] as? String == "chatgpt" else { throw Failure.signIn }
-        case .empty:
-            throw Failure.signIn
-        }
-    }
-
-    func refreshAccount() async throws {
-        try startRuntime()
-        if needsAccountReload {
-            try await reloadAccountCache()
-        }
-        let account = try await request("account/read", ["refreshToken": true], checkStorage: false)
-        if (account["account"] as? JSON)?["type"] as? String == "chatgpt" { return }
-
-        switch runPrepareStorage() {
-        case .locked, .failed:
-            throw Failure.unavailable
-        case .migrated, .ready:
-            try await reloadAccountCache()
-            let reloaded = try await request("account/read", ["refreshToken": true], checkStorage: false)
+            try verifyGeneration()
+            let reloaded = try await request("account/read", ["refreshToken": refreshToken], checkStorage: false)
+            try verifyGeneration()
             guard (reloaded["account"] as? JSON)?["type"] as? String == "chatgpt" else { throw Failure.signIn }
         case .empty:
             throw Failure.signIn
@@ -230,6 +224,20 @@ final class CodexVoice: SubscriptionVoice {
         let attempt = UUID()
         loginAttempt = attempt
         defer { if loginAttempt == attempt { cancelLogin() } }
+
+        if let previous = CodexAccount.readAccessToken(service: codexService, home: codexHome) {
+            do {
+                try await refreshAccount()
+                guard loginAttempt == attempt else { throw CancellationError() }
+                // account/read can return a cached account even when renewal failed.
+                if let renewed = CodexAccount.readAccessToken(service: codexService, home: codexHome),
+                   renewed != previous, !CodexAccount.expiresSoon(renewed) {
+                    return
+                }
+            } catch Failure.signIn {
+                guard loginAttempt == attempt else { throw CancellationError() }
+            }
+        }
 
         let response = try await request("account/login/start", ["type": method.type])
         guard let id = response["loginId"] as? String else { throw Failure.signIn }
@@ -294,14 +302,27 @@ final class CodexVoice: SubscriptionVoice {
     }
 
     private func awaitMessage(_ key: String, timeout: Duration, send request: (() -> Bool)? = nil) async throws -> JSON {
+        try Task.checkCancellation()
         if let answer = completed.removeValue(forKey: key) { return try answer.get() }
-        return try await withCheckedThrowingContinuation { continuation in
-            let deadline = Task { [weak self] in
-                do { try await Task.sleep(for: timeout) } catch { return }
-                self?.finish(key, .failure(Failure.timedOut))
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let deadline = Task { [weak self] in
+                    do { try await Task.sleep(for: timeout) } catch { return }
+                    self?.finish(key, .failure(Failure.timedOut))
+                }
+                pending[key] = Pending(id: id, continuation: continuation, timeout: deadline)
+                if let request, !request() { finish(key, .failure(Failure.unavailable)) }
             }
-            pending[key] = Pending(continuation: continuation, timeout: deadline)
-            if let request, !request() { finish(key, .failure(Failure.unavailable)) }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, self.pending[key]?.id == id else { return }
+                self.finish(key, .failure(CancellationError()))
+            }
         }
     }
 
@@ -427,12 +448,18 @@ final class CodexVoice: SubscriptionVoice {
                 guard self.active == active else { reject("session ended"); return }
                 let answer = await onTool(name, argumentsText)
                 guard self.active == active else { reject("session ended"); return }
-                AppLog.shared.add("voice", "Codex tool executed: \(name) (\(answer.failed ? "failed" : "ok"), image: \(answer.screen != nil))")
                 var content: [[String: Any]] = [["type": "inputText", "text": String(answer.text.prefix(6000))]]
-                if let screen = answer.screen {
+                var attachedImage = false
+                if let screen = answer.screen, !screen.isEmpty {
                     content.append(["type": "inputImage", "imageUrl": "data:image/jpeg;base64,\(screen.base64EncodedString())"])
+                    attachedImage = true
                 }
-                _ = send(["id": id, "result": ["success": !answer.failed, "contentItems": content]])
+                let delivered = send(["id": id, "result": ["success": !answer.failed, "contentItems": content]])
+                AppLog.shared.add("voice", "Codex tool executed: \(name) (\(answer.failed ? "failed" : "ok"), image: \(attachedImage), delivered: \(delivered))")
+                if !delivered {
+                    self.toolDeliveryFailedInTurn = true
+                    self.pendingFinalSpeech = nil
+                }
             }
         case "thread/realtime/itemAdded":
             if (params["item"] as? JSON)?["type"] as? String == "handoff_request" {
@@ -441,6 +468,7 @@ final class CodexVoice: SubscriptionVoice {
             onEvent?(method, params)
         case "poki/backend/turnStarted":
             activeTurnID = params["turnId"] as? String
+            toolDeliveryFailedInTurn = false
             pendingFinalSpeech = nil
             deferredTurnCompleted = nil
             AppLog.shared.add("voice", "Codex backend turn started")
@@ -504,7 +532,8 @@ final class CodexVoice: SubscriptionVoice {
     }
 
     private func deliverTurnCompleted(_ params: JSON) {
-        let status = params["status"] as? String ?? "unknown"
+        let rawStatus = params["status"] as? String ?? "unknown"
+        let status = (rawStatus == "completed" && toolDeliveryFailedInTurn) ? "delivery_failed" : rawStatus
         let detail = Self.formatBackendDiagnostic(params)
         AppLog.shared.add("voice", "Codex backend turn completed: \(status)\(detail)")
         let speech: String?
@@ -517,7 +546,11 @@ final class CodexVoice: SubscriptionVoice {
         }
         pendingFinalSpeech = nil
         deferredTurnCompleted = nil
+        toolDeliveryFailedInTurn = false
         var forwarded = params
+        if status != rawStatus {
+            forwarded["status"] = status
+        }
         if let speech, let thread {
             sendWithoutWaiting("thread/realtime/appendSpeech", ["threadId": thread, "text": speech])
             forwarded["hasSpeech"] = true

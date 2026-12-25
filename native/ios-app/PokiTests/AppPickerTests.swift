@@ -4,12 +4,24 @@ import XCTest
 
 @MainActor
 final class AppPickerTests: XCTestCase {
-    func testQuickAndRecentAppsFollowRecentOrderWithLanguageDefaults() {
-        let suiteName = "AppPickerTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    func testMentionRankingToleratesDuplicateStoredRecentIDs() throws {
+        let env = try IsolatedDefaultsSuite(prefix: "AppPickerTests")
+        defer { env.tearDown() }
+        env.defaults.set(["com.example.second", "com.example.first", "COM.EXAMPLE.SECOND"],
+                         forKey: RecentAppsStore.defaultsKey)
+        let state = try XCTUnwrap(AppPickerCatalog.mentionState(
+            input: "@PokiFixture", mentionReady: true, adding: false,
+            recentIDs: RecentAppsStore(defaults: env.defaults).recentIDs, language: .english,
+            dynamicApps: [DynamicApps.Entry(id: "com.example.first", name: "PokiFixture Alpha", user: true),
+                          DynamicApps.Entry(id: "com.example.second", name: "PokiFixture Beta", user: true)]))
+        XCTAssertEqual(state.matches.map(\.id), ["com.example.second", "com.example.first"])
+    }
 
-        let store = RecentAppsStore(defaults: defaults)
+    func testQuickAndRecentAppsFollowRecentOrderWithLanguageDefaults() throws {
+        let env = try IsolatedDefaultsSuite(prefix: "AppPickerTests")
+        defer { env.tearDown() }
+
+        let store = RecentAppsStore(defaults: env.defaults)
         let defaultQuickZh = AppPickerCatalog.quickApps(limit: 3, recentIDs: store.recentIDs, language: .simplifiedChinese, dynamicApps: [])
         XCTAssertEqual(defaultQuickZh.map(\.id), ["com.tencent.xin", "com.meituan.itakeaway", "com.xingin.discover"])
 

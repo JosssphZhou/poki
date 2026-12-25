@@ -89,7 +89,7 @@ struct SettingsRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     titleText
                     // The start flow says it in the section's footer, and a row holds its title alone.
-                    if let caption, startDesign == nil { Text(caption).font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel)) }
+                    if let caption, startDesign == nil { Text(caption).settingsFooter() }
                     if let dataCaption {
                         Text(verbatim: dataCaption).font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel))
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
@@ -258,7 +258,7 @@ private struct SettingsSectionWords: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .font(header ? .allo(.headline, .bold) : .allo(.footnote))
+            .font(header ? .allo(.headline, .bold) : .footnote)
             .foregroundStyle(startDesign == nil ? Color(.secondaryLabel) : header ? StartGround.ink : StartGround.quietInk)
     }
 }
@@ -304,7 +304,28 @@ struct SettingsPill: View {
     }
 }
 
-/// One choice among a few, as a card with a ring around the chosen one (Approvals' ways of asking).
+/// Choices share the grouped card surface, with a stronger outline for the active choice.
+struct SettingsCardSurface: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    var selected: Bool? = nil
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: selected == nil ? 20 : 18, style: .continuous)
+        let active = selected == true
+        let border = selected == nil ? Color.primary.opacity(scheme == .dark ? 0.09 : 0.05) : Color(.separator).opacity(0.5)
+        let fill = scheme == .dark ? Color(hex: 0x1A1E28).opacity(0.88) : Color.white.opacity(0.94)
+        content
+            .clipShape(shape)
+            .background {
+                shape.fill(fill)
+                    .shadow(color: scheme == .dark ? .clear : (active ? Tint.blue.opacity(0.08) : Color.black.opacity(0.04)),
+                            radius: active ? 14 : 12, y: active ? 4 : 2)
+            }
+            .overlay { shape.strokeBorder(active ? Tint.blueText.opacity(0.8) : border, lineWidth: active ? 1.5 : 1) }
+    }
+}
+
+/// One choice among a few, as a card with a ring around the chosen one.
 struct SettingsChoiceCard: View {
     var title: String
     var detail: String? = nil
@@ -314,24 +335,24 @@ struct SettingsChoiceCard: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         Button(action: action) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: title).font(.allo(.body, .semibold)).foregroundStyle(Color(.label))
+                    Text(verbatim: title).font(.allo(.callout, .semibold)).foregroundStyle(Color(.label))
                     if let detail {
-                        Text(verbatim: detail).font(.allo(.footnote)).foregroundStyle(Color(.secondaryLabel))
+                        Text(verbatim: detail).settingsFooter()
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 8)
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.alloRounded(.title3))
-                    .foregroundStyle(selected ? Tint.blue : Color(.tertiaryLabel))
+                    .foregroundStyle(selected ? Tint.blueText : Color(.tertiaryLabel))
                     .accessibilityHidden(true)
             }
-            .padding(16)
+            .padding(.vertical, 14)
+            .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground), in: shape)
-            .overlay(shape.strokeBorder(selected ? Tint.blue.opacity(0.7) : Color(.separator).opacity(0.5), lineWidth: selected ? 1.5 : 1))
+            .modifier(SettingsCardSurface(selected: selected))
             .contentShape(shape)
         }
         .buttonStyle(PressedDimStyle())

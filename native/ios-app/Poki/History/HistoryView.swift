@@ -106,9 +106,9 @@ struct HistoryPage: View {
                     if loaded {
                         Section {
                             if capture.enabled {
-                                Text("Nothing is kept yet. Start a read in Testing Options, use another app, then come back.").foregroundStyle(.secondary)
+                                Text("Nothing is kept yet. Start a read in Testing Options, use another app, then come back.").settingsFooter()
                             } else {
-                                Text("Nothing here yet. What Poki and agents do on this iPhone shows up here.").foregroundStyle(.secondary)
+                                Text("Nothing here yet. What Poki and agents do on this iPhone shows up here.").settingsFooter()
                             }
                         }
                     }
@@ -150,12 +150,20 @@ struct HistoryPage: View {
             return
         }
         #endif
-        await capture.tidy()
-        let kept = capture.enabled ? await HistoryStore.shared.recent() : []
-        let steps = BacktapeActivity.entries()
-        let entries = steps.isEmpty ? kept : (kept + steps).sorted { $0.at > $1.at }
-        layout = BacktapeLayout.build(entries)
+        guard let replacement = await Self.loadLayout(read: {
+            await capture.tidy()
+            let kept = capture.enabled ? await HistoryStore.shared.recent() : []
+            let steps = BacktapeActivity.entries()
+            return steps.isEmpty ? kept : (kept + steps).sorted { $0.at > $1.at }
+        }), !Task.isCancelled else { return }
+        layout = replacement
         loaded = true
+    }
+
+    static func loadLayout(read: () async -> [HistoryEntry]) async -> BacktapeLayout? {
+        let entries = await read()
+        guard !Task.isCancelled else { return nil }
+        return BacktapeLayout.build(entries)
     }
 
     #if DEBUG
@@ -183,23 +191,32 @@ struct HistoryPage: View {
 /// Screen History's one settings page (the owner, Nov 21 2026): Settings › Screen History and the gear
 /// on Senses open this same view, so both show and change one set of settings. Its switch and status,
 /// what the history is used for, which apps are read, how long it is kept (on the page, not one row
-/// further), the loopback shortcut it needs, and Clear History, which asks twice: which part, then the
+/// further), and Clear History, which asks twice: which part, then the
 /// system prompt. Callers put it behind `HistoryGate(whenOff: true)`.
 struct ScreenHistorySettingsView: View {
     @ObservedObject private var capture = HistoryCapture.shared
     @ObservedObject private var lock = HistoryLock.shared
-    @State private var size: (entries: Int, bytes: Int64) = (0, 0)
+    @State private var size: (entries: Int, bytes: Int64, hasContent: Bool) = (0, 0, false)
+    private let store: HistoryStore
     @State private var clearing = false
     @State private var cleared = 0
     @State private var needsShortcut = false
     @State private var warnsRisk = false
 
-    /// The switch, with the shortcut's check, and the warning first on an iPhone without Face ID or
-    /// Touch ID (the owner, Nov 21 2026: Senses is not available there until it is acknowledged).
+    init(store: HistoryStore = .shared) {
+        self.store = store
+    }
+
     private var enabled: Binding<Bool> {
-        let gated = HistoryReconnect.gated($capture.enabled, refused: $needsShortcut)
+        let gated = ComputerPreparation.enabled ? $capture.enabled : HistoryReconnect.gated($capture.enabled, refused: $needsShortcut)
         return Binding(get: { gated.wrappedValue }, set: { on in
-            if on, lock.needsRiskAcknowledgement { warnsRisk = true } else { gated.wrappedValue = on }
+            if on, lock.needsRiskAcknowledgement {
+                warnsRisk = true
+            } else if on, ComputerPreparation.enabled, !lock.unlocked, !lock.unavailable {
+                Task { if await lock.open() { capture.enabled = true } }
+            } else {
+                gated.wrappedValue = on
+            }
         })
     }
 
@@ -213,6 +230,14 @@ struct ScreenHistorySettingsView: View {
 
     /// Only while Screen History is on: off, the switch above already says so.
     private var recordingStatus: String {
+        if ComputerPreparation.enabled {
+            if LocalHistory.shared.active {
+                if !LocalHistory.shared.recording { return AppLocalization.text("Waiting for Start Senses in Shortcuts") }
+                if LocalHistory.shared.pausedForTask { return AppLocalization.text("Paused during a phone task") }
+                return AppLocalization.text("Recording")
+            }
+            return AppLocalization.text(LocalHistoryPolicy.current(capture) == nil ? "Choose Apps" : "Ready to start")
+        }
         if capture.status == .reading { return AppLocalization.text(LocalizedStringResource("Recording")) }
         // A run that waits says why: the iPhone is locked, an agent's task, or no local connection.
         if capture.isRunning, let held = capture.held { return AppLocalization.text(LocalizedStringResource(String.LocalizationValue(HistoryNames.status(held)))) }
@@ -238,12 +263,14 @@ struct ScreenHistorySettingsView: View {
                 }
             } footer: {
                 Group {
-                    Text("Poki saves screen text on this iPhone, except password fields and apps you exclude. It pauses while the iPhone is locked. When Poki or an agent searches your history, the matching text goes to your AI provider or that agent.")
+                    if ComputerPreparation.enabled {
+                        Text("Shortcuts can send text or screenshots while your iPhone is unlocked. Matching text goes to your AI provider or agent when they search your history.")
+                    } else {
+                        Text("Poki saves screen text on this iPhone, except password fields and apps you exclude. It pauses while the iPhone is locked. When Poki or an agent searches your history, the matching text goes to your AI provider or that agent.")
+                    }
                 }
                 .settingsFooter()
             }
-
-            SensesUseSection()
 
             Section {
                 NavigationLink {
@@ -253,6 +280,10 @@ struct ScreenHistorySettingsView: View {
                 }
                 .accessibilityIdentifier("screenHistory.excludedApps")
             }
+
+            if ComputerPreparation.enabled { LocalHistorySection() }
+
+            SensesUseSection()
 
             // Retention on the page itself (the owner, Nov 21 2026: a "Screen History Settings" row
             // inside Screen History's settings made no sense).
@@ -298,8 +329,7 @@ struct ScreenHistorySettingsView: View {
                 .settingsFooter()
             }
 
-            // Always here: Screen History cannot be turned on before the shortcut ran once.
-            CellularShortcutSection()
+            if !ComputerPreparation.enabled { CellularShortcutSection() }
 
             Section {
                 Button(role: .destructive) {
@@ -307,19 +337,19 @@ struct ScreenHistorySettingsView: View {
                 } label: {
                     Text("Clear History").frame(maxWidth: .infinity)
                 }
-                .disabled(size.entries == 0 || lock.asking)
+                .disabled(!size.hasContent || lock.asking)
                 .accessibilityIdentifier("screenHistory.clear")
             }
         }
         .navigationTitle(AppLocalization.text("Screen History"))
         .navigationBarTitleDisplayMode(.inline)
         .sensoryFeedback(.success, trigger: cleared)
-        .task(id: capture.changes) { size = await HistoryStore.shared.size() }
+        .task(id: capture.changes) { size = await store.size() }
         .alert(isPresented: $warnsRisk) {
             Alert(title: HistoryRiskText.title, message: HistoryRiskText.body,
                   primaryButton: .destructive(Text("Turn On Anyway")) {
                       lock.acceptRisk()
-                      HistoryReconnect.gated($capture.enabled, refused: $needsShortcut).wrappedValue = true
+                      enabled.wrappedValue = true
                   },
                   secondaryButton: .cancel())
         }
@@ -353,17 +383,22 @@ private struct HistoryPermissionsPage: View {
     @State private var search = ""
 
     /// Poki's own screens are always left out, so Poki is never listed.
-    private var chosen: [String] { (capture.listMode == .exclude ? capture.excluded : capture.included).filter { !HistoryCapture.isPoki($0) } }
+    private var excluding: Bool { capture.listMode == .exclude }
+    private var chosen: [String] {
+        return (excluding ? capture.excluded : capture.included).filter { !HistoryCapture.isPoki($0) }
+    }
 
     /// Apps that can be added: the ones read so far, the suggested ones, then every app Poki knows.
     private var candidates: [String] {
         var all: [String] = []
-        let suggested = capture.listMode == .exclude ? HistoryCapture.suggested : []
-        for app in suggested + seen + KnownApps.all.map(\.id) where !all.contains(where: { $0.caseInsensitiveCompare(app) == .orderedSame }) {
+        let suggested = excluding ? HistoryCapture.suggested : []
+        let installed = ComputerPreparation.enabled ? DynamicApps.userApps.map(\.id) : []
+        for app in suggested + installed + seen + KnownApps.all.map(\.id) where !all.contains(where: { $0.caseInsensitiveCompare(app) == .orderedSame }) {
             all.append(app)
         }
         let open = all.filter { app in
-            !HistoryCapture.isPoki(app) && !HistoryAppNames.isProcess(app) && !HistoryCapture.isWeb(app) && !chosen.contains { $0.caseInsensitiveCompare(app) == .orderedSame }
+            !HistoryCapture.isPoki(app) && !HistoryAppNames.isProcess(app) && !HistoryCapture.isWeb(app)
+                && !chosen.contains { $0.caseInsensitiveCompare(app) == .orderedSame }
         }
         let wanted = search.trimmingCharacters(in: .whitespaces)
         // Unsearched, only what Poki can show properly: an app it knows or has an icon for. Anything
@@ -375,11 +410,15 @@ private struct HistoryPermissionsPage: View {
     }
 
     private func add(_ app: String) {
-        if capture.listMode == .exclude { capture.excluded.append(app) } else { capture.included.append(app) }
+        if excluding {
+            capture.excluded.append(app)
+        } else {
+            capture.included.append(app)
+        }
     }
 
     private func remove(_ app: String) {
-        if capture.listMode == .exclude { capture.excluded.removeAll { $0 == app } } else { capture.included.removeAll { $0 == app } }
+        if excluding { capture.excluded.removeAll { $0 == app } } else { capture.included.removeAll { $0 == app } }
     }
 
     var body: some View {
@@ -392,9 +431,13 @@ private struct HistoryPermissionsPage: View {
                 .pickerStyle(.segmented)
             } footer: {
                 Group {
-                    Text(LocalizedStringKey(capture.listMode == .exclude
-                        ? "Poki never keeps what these apps show. A read of one is dropped before anything is stored."
-                        : "Poki keeps only what these apps show. Every other app is left out."))
+                    if ComputerPreparation.enabled {
+                        Text("Poki checks the app name supplied by Shortcuts. Only set up automations for apps you trust. An unnamed screenshot is skipped in Include Only mode.")
+                    } else {
+                        Text(LocalizedStringKey(excluding
+                            ? "Poki never keeps what these apps show. A read of one is dropped before anything is stored."
+                            : "Poki keeps only what these apps show. Every other app is left out."))
+                    }
                 }
                 .settingsFooter()
             }
@@ -409,7 +452,7 @@ private struct HistoryPermissionsPage: View {
                 if chosen.isEmpty { Text("No Apps").foregroundStyle(.secondary) }
             } header: {
                 Group {
-                    Text(LocalizedStringKey(capture.listMode == .exclude ? "Excluded" : "Included"))
+                    Text(LocalizedStringKey(excluding ? "Excluded" : "Included"))
                 }
                 .settingsHeader()
             }

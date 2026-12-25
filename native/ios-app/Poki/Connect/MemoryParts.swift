@@ -1,3 +1,4 @@
+import PokiCore
 import SwiftUI
 
 // The Memory page's pieces, after the design "Poki 记忆页设计稿" (Paper, page 第二轮定稿, the
@@ -237,12 +238,11 @@ struct UsedIn: View {
     }
 }
 
-/// A grey capsule (TaskCard's quiet capsule), or Poki's blue one for Save.
+/// A grey capsule (TaskCard's quiet capsule).
 struct MemoryPill: View {
     var title: LocalizedStringKey
     var symbol: String? = nil
     var tint: Color = Color(.label)
-    var solid = false
     var action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
@@ -252,12 +252,10 @@ struct MemoryPill: View {
                 if let symbol { Image(systemName: symbol).font(.system(size: 13, weight: .semibold)) }
                 Text(title).font(.allo(.subheadline, .semibold)).lineLimit(1)
             }
-            .foregroundStyle(solid ? Color.white : tint)
+            .foregroundStyle(tint)
             .frame(maxWidth: .infinity, minHeight: 42)
-            // A solid pill that cannot be pressed pales its ground only, as the design draws it: faded
-            // whole, its white words all but vanished into the pale blue.
-            .background(solid ? Tint.blue.opacity(isEnabled ? 1 : 0.25) : Color(.tertiarySystemFill), in: .capsule)
-            .opacity(solid || isEnabled ? 1 : 0.3)
+            .background(Color(.tertiarySystemFill), in: .capsule)
+            .opacity(isEnabled ? 1 : 0.3)
         }
         // Not `.plain`: that halves a disabled button whole, words and all.
         .buttonStyle(PressedDimStyle())
@@ -525,6 +523,9 @@ struct MemoryPageEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var locked = false
+    @State private var original: StoredMemoryPage?
+    @State private var loaded = false
+    @State private var conflict = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -535,6 +536,20 @@ struct MemoryPageEditor: View {
                         .lineLimit(6...30)
                         .focused($focused)
                         .accessibilityIdentifier("memory.pageEditor")
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("-pokiUITestMemoryPageConflict") {
+                        Button("Apply synthetic background write") {
+                            library.writePage(app, text: "Updated synthetic memory", locked: false)
+                        }
+                        .accessibilityIdentifier("memory.fixture.write")
+                        Button("Apply synthetic background deletion") {
+                            library.writePage(app, text: "", locked: false)
+                        }
+                        .accessibilityIdentifier("memory.fixture.delete")
+                        Text(verbatim: library.pageLines(app).map(\.text).joined(separator: "\n"))
+                            .accessibilityIdentifier("memory.fixture.saved")
+                    }
+                    #endif
                 } footer: {
                     Group {
                         Text("Each line is one memory. Remove a line to forget it.")
@@ -543,6 +558,7 @@ struct MemoryPageEditor: View {
                 }
                 Section {
                     Toggle("Locked", isOn: $locked)
+                        .accessibilityIdentifier("memory.pageEditor.lock")
                 } footer: {
                     Group {
                         if locked {
@@ -560,17 +576,28 @@ struct MemoryPageEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Save") {
-                        library.writePage(app, text: text, locked: locked)
-                        dismiss()
+                        if library.savePageEdit(app, original: original, text: text, locked: locked) {
+                            dismiss()
+                        } else {
+                            conflict = true
+                        }
                     }
                     .fontWeight(.semibold)
                     .accessibilityIdentifier("memory.pageEditor.save")
                 }
             }
         }
+        .alert("Memory Page Changed", isPresented: $conflict) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("This page changed while you were editing. Copy your edits before closing and reopening the page.")
+        }
         .onAppear {
-            text = library.pageLines(app).map(\.text).joined(separator: "\n")
-            locked = library.pageLocked(app)
+            guard !loaded else { return }
+            loaded = true
+            original = library.pageForEditing(app)
+            text = original?.text ?? library.pageLines(app).map(\.text).joined(separator: "\n")
+            locked = original?.isLocked ?? false
             focused = true
         }
     }

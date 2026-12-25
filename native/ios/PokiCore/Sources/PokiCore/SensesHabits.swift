@@ -84,8 +84,16 @@ public enum SensesCategory: String, CaseIterable, Codable, Sendable {
 
     /// Whether `text` is about this kind of thing.
     public func isAbout(_ text: String) -> Bool {
-        let lower = text.lowercased()
-        return words.contains { lower.contains($0) }
+        var query = text.lowercased()
+        if self == .music {
+            // A listening verb attached to dictation does not describe a music request.
+            query = query.replacingOccurrences(
+                of: "[听聽]\\s*(?:我(?:的)?\\s*)?(?:口述|[说說]話|[说說]一段)",
+                with: " ",
+                options: .regularExpression
+            )
+        }
+        return words.contains { query.contains($0) }
     }
 }
 
@@ -301,8 +309,10 @@ public enum SensesHabits {
             // A note naming an app of this kind, or about this kind of thing and saying which app to use
             // ("以后都用某某放歌", "always use X for songs"), is the owner's choice and comes first.
             let chooses: (String) -> Bool = { note in
-                category.apps.contains { names(note, $0) }
-                    || (category.isAbout(note) && ["用", "app", "use"].contains { note.lowercased().contains($0) })
+                if category.apps.contains(where: { names(note, $0) }) { return true }
+                guard category.isAbout(note) else { return false }
+                let words = note.lowercased().split { !$0.isLetter && !$0.isNumber }
+                return note.contains("用") || words.contains("app") || words.contains("use")
             }
             if notes.contains(where: chooses) { continue }
             return habit

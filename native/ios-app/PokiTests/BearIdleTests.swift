@@ -6,6 +6,26 @@ import simd
 /// The bear standing on its own: breathes organically, shifts weight, darts eyes, and never clips
 /// its pupils outside its white sclera.
 final class BearIdleTests: XCTestCase {
+    func testEachSpringChannelKeepsTheFilterActiveUntilSettled() {
+        let channels: [WritableKeyPath<BearIdle.Pose, Float>] = [
+            \.scratch, \.rub, \.work, \.tap, \.lower.x, \.lower.y,
+            \.smile, \.shut, \.mouth, \.sparkles,
+        ]
+        for channel in channels {
+            var filter = BearPoseFilter()
+            var target = BearIdle.Pose()
+            filter.reset(to: target, at: 0)
+            XCTAssertFalse(filter.active)
+            target[keyPath: channel] = 1
+            _ = filter.filter(target, at: 1.0 / 60)
+            XCTAssertTrue(filter.active, "Unsettled channel: \(channel)")
+            for frame in 2...180 {
+                _ = filter.filter(target, at: Double(frame) / 60)
+            }
+            XCTAssertFalse(filter.active, "Settled channel: \(channel)")
+        }
+    }
+
     private func headTurn(_ pose: BearIdle.Pose) -> Float { max(abs(pose.headYaw), abs(pose.headPitch), abs(pose.headRoll)) }
 
     /// Thirty seconds without a touch, at the rate it is drawn: it breathes all along, shifts weight,

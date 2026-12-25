@@ -16,7 +16,7 @@ final class ChatHarnessTests: XCTestCase {
     private var saved: [String: Any?] = [:]
     private var app: AppModel?
     private var notes: [String] = []
-    private static let settings = ["chat.provider", "chat.customURL", "chat.customModel", "custom.providers", "chat.customProvider", "chat.model.custom"]
+    private static let settings = ["chat.provider", "chat.customURL", "chat.customModel", "custom.providers", "chat.customProvider", "chat.model.custom", ActivityController.capturePermissionKey]
 
     override func setUp() async throws {
         for key in Self.settings { saved[key] = UserDefaults.standard.object(forKey: key) }
@@ -45,6 +45,35 @@ final class ChatHarnessTests: XCTestCase {
 
     nonisolated private static func json(_ object: [String: Any]) -> String {
         String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+    }
+
+    func testCaptureToolRespectsPersonalContextGateAndPreservesAskUser() {
+        for split in [false, true] {
+            let names = Set(Harness.toolSpecs(inSplitView: split, includeScreenHistory: false,
+                                              includePersonalContext: false, includeAskUser: true).map(\.name))
+            XCTAssertTrue(names.contains("hide_live_activity"))
+            XCTAssertFalse(names.contains("personal_context"))
+            XCTAssertFalse(names.contains("screen_history"))
+            XCTAssertEqual(names.contains("ask_user"), !split)
+        }
+    }
+
+    func testModelCanHideLiveActivityForCapture() async throws {
+        UserDefaults.standard.removeObject(forKey: ActivityController.capturePermissionKey)
+        let server = try FakeCompletions(replies: [
+            FakeCompletions.tool("hide_live_activity", [:]),
+            FakeCompletions.text("Ready to capture."),
+        ])
+        let chat = chat(on: server)
+        chat.send("Hide Poki’s Live Activity so I can take a screenshot.")
+        try await waitForTask(chat)
+
+        let request = try XCTUnwrap(server.requests.first)
+        let tools = try XCTUnwrap(request["tools"] as? [[String: Any]])
+        XCTAssertTrue(tools.contains { ($0["function"] as? [String: Any])?["name"] as? String == "hide_live_activity" })
+        let receipt = try XCTUnwrap(chat.savedCalls.first { $0.name == "hide_live_activity" })
+        XCTAssertTrue(receipt.ok, receipt.answer)
+        XCTAssertTrue(receipt.answer.contains("until this task ends and Poki is opened again"))
     }
 
     func testCountedMessageScrollShowsVerifiedProgressAndStopsAtTheTarget() async throws {
@@ -331,6 +360,39 @@ final class ChatHarnessTests: XCTestCase {
             } else {
                 XCTAssertTrue(result.text.contains("1 of 1 older messages") && result.text.contains("Older 6"), result.text)
             }
+        }
+    }
+
+    func testSendingMessageTextWithAQuantitySkipsScrollVerification() async throws {
+        for request in ["给妈妈发微信：帮我买 5 条毛巾", "给妈妈发一条微信：往上翻两页能看到照片"] {
+            let server = try FakeCompletions(replies: [
+                FakeCompletions.tool("finish_task", ["success": true, "summary": "Message sent.",
+                                                     "details": [], "answer": ["kind": "action"]]),
+                FakeCompletions.text("Message sent."),
+            ])
+            let chat = self.chat(on: server)
+            defer { SessionStore.shared.delete(chat.sessionID) }
+            let result = await chat.runDelegated(request)
+            let first = try XCTUnwrap(server.requests.first)
+            XCTAssertFalse(Self.toolNames(first).contains("count_messages"), request)
+            XCTAssertFalse(FakeCompletions.system(first).contains("count_messages"), request)
+            XCTAssertEqual(result.success, true, result.text)
+        }
+    }
+
+    func testFinishingBeforeTheFifthMessageIsVerifiedRejectsSuccess() async throws {
+        for request in ["每次最多滑 1 屏，往上翻到第 5 条消息", "在微信里往上翻，直到第 5 条消息", "往上翻到第 5 条消息就停"] {
+            let server = try FakeCompletions(replies: [
+                FakeCompletions.tool("finish_task", ["success": true, "summary": "Reached the fifth message.",
+                                                     "details": [], "answer": ["kind": "action"]]),
+                FakeCompletions.text("Reached the fifth message."),
+            ])
+            let chat = self.chat(on: server)
+            defer { SessionStore.shared.delete(chat.sessionID) }
+            let result = await chat.runDelegated(request)
+            XCTAssertEqual(result.success, false, request)
+            let receipt = Self.toolAnswer(try XCTUnwrap(server.requests.last))
+            XCTAssertTrue(receipt.contains("Confirmed 0 of 5 older messages."), receipt)
         }
     }
 
@@ -2176,6 +2238,37 @@ final class ChatHarnessTests: XCTestCase {
         return chat
     }
 
+    func testQuickRequestsAnswerLocallyAndPreserveContextForTheNextModelTurn() async throws {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: SpeedOptions.instantKey)
+        defer { defaults.set(saved, forKey: SpeedOptions.instantKey) }
+        defaults.set(true, forKey: SpeedOptions.instantKey)
+        let server = try FakeCompletions(replies: [FakeCompletions.text("I can explain that.")])
+        let chat = newChat(on: server)
+        let question = "What is my iOS version?"
+        let answer = "iOS \(UIDevice.current.systemVersion)"
+        try await Self.ask(chat, question)
+        XCTAssertTrue(chat.entries.contains { if case .poki(answer) = $0.kind { true } else { false } })
+        XCTAssertTrue(chat.calls.isEmpty)
+        XCTAssertTrue(server.requests.isEmpty)
+        try await Self.ask(chat, "What changed in this version?")
+        let request = try XCTUnwrap(server.requests.last)
+        let messages = try XCTUnwrap(request["messages"] as? [[String: Any]])
+        XCTAssertTrue(messages.contains { $0["role"] as? String == "user" && Self.json($0).contains(question) })
+        XCTAssertTrue(messages.contains { $0["role"] as? String == "assistant" && Self.json($0).contains(answer) })
+    }
+
+    func testQuickRequestsAreOffByDefault() async throws {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: SpeedOptions.instantKey)
+        defer { defaults.set(saved, forKey: SpeedOptions.instantKey) }
+        defaults.removeObject(forKey: SpeedOptions.instantKey)
+        XCTAssertFalse(SpeedOptions.instant)
+        let server = try FakeCompletions(replies: [FakeCompletions.text("Model reply.")])
+        try await Self.ask(newChat(on: server), "What is my iOS version?")
+        XCTAssertTrue(server.requests.contains { $0["tools"] != nil })
+    }
+
     private static func train(_ number: String, _ depart: String) -> [String: Any] {
         ["id": number, "title": number, "date": "11月20日 周四", "from": "北京南", "to": "上海虹桥", "depart": depart,
          "arrive": "12:28", "price": "¥626", "seats": [["name": "二等座", "left": "有"]]]
@@ -2400,8 +2493,74 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertTrue(prompt.contains("two visible iPhone Split View apps"))
         XCTAssertFalse(prompt.contains("web_open"))
         let offered = (request["tools"] as? [[String: Any]] ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
-        // personal_context is the chat's way into Screen History since the Senses work (6600edd8).
-        XCTAssertEqual(Set(offered), ["look", "do", "status", "personal_context", "report_plan", "finish_task"])
+        // A previous test may have enabled personal context; respect the current permission.
+        var expected: Set<String> = ["look", "do", "status", "hide_live_activity", "report_plan", "finish_task"]
+        if SensesContext.offered { expected.insert("personal_context") }
+        XCTAssertEqual(Set(offered), expected)
+    }
+
+    func testOwnerBackupFileImportWaitsForManualContinuation() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("OwnerBackup-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let suite = "OwnerBackup-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: SessionStore.archivedEarlierKey)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let sessions = SessionStore(folder: folder.appendingPathComponent("Sessions"), defaults: defaults, deferLoad: true)
+        let memory = RoutineStore(url: folder.appendingPathComponent("memory.json"))
+        let library = MemoryLibrary(store: memory, sessionStore: sessions)
+        let task = "Inspect the saved Wi-Fi task and report the result."
+        let evidence = "Earlier action was confirmed; do not repeat it."
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var request = ChatEntry(.you(task, delivered: true))
+        request.at = now
+        var card = ChatEntry(.plan([]))
+        card.at = now
+        var receipt = ChatEntry(.step(evidence, ok: true))
+        receipt.at = now
+        let saved = SavedSession(id: "owner-backup-task", kind: .poki, client: nil, title: task,
+                                 started: now, updated: now, live: true, outcome: nil,
+                                 entries: [request, card, receipt], calls: [])
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try JSON.parse(String(decoding: encoder.encode(saved), as: UTF8.self))
+        let export = RoutineStore(url: nil)
+        export.extrasProvider = { ["sessions": .array([encoded])] }
+        let file = folder.appendingPathComponent(RoutineStore.backupName)
+        try export.exportData(includeExtras: true).write(to: file)
+
+        let received = expectation(description: "only the owner's continuation reaches the model")
+        let server = try FakeCompletions(replies: [FakeCompletions.text("Ready to continue.")],
+                                         onRequest: { _ in received.fulfill() })
+        let chat = chat(on: server, kind: .poki, store: sessions)
+        chat.newConversation()
+        // Exercise the same file-import handler as Settings > Memory > Import.
+        await library.importFile(file)
+        let restored = try XCTUnwrap(sessions.session(saved.id), library.message ?? "")
+        XCTAssertEqual(restored.outcome, .interrupted)
+        XCTAssertEqual(restored.entries[1].interrupted, true)
+        XCTAssertEqual(restored.entries[2], receipt)
+        XCTAssertFalse(chat.running)
+        XCTAssertTrue(server.requests.isEmpty, "Import must not send a model request")
+        XCTAssertTrue(chat.savedCalls.isEmpty, "Import must not replay saved actions")
+
+        let reopened = SessionStore(folder: folder.appendingPathComponent("Sessions"), defaults: defaults)
+        XCTAssertEqual(reopened.session(saved.id), restored, "The import must survive reopening the store")
+        chat.restore(restored)
+        XCTAssertTrue(server.requests.isEmpty, "Opening history must not run the task")
+        let completed = expectation(description: "manual continuation finished")
+        ChatModel.afterTask = { _ in completed.fulfill() }
+        chat.send("continue")
+        await fulfillment(of: [received, completed], timeout: 10)
+        let payload = Self.json(try XCTUnwrap(server.requests.first))
+        XCTAssertTrue(payload.contains(task), "The owner's continuation must reach the actual model request")
+        XCTAssertTrue(payload.contains(evidence), "The model must receive the prior action evidence")
+        XCTAssertFalse(chat.running)
+        sessions.flush()
+        ChatModel.afterTask = nil
     }
 
     func testInterruptedConversationReachesModelAfterReload() async throws {
@@ -2450,6 +2609,29 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertTrue(sent.contains(request), "the restored task must reach the model, not only the screen")
         XCTAssertTrue(sent.contains("Inspect Wi-Fi"), "the model needs the interrupted plan")
         restored.stop()
+    }
+
+    func testContinuationPickerRejectsInvalidSignedAndOverflowingChoices() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let sessions = ["Check the settings", "Organize the photos"].enumerated().map { index, text in
+            SavedSession(id: "choice-\(index)", kind: .poki, client: nil, title: text,
+                         started: now, updated: now, live: false, outcome: .interrupted,
+                         entries: [ChatEntry(.you(text, delivered: true))], calls: [])
+        }
+        let choices = sessions.map(\.id)
+        for input in ["-1", "-2", "-1.", "(-1)", "−1", "－1", "–1", "—1", "‑1", "- 1", "--1", "1-", String(Int.min), String(Int.max),
+                      "99999999999999999999999999", "0", "3"] {
+            switch ChatContinuation.resolve(input, current: "new", choices: choices, sessions: sessions) {
+            case .clarify(let listed): XCTAssertEqual(listed.map(\.id), choices, input)
+            case .resume, .newTask: XCTFail("Invalid choice must not select or start a task: \(input)")
+            }
+        }
+        for (input, index) in [("1", 0), ("1.", 0), ("+1", 0), ("第一个", 0), ("2", 1)] {
+            switch ChatContinuation.resolve(input, current: "new", choices: choices, sessions: sessions) {
+            case .resume(let session): XCTAssertEqual(session.id, choices[index], input)
+            case .clarify, .newTask: XCTFail("Valid choice must still select the requested task: \(input)")
+            }
+        }
     }
 
     func testTimeQualifiedContinuationRequiresTheOwnersChoice() async throws {
@@ -2820,7 +3002,17 @@ final class ChatHarnessTests: XCTestCase {
             return (source, elements)
         }
         func tap(_ name: String, field: Bool = false) async throws {
-            let read = try await screen("before-\(name)")
+            var read = try await screen("before-\(name)")
+            if field {
+                // The round before leaves its keyboard sliding away over this window's field, and a
+                // tap sent meanwhile lands on the keyboard (simulator: gone after about 0.45 s). The
+                // screen read used to take long enough to outlast it.
+                let end = ContinuousClock.now + .seconds(3)
+                while read.source.contains("XCUIElementTypeKeyboard"), ContinuousClock.now < end {
+                    try await Task.sleep(for: .milliseconds(100))
+                    read = try await screen("before-\(name)")
+                }
+            }
             let element = try XCTUnwrap(read.elements.items.first {
                 field ? $0.kind.contains("TextView") : $0.kind.contains("Button") && ($0.label == name || $0.name == name)
             }, "the chat must show \(name): \(read.source)")
@@ -2832,8 +3024,14 @@ final class ChatHarnessTests: XCTestCase {
         }
         func paste(_ text: String) async throws {
             UIPasteboard.general.string = text
-            XCTAssertTrue(UIApplication.shared.sendAction(#selector(UIResponder.paste(_:)), to: nil, from: nil, for: nil),
-                          "the focused chat field must accept the system paste action")
+            // The field takes focus a moment after its tap is reported sent (simulator: within 25 ms).
+            var accepted = false
+            let end = ContinuousClock.now + .seconds(2)
+            repeat {
+                accepted = UIApplication.shared.sendAction(#selector(UIResponder.paste(_:)), to: nil, from: nil, for: nil)
+                if !accepted { try await Task.sleep(for: .milliseconds(20)) }
+            } while !accepted && ContinuousClock.now < end
+            XCTAssertTrue(accepted, "the focused chat field must accept the system paste action")
             let read = try await screen("pasted-text")
             XCTAssertTrue(read.source.contains("value=\"\(text)\""), "the complete text must reach the field: \(read.source)")
         }
@@ -4302,7 +4500,8 @@ final class ChatHarnessTests: XCTestCase {
                 XCTAssertTrue(prompt.contains("### 简体中文"), "\(request) must keep Chinese examples")
             }
         }
-        XCTAssertFalse(Harness.taskInstructions(for: "打开设置查看通用里的关于本机").text.contains("Automatic Unlock"))
+        XCTAssertTrue(Harness.taskInstructions(for: "打开设置查看通用里的关于本机").text.contains("Automatic Unlock"))
+        XCTAssertFalse(Harness.taskInstructions(for: "打开设置查看通用里的关于本机", includeAutomaticUnlock: false).text.contains("Automatic Unlock"))
     }
 
     func testScreenshotIDStrippedForNonCardTasksAndKeptAfterWideningToCardApp() async throws {
@@ -4766,6 +4965,36 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertEqual(transport.screenReads, counts[3], "Empty finish do must not trigger an extra screen read")
         XCTAssertFalse(taskLogs.contains { $0.contains("[agent] started: Look at the screen") }, "Empty finish do must not log a Look at the screen step: \(taskLogs)")
         XCTAssertFalse(taskLogs.contains { $0.contains("a tap hit the Live Activity") }, "Returning to Poki on empty finish must not misreport a Live Activity tap: \(taskLogs)")
+    }
+
+    func testStrippingScreenshotIDPreservesManualUnlockRequiredAndReplayedSkills() {
+        let answer = PokiCore.ToolAnswer(
+            text: "screenshot_id: 1234abcd-5678-90ef\nAutomatic unlock could not be confirmed. Nothing was sent.",
+            jpeg: nil,
+            isError: true,
+            manualUnlockRequired: true,
+            replayedSkills: ["open-settings"]
+        )
+        let stripped = Harness.strippingScreenshotID(from: answer)
+        XCTAssertFalse(stripped.text.contains("screenshot_id:"))
+        XCTAssertTrue(stripped.manualUnlockRequired, "Stripping screenshot_id must not drop manualUnlockRequired")
+        XCTAssertEqual(stripped.replayedSkills, ["open-settings"], "Stripping screenshot_id must not drop replayedSkills")
+    }
+
+    func testVoicePhoneResultMarksManualUnlockRequiredAsWaitingForOwner() async {
+        let host = AppCoreHost()
+        host.update(runner: .running)
+        host.onAutoUnlock { _ in .failed }
+        let automation = FakeAutomation()
+        _ = automation.prepare()
+        automation.lockScreen()
+        let transport = SessionScreenTransport(session: automation, reportsLockBeforeSession: true)
+        let core = LiveCore(host: host, transport: transport)
+        let result = await core.tool("look", arguments: "{}")
+        XCTAssertTrue(result.manualUnlockRequired, result.text)
+        let voiceResult = VoicePhoneResult(result)
+        XCTAssertTrue(voiceResult.failed)
+        XCTAssertTrue(voiceResult.waitingForOwner, "VoicePhoneResult must treat manualUnlockRequired as waitingForOwner")
     }
 }
 
@@ -5318,6 +5547,7 @@ private actor PasteReceiptTransport: HTTPTransport {
 
 final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
     private let session: FakeAutomation
+    let reportsLockBeforeSession: Bool
     private let beforeRequest: (@Sendable () async -> Void)?
     private let beforePathRequest: (@Sendable (String) async -> Void)?
     private let screenLabel: @Sendable () -> String
@@ -5337,8 +5567,10 @@ final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
          activeApp: @escaping @Sendable () -> (bundleID: String, name: String) = { ("com.apple.Preferences", "Settings") },
          unavailableApp: String? = nil,
          onRefusal: (@Sendable (String) -> Void)? = nil,
+         reportsLockBeforeSession: Bool = false,
          screenLabel: @escaping @Sendable () -> String = { "General" }) {
         self.session = session
+        self.reportsLockBeforeSession = reportsLockBeforeSession
         self.screenLabel = screenLabel
         self.beforeRequest = beforeRequest
         self.beforePathRequest = beforePathRequest
@@ -5352,6 +5584,9 @@ final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
         let path = url.path.replacingOccurrences(of: #"^/session/[^/]+"#, with: "", options: .regularExpression)
         await beforeRequest?()
         await beforePathRequest?(path)
+        if path == "/wda/locked", reportsLockBeforeSession {
+            return (200, (["value": .bool(session.isScreenLocked)] as JSON).data())
+        }
         guard session.isOpen else { throw URLError(.cannotConnectToHost) }
         let value: JSON
         switch path {

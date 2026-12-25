@@ -57,12 +57,17 @@ final class ActionLog {
 
     private(set) var entries: [Entry] = []
     private let file: URL
-    private var loaded = false
+    private let ioQueue = DispatchQueue(label: "nz.zheha.poki.action-log", qos: .utility)
+    @ObservationIgnored private var loaded = false
 
-    private init() {
+    private convenience init() {
         let folder = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
             ?? FileManager.default.temporaryDirectory
-        file = folder.appendingPathComponent("action-log.jsonl")
+        self.init(file: folder.appendingPathComponent("action-log.jsonl"))
+    }
+
+    init(file: URL) {
+        self.file = file
     }
 
     func add(_ text: String, app: String?, ok: Bool, session: String?, caller: String? = nil,
@@ -70,36 +75,90 @@ final class ActionLog {
         load()
         let entry = Entry(at: Date(), text: text, app: app, ok: ok, session: session, caller: caller, kind: kind, detail: detail, why: why)
         entries.append(entry)
-        if entries.count > Self.keep + Self.slack { trim(); return }
-        guard var line = try? JSONEncoder().encode(entry) else { return }
-        line.append(0x0A)
-        if let handle = try? FileHandle(forWritingTo: file) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: line)
-        } else {
-            try? line.write(to: file, options: .atomic)
+        if entries.count > Self.keep + Self.slack {
+            trim()
+            return
+        }
+        let target = file
+        ioQueue.async {
+            Self.appendOnDisk(entry, to: target)
         }
     }
 
     func load() {
         guard !loaded else { return }
         loaded = true
-        guard let data = try? Data(contentsOf: file) else { return }
-        let decoder = JSONDecoder()
-        entries = data.split(separator: 0x0A).compactMap { try? decoder.decode(Entry.self, from: Data($0)) }
-        if entries.count > Self.keep + Self.slack { trim() }
+        let target = file
+        ioQueue.async { [weak self] in
+            let diskEntries = Self.readFromDisk(target)
+            guard !diskEntries.isEmpty else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let existingIDs = Set(self.entries.map(\.id))
+                let prefix = diskEntries.filter { !existingIDs.contains($0.id) }
+                if !prefix.isEmpty {
+                    self.entries = prefix + self.entries
+                    if self.entries.count > Self.keep + Self.slack {
+                        self.trim()
+                    }
+                }
+            }
+        }
     }
 
-    /// Drops the oldest entries and writes the file again, whole.
+    /// Waits for all queued background file operations to finish.
+    func flush() {
+        ioQueue.sync {}
+    }
+
+    /// Drops the oldest entries and writes the file again, whole, on the background queue.
     private func trim() {
         entries = Array(entries.suffix(Self.keep))
+        let snapshot = entries
+        let target = file
+        ioQueue.async {
+            Self.rewriteOnDisk(snapshot, to: target)
+        }
+    }
+
+    nonisolated private static func readFromDisk(_ file: URL) -> [Entry] {
+        guard let data = try? Data(contentsOf: file) else { return [] }
+        let decoder = JSONDecoder()
+        return data.split(separator: 0x0A).compactMap { try? decoder.decode(Entry.self, from: Data($0)) }
+    }
+
+    nonisolated private static func appendOnDisk(_ entry: Entry, to file: URL) {
+        guard var line = try? JSONEncoder().encode(entry) else { return }
+        line.append(0x0A)
+        if let handle = try? FileHandle(forUpdating: file) {
+            defer { try? handle.close() }
+            do {
+                let end = try handle.seekToEnd()
+                if end > 0 {
+                    try handle.seek(toOffset: end - 1)
+                    let last = try handle.read(upToCount: 1)
+                    _ = try handle.seekToEnd()
+                    // A previous write may have stopped before its newline. Keep the next
+                    // entry on its own line, whether that tail is complete JSON or damaged.
+                    if last != Data([0x0A]) { try handle.write(contentsOf: Data([0x0A])) }
+                }
+                try handle.write(contentsOf: line)
+            } catch { return }
+        } else {
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? line.write(to: file, options: .atomic)
+        }
+    }
+
+    nonisolated private static func rewriteOnDisk(_ entries: [Entry], to file: URL) {
         let encoder = JSONEncoder()
         var data = Data()
         for entry in entries {
             guard let line = try? encoder.encode(entry) else { continue }
-            data.append(line); data.append(0x0A)
+            data.append(line)
+            data.append(0x0A)
         }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: file, options: .atomic)
     }
 
@@ -148,9 +207,10 @@ enum ObservingDigest {
             case "shared", "notShared": 600
             default: nil
             }
-            if let window, let i = out.lastIndex(where: { $0.text == record.kind }),
-               record.at.timeIntervalSince(out[i].at) < window,
-               record.kind != "leftOut" || out[i].app == record.detail {
+            if let window, let i = out.lastIndex(where: {
+                   $0.text == record.kind && (record.kind != "leftOut" || $0.app == record.detail)
+               }),
+               record.at.timeIntervalSince(out[i].at) < window {
                 counts[i] += 1
                 out[i].at = record.at
                 continue

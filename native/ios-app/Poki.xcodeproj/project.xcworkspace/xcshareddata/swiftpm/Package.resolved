@@ -1,5 +1,4 @@
 {
-  "originHash" : "68cd828d1fb34e972cb879c2ad2865e4d33635f6161101d1358a1ba082b88ca9",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -50,7 +49,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/xibbon/PiSwift.git",
       "state" : {
-        "revision" : "13f157d78ec2eb1ed95d5623518ec92f8aaf7ef0"
+        "revision" : "749eeef2eba0abffd4ad071f81e387da5a0ffac3"
       }
     },
     {

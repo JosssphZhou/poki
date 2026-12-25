@@ -38,35 +38,92 @@ final class AppIconStore {
     @ObservationIgnored private var directory = DynamicApps.version
     @ObservationIgnored private var memory: [String: UIImage] = [:]
     @ObservationIgnored private var unknown: Set<String> = []
+    @ObservationIgnored private var missingByLook: Set<String> = []
     @ObservationIgnored private var fetching: Set<String> = []
+    private static var carriedCache: [String: UIImage] = [:]
+    private static var carriedMissing: Set<String> = []
+    nonisolated private static let installedCacheLock = NSLock()
+    nonisolated(unsafe) private static var installedCache: [String: Bool] = [:]
     /// The installed icon of a bundle ID in the light or dark look; the iPhone's own unless a test says.
     @ObservationIgnored private let installedIcon: (String, Bool) -> UIImage?
     private static let log = Logger(subsystem: "nz.zheha.poki", category: "icons")
+
+    @ObservationIgnored var lookup: (String) async -> AppStoreLookup.Answer = { await AppStoreLookup.icon($0) }
 
     init(installed: ((String, Bool) -> UIImage?)? = nil) {
         installedIcon = installed ?? { SystemIcons.icon($0, dark: $1) }
     }
 
+    /// While true (before the first frame is displayed), `icon(_:dark:)` returns bundled/cached icons
+    /// immediately and queues installed-icon checks to run in one batch right after the first frame.
+    @ObservationIgnored var deferSystemLookups = false
+    private struct DeferredLookup: Hashable {
+        let app: String
+        let dark: Bool
+    }
+
+    @ObservationIgnored private var pendingSystemLookups: Set<DeferredLookup> = []
+
+    func flushDeferredSystemLookups() {
+        deferSystemLookups = false
+        guard !pendingSystemLookups.isEmpty else { return }
+        let queued = pendingSystemLookups
+        pendingSystemLookups.removeAll()
+        var upgraded = false
+        for entry in queued {
+            let app = entry.app
+            let dark = entry.dark
+            guard let key = Self.key(app) else { continue }
+            let look = key + (dark ? "|dark" : "|light")
+            if memory[look] != nil { continue }
+            let id = Self.bundleID(app)
+            let ids = id.map { KnownApps.byID[$0.lowercased()]?.ids ?? [$0] } ?? []
+            if let installed = ids.lazy.compactMap({ self.installedIcon($0, dark) }).first(where: Self.isVisible) {
+                memory[look] = installed
+                upgraded = true
+            }
+        }
+        if upgraded { announce() }
+    }
+
     /// The icon of `app` (a bundle ID, or an app's name in English or Chinese) from this iPhone, the
     /// app's own bundle or the disk cache; nil when only the App Store could have it, or nothing can.
     /// `dark`: the iPhone's own icons come in its dark style in dark mode, so each look is kept apart.
-    func icon(_ app: String, dark: Bool = false) -> UIImage? {
+    /// When `deferSystemLookup` or `deferSystemLookups` is true (frame 0 during launch), avoids synchronous
+    /// IconServices XPC if a bundled or disk-cached icon can satisfy the frame immediately, then upgrades
+    /// in one batch right after the first frame.
+    func icon(_ app: String, dark: Bool = false, deferSystemLookup: Bool = false) -> UIImage? {
         _ = arrivals
         followDirectory()
         guard let key = Self.key(app) else { return nil }
         let look = key + (dark ? "|dark" : "|light")
         if let hit = memory[look] ?? memory[key] { return hit }
-        if unknown.contains(key) { return nil }
+        if unknown.contains(key) || missingByLook.contains(look) { return nil }
         let id = Self.bundleID(app)
+        if deferSystemLookup || deferSystemLookups {
+            if id != nil {
+                pendingSystemLookups.insert(DeferredLookup(app: app, dark: dark))
+            }
+            if let fast = Self.bundled(id) ?? id.flatMap(DiskCache.read) {
+                return fast
+            }
+            return nil
+        }
         let ids = id.map { KnownApps.byID[$0.lowercased()]?.ids ?? [$0] } ?? []
         if let installed = ids.lazy.compactMap({ self.installedIcon($0, dark) }).first(where: Self.isVisible) {
             memory[look] = installed
             return installed
         }
         let carried = Self.bundled(id)
-        if let carried, let id { Self.log.info("No installed icon for \(id, privacy: .public); showing the carried one") }
+        if carried != nil, let id { Self.log.info("No installed icon for \(id, privacy: .public); showing the carried one") }
         let found = carried ?? id.flatMap(DiskCache.read)
-        if let found { memory[key] = found } else if id == nil { unknown.insert(key) }
+        if let found {
+            memory[key] = found
+        } else if id == nil {
+            unknown.insert(key)
+        } else {
+            missingByLook.insert(look)
+        }
         return found
     }
 
@@ -78,10 +135,14 @@ final class AppIconStore {
               !fetching.contains(id), !DiskCache.missedRecently(id) else { return }
         fetching.insert(id)
         defer { fetching.remove(id) }
-        switch await AppStoreLookup.icon(id) {
+        switch await lookup(id) {
         case .found(let image):
             DiskCache.write(image, id)
+            followDirectory()
+            guard Self.bundleID(app) == id else { return }
             memory[key] = image
+            missingByLook.remove(key + "|light")
+            missingByLook.remove(key + "|dark")
             announce()
         case .absent:
             DiskCache.missed(id)
@@ -141,6 +202,9 @@ final class AppIconStore {
         directory = version
         memory.removeAll()
         unknown.removeAll()
+        missingByLook.removeAll()
+        SystemIcons.resetCache()
+        Self.installedCacheLock.withLock { Self.installedCache.removeAll() }
         return true
     }
 
@@ -154,8 +218,19 @@ final class AppIconStore {
     /// there is nothing to read, and iOS draws its generic icon for some installed apps too (build 863
     /// showed it for Taobao), so a missing icon proves nothing.
     static func installedOnPhone(_ id: String) -> Bool? {
-        guard SystemIcons.enabled, SystemIcons.icon(id, dark: false) != nil else { return nil }
-        return true
+        guard SystemIcons.enabled else { return nil }
+        let installed = SystemIcons.icon(id, dark: false) != nil
+        installedCacheLock.withLock { installedCache[id] = installed }
+        return installed ? true : nil
+    }
+
+    /// Thread-safe cached lookup for background callers without blocking on `DispatchQueue.main.sync`.
+    nonisolated static func cachedInstalledOnPhone(_ id: String) -> Bool? {
+        if let hit = installedCacheLock.withLock({ installedCache[id] }) {
+            return hit ? true : nil
+        }
+        Task { @MainActor in _ = installedOnPhone(id) }
+        return nil
     }
 
     /// The bundle IDs of the apps `text` names, in any of their names: "打开美团外卖点下酒菜" names Meituan
@@ -163,6 +238,7 @@ final class AppIconStore {
     /// only as a whole word, and one-letter names ("X") never. A name of digits ("12306") counts next to
     /// Chinese text ("打开12306查询") but not inside a longer run of Latin letters or digits.
     static func bundleIDs(namedIn text: String) -> [String] {
+        let original = Array(text)
         let text = Array(text.lowercased())
         var found: [String] = []
         var i = 0
@@ -177,6 +253,11 @@ final class AppIconStore {
                 if AppCapsule.everydayChinese.contains(name) {
                     return CapsuleText.appGoes(after: String(text[..<i]))
                 }
+                if name == "music" {
+                    let end = i + chars.count
+                    guard original.count == text.count else { return false }
+                    if String(original[i..<end]) != "Music" { return false }
+                }
                 if name == "phone" {
                     let before = text[..<i].reversed().drop(while: \.isWhitespace).prefix(while: \.isLetter)
                     let after = text[(i + chars.count)...].drop(while: \.isWhitespace).prefix(while: \.isLetter)
@@ -187,7 +268,8 @@ final class AppIconStore {
                 // A Latin name stops at any letter; a number only at a Latin letter or a digit, as Chinese
                 // characters are letters too and sit right against it.
                 let numeric = chars.allSatisfy(\.isNumber)
-                let joins: (Character) -> Bool = numeric ? { $0.isASCII && ($0.isLetter || $0.isNumber) } : { $0.isLetter }
+                let joins: (Character) -> Bool = numeric || name == "apple music"
+                    ? { $0.isASCII && ($0.isLetter || $0.isNumber) } : { $0.isLetter }
                 return (i == 0 || !joins(text[i - 1])) && (i + chars.count == text.count || !joins(text[i + chars.count]))
             }
             guard let hit, let id = KnownApps.byName[hit] else { i += 1; continue }
@@ -226,8 +308,15 @@ final class AppIconStore {
 
     /// One of the PNGs in Poki/AppIcons by its file name, at the Home Screen's 3x.
     static func carried(_ file: String) -> UIImage? {
-        guard let path = Bundle.main.path(forResource: file, ofType: "png"), let image = UIImage(contentsOfFile: path)?.cgImage else { return nil }
-        return UIImage(cgImage: image, scale: 3, orientation: .up)
+        if let hit = carriedCache[file] { return hit }
+        if carriedMissing.contains(file) { return nil }
+        guard let path = Bundle.main.path(forResource: file, ofType: "png"), let image = UIImage(contentsOfFile: path)?.cgImage else {
+            carriedMissing.insert(file)
+            return nil
+        }
+        let loaded = UIImage(cgImage: image, scale: 3, orientation: .up)
+        carriedCache[file] = loaded
+        return loaded
     }
 }
 
@@ -274,15 +363,62 @@ private enum SystemIcons {
         return unsafeBitCast(method_getImplementation(method), to: Call.self)
     }()
 
-    /// The generic icon iOS draws for an app it does not know, in each look: what a made-up bundle ID gets.
-    private static let generic: [Bool: Data] = Dictionary(uniqueKeysWithValues: [false, true].compactMap { dark in
-        raw("nz.zheha.poki.no-such-app", dark: dark)?.pngData().map { (dark, $0) }
-    })
+    /// The generic icon iOS draws for an app it does not know, resolved lazily per appearance so
+    /// launch only pays for the current appearance instead of rendering both light and dark.
+    private static var genericCache: [Bool: [UInt8]?] = [:]
+    private static var missingCache: Set<String> = []
+
+    private static func genericSignature(dark: Bool) -> [UInt8]? {
+        if let cached = genericCache[dark] { return cached }
+        let sig = raw("nz.zheha.poki.no-such-app", dark: dark).flatMap(pixelSignature)
+        genericCache[dark] = sig
+        return sig
+    }
+
+    static func resetCache() {
+        missingCache.removeAll()
+    }
 
     /// The installed icon in the light or the dark look, whichever the page itself is in.
     static func icon(_ id: String, dark: Bool) -> UIImage? {
-        guard enabled, let image = raw(id, dark: dark), let data = image.pngData() else { return nil }
-        return data == generic[dark] ? nil : image
+        guard enabled else { return nil }
+        let cacheKey = id + (dark ? "|1" : "|0")
+        if missingCache.contains(cacheKey) { return nil }
+        guard let image = raw(id, dark: dark), let sig = pixelSignature(image) else {
+            missingCache.insert(cacheKey)
+            return nil
+        }
+        // Reject invisible or generic placeholder icons using the already-rasterized 16x16 bitmap.
+        guard stride(from: 3, to: sig.count, by: 4).contains(where: { sig[$0] > 8 }) else {
+            missingCache.insert(cacheKey)
+            return nil
+        }
+        if sig == genericSignature(dark: dark) {
+            missingCache.insert(cacheKey)
+            return nil
+        }
+        return image
+    }
+
+    private static func pixelSignature(_ image: UIImage) -> [UInt8]? {
+        guard let cg = image.cgImage, cg.width > 0, cg.height > 0 else { return nil }
+        let side = 16
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let ok = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let ctx = CGContext(
+                data: buffer.baseAddress,
+                width: side,
+                height: side,
+                bitsPerComponent: 8,
+                bytesPerRow: side * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            ctx.interpolationQuality = .low
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        return ok ? pixels : nil
     }
 
     /// Format 2 is the Home Screen's 60-point icon. iOS draws it in the look of the current trait
@@ -325,7 +461,7 @@ private enum DiskCache {
 }
 
 /// The App Store's public lookup (iTunes Search API) by bundle ID, in the store of the phone's region.
-private enum AppStoreLookup {
+enum AppStoreLookup {
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 6

@@ -4,7 +4,7 @@ import Foundation
 import UIKit
 
 enum VoiceReadyCue {
-    private static let duration: TimeInterval = 0.18
+    private static let duration = VoiceOpeningFeedback.readyChimeDuration
     private static let silentThreshold: TimeInterval = 0.08
     @MainActor private static var soundID: SystemSoundID = 0
 
@@ -66,19 +66,7 @@ enum VoiceReadyCue {
         let count = Int(Double(rate) * duration)
         var pcm = Data(capacity: count * 2)
         for i in 0..<count {
-            let t = Double(i) / Double(rate)
-            var sample = 0.0
-            if t < 0.075 {
-                let attack = min(1.0, t / 0.008)
-                let decay = exp(-t * 28.0)
-                sample += 0.18 * attack * decay * sin(2.0 * .pi * 587.33 * t)
-            }
-            if t >= 0.065 {
-                let dt = t - 0.065
-                let attack = min(1.0, dt / 0.008)
-                let decay = exp(-dt * 24.0)
-                sample += 0.22 * attack * decay * sin(2.0 * .pi * 880.0 * dt)
-            }
+            let sample = VoiceOpeningFeedback.readyChimeSample(at: Double(i) / Double(rate))
             let clamped = Int16(max(-1.0, min(1.0, sample)) * Double(Int16.max))
             var le = clamped.littleEndian
             withUnsafeBytes(of: &le) { pcm.append(contentsOf: $0) }

@@ -13,6 +13,7 @@ final class FakeWDA: HTTPTransport, @unchecked Sendable {
 
     let usesDynamicScreenSize: Bool
     let supportsPaneSelection: Bool
+    var reportsLockBeforeSession = false
 
     init(dynamicSize: Bool = false, paneSelection: Bool = false) {
         usesDynamicScreenSize = dynamicSize
@@ -144,15 +145,30 @@ final class FakeHost: CoreHost, @unchecked Sendable {
     let texts = LockedBox<[RecognizedText]?>(nil)
     let widths = LockedBox<[Int]>([])
     let warmUps = LockedBox(0)
-    let unlock = LockedBox<(@Sendable (Double) -> Bool)?>(nil)
-    func unlockForLocalTask(timeout: Double) async -> Bool { unlock.value?(timeout) ?? false }
+    let finishedExternalTasks = LockedBox<[String]>([])
+    let unlock = LockedBox<(@Sendable (Double) -> AutoUnlockOutcome)?>(nil)
+    let waitForUnlock = LockedBox<(@Sendable () async -> AutoUnlockOutcome)?>(nil)
+    let onRunnerState = LockedBox<(@Sendable () -> Void)?>(nil)
+    func unlockForLocalTask(timeout: Double) async -> AutoUnlockOutcome {
+        if let wait = waitForUnlock.value { return await wait() }
+        return unlock.value?(timeout) ?? .skipped
+    }
     func warmUp() { warmUps.update { $0 += 1 } }
+    let externalTaskLifecycle = LockedBox<[String]>([])
+    func externalTaskReturning(session: String) async { externalTaskLifecycle.update { $0.append("returning \(session)") } }
+    func externalTaskFinished(session: String) async {
+        externalTaskLifecycle.update { $0.append("finished \(session)") }
+        finishedExternalTasks.update { $0.append(session) }
+    }
     func recognizeText(inPNG png: Data) async -> [RecognizedText]? { texts.value }
     func signingKey() throws -> RelayKey { FakeKey() }
     func accessHashes() -> [String] { ["abc123"] }
     func jpeg(fromPNG png: Data, width: Int, quality: Double) throws -> Data { widths.update { $0.append(width) }; return Data("jpeg:\(png.count)".utf8) }
     var currentRunner: RunnerState { readRunnerState.value?() ?? state.value }
-    func runnerState() -> RunnerState { state.value }
+    func runnerState() -> RunnerState {
+        onRunnerState.value?()
+        return state.value
+    }
     func restartRunner() { restarts.update { $0 += 1 } }
     let ownScreenshot = LockedBox<Data?>(nil)
     func screenshotWithoutRunner() async -> Data? { ownScreenshot.value }
@@ -242,6 +258,7 @@ func makeCore(_ wda: FakeWDA = FakeWDA(), host: FakeHost = FakeHost(), configure
 /// the app goes back to its list of chats, where the chat's row reads "[草稿]" and the text.
 final class ChatApp: @unchecked Sendable {
     static let bundle = "com.tencent.xin"
+    let title = LockedBox("朋友")
     let messages = LockedBox(["在吗", "明天见"])
     let field = LockedBox("")
     let sends = LockedBox(true)
@@ -258,7 +275,7 @@ final class ChatApp: @unchecked Sendable {
             nodes = [Node("NavigationBar", "微信", [0, 50, 390, 44]), Node("SearchField", "搜索", [10, 100, 370, 36], value: ""),
                      Node("StaticText", "朋友", [70, 150, 200, 24]), Node("StaticText", "[草稿] \(draft)", [70, 176, 260, 20])]
         } else {
-            nodes = [Node("NavigationBar", "朋友", [0, 50, 390, 44])]
+            nodes = [Node("NavigationBar", title.value, [0, 50, 390, 44])]
             for (i, m) in messages.value.enumerated() { nodes.append(Node("StaticText", m, [60, Double(120 + i * 50), 270, 40])) }
             if var mark = mark.value {
                 mark.frame = [20, Double(120 + (messages.value.count - 1) * 50 + 8), 24, 24]

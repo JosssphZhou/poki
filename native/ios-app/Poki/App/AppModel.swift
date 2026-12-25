@@ -28,9 +28,12 @@ final class AppModel {
         log.add("relay", on ? "turned on" : "turned off")
         if !on { relayStatus = .off }
         guard sessionOn else { return }
-        if on, let relayAddress { core.start(relay: relayAddress) } else { core.stop() }
+        if on, let relayAddress {
+            resumeRestingSession()
+            core.start(relay: relayAddress)
+        } else { core.stop() }
     }
-    let loopback = LoopbackMonitor()
+    let loopback: LoopbackMonitor
     @ObservationIgnored lazy var loopbackRecovery = LoopbackRecovery(
         active: { UIApplication.shared.applicationState == .active },
         canRun: { [weak self] in self?.canAutoRecoverLoopback == true },
@@ -63,10 +66,10 @@ final class AppModel {
     let voice: VoiceModel
     private(set) var runner = RunnerStatus.idle
     private(set) var relayStatus = RelayStatus.off
-    private(set) var sessionOn = false
+    private(set) var sessionOn = false { didSet { historyTaskChanged() } }
     private(set) var activityText = "Idle"
     private(set) var lastAction: String?
-    private(set) var approvals: [PendingApproval] = []
+    private(set) var approvals: [PendingApproval] = [] { didSet { historyTaskChanged() } }
     private(set) var pairing: PairingEvent?
     private var pairingAttempt: UUID?
     private(set) var problem: String?
@@ -81,7 +84,7 @@ final class AppModel {
     /// task or an agent's session begins or ends, so one task never shows another's screen.
     private(set) var lastShot: UIImage?
     /// The runner is stopped until the next agent request (idle, or the owner tapped Stop runner).
-    private(set) var runnerPaused = false
+    private(set) var runnerPaused = false { didSet { historyTaskChanged() } }
     /// The owner paused Poki (Pause, the Hands switch, Stop on the Live Activity), as opposed to the
     /// runner standing by on its own after the idle time. The bear sleeps and Hands reads off only for
     /// this one: standing by after a quiet minute is still ready. Cleared when the runner starts again.
@@ -146,14 +149,15 @@ final class AppModel {
     /// Poki was on when it last ran; it turns itself on again at launch. Poki Setup's install turns it
     /// on the first time (see `init`).
     private(set) var wantsOn: Bool {
-        get { storage.defaults.bool(forKey: "wantsOn") }
-        set { storage.defaults.set(newValue, forKey: "wantsOn") }
+        get { storage.defaults.bool(forKey: computerPrepared ? "computerPrepared.wantsOn" : "wantsOn") }
+        set { storage.defaults.set(newValue, forKey: computerPrepared ? "computerPrepared.wantsOn" : "wantsOn") }
     }
     /// The setup step the Live Activity is guiding, if any.
     private(set) var guiding: SetupStep?
     /// The pairing file, if it is really there. The path is never stored: the app's container moves
     /// when Poki is installed again, and a stored path then points at nothing.
     var pairingPath: String? {
+        guard !computerPrepared else { return nil }
         _ = pairingFileSeen
         if FileManager.default.fileExists(atPath: storage.phonePairingFileURL.path) { return storage.phonePairingFileURL.path }
         return FileManager.default.fileExists(atPath: storage.pairingFileURL.path) ? storage.pairingFileURL.path : nil
@@ -165,6 +169,7 @@ final class AppModel {
     /// Looks for a pairing file Poki Setup put in the container (at launch, on coming to the front,
     /// and every few seconds on the pairing step).
     func lookForHandedPairing() {
+        guard !computerPrepared else { return }
         let there = FileManager.default.fileExists(atPath: storage.pairingFileURL.path)
         guard there != pairingFileSeen else { return }
         pairingFileSeen = there
@@ -231,29 +236,35 @@ final class AppModel {
     /// The in-process open waiting for Continue on the passcode note: its reason.
     private var passcodeHeldOpen: String?
     /// The hand-off the agent asked the owner for, while it waits (shown on the home screen too).
-    private(set) var handoffText: String?
+    private(set) var handoffText: String? { didSet { historyTaskChanged() } }
     private var launchingSince: Date?
     private var endCheck = 0
     /// Not set at launch: a fresh launch has run nothing, so Install is available at once.
     private var lastAgentActivity = Date.distantPast
-    private var chatTaskActive = false
+    private var chatTaskActive = false { didSet { historyTaskChanged() } }
     /// The last agent step (a tool call, a hand-off), for Install's wait. Turning on or waking the
     /// runner is not a step: lastAgentActivity counts those for the idle stop, this does not.
     private var lastStepAt = Date.distantPast
     /// The agent's step now running (its label and start), for the foreground check above.
-    private var stepUnderWay: (summary: String, started: Date)?
+    private var stepUnderWay: (summary: String, started: Date)? { didSet { historyTaskChanged() } }
     /// When the last approval ended, so a Stop landing on the Live Activity right after is not taken.
     private var lastApprovalAnswered: Date?
     private var idleTimer: Timer?
+    private var resting = false
     private var launcherConfig: LauncherConfig?
+    private var launcherStartedMountedOnly = false
+    private var pendingFastVoiceWake = false
+    private var talkStoppedByOwner = false
 
     let host = AppCoreHost()
     let autoUnlock = AutoUnlock()
-    // The 0.4.7 candidate keeps Automatic Unlock off, including existing opt-ins.
-    nonisolated static let automaticUnlockAvailable = false
+    /// Automatic Unlock is available on iPhone; unlocking stays off until the owner opts in and saves a passcode.
+    nonisolated static let automaticUnlockAvailable = true
     var supportsAutoUnlock: Bool { Self.automaticUnlockAvailable && UIDevice.current.userInterfaceIdiom == .phone }
     /// Poki Runner or Poki's own process, fixed for this launch (Debug tab).
-    let automationPath = AutomationPath.current
+    let automationPath: AutomationPath
+    let computerPrepared: Bool
+    var localListening: Bool { localListener?.isListening == true }
     private let core: LiveCore
     /// Poki Setup's poki-mcp over the USB cable or the same Wi-Fi, beside the relay (issue #609).
     private var localListener: LocalListener?
@@ -305,6 +316,7 @@ final class AppModel {
 
     /// Hands the signer the phone's own services and starts it (at launch).
     func startSigner() {
+        guard !computerPrepared else { return }
         signer.phone = { [weak self] in
             guard let self, let path = self.pairingPath, self.loopback.isWorking else { return nil }
             return ["device_address": "10.7.0.1", "pairing_file": path, "host_name": "Poki"]
@@ -335,7 +347,7 @@ final class AppModel {
     }
 
     var canAutoRecoverLoopback: Bool {
-        !Self.onSimulator && setup.loopback == .proxy && LoopbackShortcut.shared.canRun && LoopbackShortcut.shared.isSetUp
+        !computerPrepared && !Self.onSimulator && setup.loopback == .proxy && LoopbackShortcut.shared.canRun && LoopbackShortcut.shared.isSetUp
     }
 
     private func canInterruptForLoopback(_ demand: LoopbackRecovery.Demand) -> Bool {
@@ -403,8 +415,18 @@ final class AppModel {
     func addShellObserver(_ observer: @escaping (ShellEvent) -> Void) { shellObservers.append(observer) }
     /// A Debug probe drives PokiCore on the simulator without a runner session (the chat's end-to-end check).
     private(set) var probeDriven = false
-    /// The app's MCP tools (ask_poki), set by AskPoki.
-    func setHostTools(_ tools: [HostTool]) { core.setHostTools(tools) }
+    /// The app's MCP tools, including the optional delegation tool set by AskPoki.
+    func setHostTools(_ tools: [HostTool]) {
+        let capture = Harness.hideLiveActivity
+        core.setHostTools(tools + [HostTool(name: capture.name, description: capture.description,
+                                           schemaJSON: #"{"type":"object","properties":{},"additionalProperties":false}"#,
+                                           requiresCurrentTask: true) { [weak self] _, session, _ in
+            guard let self, let session else {
+                return .init(text: "The phone task is no longer available.", jpeg: nil, isError: true)
+            }
+            return await self.hideLiveActivityForCapture(task: .external(session))
+        }])
+    }
     /// The gym probe answers approvals itself: with no session on, `handle` keeps them off the screen.
     var onProbeApproval: ((PendingApproval) -> Void)?
 
@@ -429,25 +451,39 @@ final class AppModel {
         setup.loopback == .builtIn && (!isLocalVPNAvailable || (loopback.isWorking && !tunnel.connected && !tunnel.busy))
     }
 
+    convenience init() {
+        self.init(computerPrepared: ComputerPreparation.enabled)
+    }
+
     init(launcher: RunnerLauncher = RustLauncher(), pairer: DevicePairing = RustPairing(),
          automation: InProcessAutomation = PKInProcess.shared(), transport: HTTPTransport? = nil,
          systemVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
          requiresDiskImageCheck: Bool? = nil, imageMounted: @escaping () -> Bool = { AppModel.localDDIMounted },
-         localVPNAvailable: Bool? = nil, codex: (any SubscriptionVoice)? = nil, storage: PokiStorage? = nil) {
+         localVPNAvailable: Bool? = nil, codex: (any SubscriptionVoice)? = nil, storage: PokiStorage? = nil,
+         loopback monitor: LoopbackMonitor? = nil, prepareDiskImageOnLaunch: Bool = true,
+         computerPrepared: Bool = false) {
         let resolvedStorage = storage ?? .live
         self.storage = resolvedStorage
+        self.computerPrepared = computerPrepared
+        self.automationPath = computerPrepared ? .inProcess : AutomationPath.current
+        let connection = monitor ?? LoopbackMonitor(observeNetwork: !computerPrepared)
+        if computerPrepared { connection.suspend() }
+        self.loopback = connection
         self.setup = SetupState.load(storage: resolvedStorage)
-        self.identity = RelayIdentity(storage: resolvedStorage)
+        self.identity = RelayIdentity(storage: resolvedStorage, deferLoad: storage == nil)
         self.relayAddress = RelayAddress.saved(in: resolvedStorage)
         self.relayEnabled = resolvedStorage.defaults.object(forKey: "relayEnabled") as? Bool ?? true
         self.classifierLevel = ApprovalClassifier.Level.saved(in: resolvedStorage)
         self.askPokiTool = resolvedStorage.defaults.bool(forKey: AskPoki.onKey)
         self.idleStopSeconds = resolvedStorage.defaults.object(forKey: Self.idleStopDefaultsName) as? Int ?? 60
-        self.pairingFileSeen = FileManager.default.fileExists(atPath: resolvedStorage.pairingFileURL.path)
-        ActivityController.endAll()
+        self.pairingFileSeen = !computerPrepared && FileManager.default.fileExists(atPath: resolvedStorage.pairingFileURL.path)
         self.localVPNAvailableOverride = localVPNAvailable
         self.imageMounted = imageMounted
-        self.activity = ActivityController()
+        let activity = ActivityController()
+        self.activity = activity
+        ActivityController.endAll(excluding: { [weak activity] in
+            await MainActor.run { activity?.currentActivityID }
+        })
         self.automation = automation
         self.idleSessionPolicy = .forSystem(systemVersion)
         // iOS 27 lets a relaunched Poki open automation without the passcode while the boot's allowance
@@ -455,51 +491,90 @@ final class AppModel {
         if IdleSessionPolicy.forSystem(systemVersion) == .close, AutomationAllowance.saved(in: resolvedStorage)?.covers(boot: BootClock.current, at: Date()) == true {
             InProcessWDA.gate.withLock { $0.startedThisBoot = true }
         }
-        self.requiresDiskImageCheck = requiresDiskImageCheck ?? !Self.onSimulator
-        // A reinstall emptied the container: the pairing file comes back from the Keychain (and the
-        // setup state did the same in `SetupState.load`), so the owner is not sent through setup again.
-        if SetupVault.restorePairingIfMissing(storage: resolvedStorage) { AppLog.shared.add("pairing", "pairing file restored from the Keychain after a reinstall") }
-        else { SetupVault.mirrorPairingFromContainer(storage: resolvedStorage) }
-        let core = LiveCore(host: host, transport: transport ?? (automationPath == .inProcess ? InProcessWDA() : URLSessionTransport()), storage: resolvedStorage)
+        self.requiresDiskImageCheck = !computerPrepared && (requiresDiskImageCheck ?? !Self.onSimulator)
+        // Isolated test storages restore/mirror synchronously here; live launches defer Keychain XPC
+        // off the main thread once all stored properties are initialized below.
+        if !computerPrepared, storage != nil {
+            if SetupVault.restorePairingIfMissing(storage: resolvedStorage) { AppLog.shared.add("pairing", "pairing file restored from the Keychain after a reinstall") }
+            else { SetupVault.mirrorPairingFromContainer(storage: resolvedStorage) }
+        }
+        let core = LiveCore(host: host, transport: transport ?? (automationPath == .inProcess ? InProcessWDA(openingSessions: inProcessOpens) : URLSessionTransport()), storage: resolvedStorage)
         self.core = core
         // Voice taps get the same rules and approval card as an agent's `do`.
         // Production instances (`storage == nil`) bind the live singleton CodexVoice bridge; isolated storage
         // instances must inject an explicit SubscriptionVoice bridge instead of falling back to `.shared`.
         let subscriptionBridge: (any SubscriptionVoice)? = codex ?? (storage == nil ? CodexVoice.shared : nil)
+        let runVoicePhoneTool: @MainActor (String, String, PhoneOperationCancellation?) async -> VoicePhoneResult = { name, arguments, cancellation in
+            #if DEBUG && targetEnvironment(simulator)
+            if TalkRehearsal.asked { return VoicePhoneResult(await TalkRehearsal.step(name: name, arguments: arguments)) }
+            #endif
+            return await PhoneOperationCancellation.$current.withValue(cancellation) {
+                let tool = { (name: String, arguments: String) async -> VoicePhoneResult in
+                    if computerPrepared, !imageMounted(), !PhoneCapabilities.isBasicTool(name) {
+                        return VoicePhoneResult(text: "not_sent: \(Self.preparationNeeded)", failed: true, screen: nil)
+                    }
+                    return VoicePhoneResult(await core.tool(name, arguments: arguments))
+                }
+                guard name == "open_app" else { return await tool(name, arguments) }
+                return await VoiceApps.openResult(arguments, tool: tool, openLink: { url in
+                    guard cancellation?.isCancelled != true, UIApplication.shared.applicationState == .active else { return false }
+                    return await UIApplication.shared.open(url)
+                })
+            }
+        }
+        let runFastVoicePhoneTool: @MainActor (String, String, PhoneOperationCancellation?) async -> VoicePhoneResult = { name, arguments, cancellation in
+            #if DEBUG && targetEnvironment(simulator)
+            if TalkRehearsal.asked { return VoicePhoneResult(fastVoice: await TalkRehearsal.step(name: name, arguments: arguments)) }
+            #endif
+            return await PhoneOperationCancellation.$current.withValue(cancellation) {
+                VoicePhoneResult(fastVoice: await core.fastVoiceTool(name, arguments: arguments))
+            }
+        }
         voice = VoiceModel(clearTap: { text, bundle, name in await core.clearTap(on: text, inApp: bundle, named: name, waiting: VoiceModel.approvalWait) },
                            phoneTool: { name, arguments, cancellation in
-                               #if DEBUG && targetEnvironment(simulator)
-                               if TalkRehearsal.asked { return await TalkRehearsal.step() }
-                               #endif
-                               return await PhoneOperationCancellation.$current.withValue(cancellation) {
-                                   let tool = { (name: String, arguments: String) async -> PhoneAnswer in
-                                       let result = await core.tool(name, arguments: arguments)
-                                       return (result.text, result.isError, result.jpeg)
-                                   }
-                                   guard name == "open_app" else { return await tool(name, arguments) }
-                                   return await VoiceApps.open(arguments, tool: tool, openLink: { url in
-                                       guard cancellation?.isCancelled != true, UIApplication.shared.applicationState == .active else { return false }
-                                       return await UIApplication.shared.open(url)
-                                   })
-                               }
+                               let result = await runVoicePhoneTool(name, arguments, cancellation)
+                               return (result.text, result.failed, result.screen)
                            },
+                           phoneToolResult: runVoicePhoneTool,
+                           fastVoicePhoneToolResult: runFastVoicePhoneTool,
                            holdMicrophone: { [background] on in on ? background.pauseAudio() : background.resumeAudio() },
-                           connection: VoiceModel.connection,
                            codex: subscriptionBridge,
                            storage: resolvedStorage)
         self.launcher = launcher
         self.pairer = pairer
+        if !computerPrepared, storage == nil {
+            if self.pairingFileSeen {
+                SetupVault.mirrorPairingFromContainerInBackground(storage: resolvedStorage)
+            } else {
+                SetupVault.restorePairingIfMissingInBackground(storage: resolvedStorage) { [weak self] in
+                    guard let self else { return }
+                    self.pairingFileSeen = true
+                    AppLog.shared.add("pairing", "pairing file restored from the Keychain after a reinstall")
+                    self.turnOnIfWanted()
+                }
+            }
+        }
         // inFront starts true before the first scene callback, including a background launch.
         self.activity.canStart = { [weak self] in self?.inFront == true && UIApplication.shared.applicationState == .active }
         host.update(key: identity.signingKey, hashes: identity.accessHashes)
+        identity.onLoaded = { [weak self] in
+            guard let self else { return }
+            self.host.update(key: self.identity.signingKey, hashes: self.identity.accessHashes)
+            if self.sessionOn { self.core.accessChanged() }
+        }
         host.onConsent { [weak self] client, callback, connector in
             await self?.askToConnect(client: client, callback: callback, connector: connector) ?? false
         }
-        if transport == nil, supportsAutoUnlock {
+        if transport == nil, UIDevice.current.userInterfaceIdiom == .phone {
             host.onAutoUnlock { [weak self] timeout in
-                guard let self, await self.canAutoUnlock else { return false }
-                return await self.unlockForLocalTask(timeout: timeout)
+                await self?.unlockForLocalTask(timeout: timeout) ?? .skipped
             }
+            host.onFastVoiceAutoUnlock { [weak self] timeout in
+                await self?.unlockForLocalTask(timeout: timeout, forFastVoice: true) ?? .skipped
+            }
+            log.add("auto-unlock", "handler registered for \(automationPath.rawValue)")
+        } else {
+            log.add("auto-unlock", transport != nil ? "handler not registered for custom transport" : "handler not registered on this device")
         }
         let computers = LocalComputers(host: host) { [weak self] computer in
             // The owner's OK, as for a connector sign-in from a client the relay does not know.
@@ -513,17 +588,20 @@ final class AppModel {
         // them while the runner is fine, so the runner is asked first; only a runner that does not
         // answer is started again (each restart costs seconds and flashes the automation banner).
         host.onRestart { [weak self, automationPath] in
+            let stopped = PhoneOperationCancellation.stopCheck()
             // Keep an active in-process session through the task; an initial failed open can retry.
             guard automationPath == .runner else {
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, !stopped() else { return }
                     self.log.add("runner", "PokiCore asked for a restart: keeping the in-process session through this task")
                     self.warmInProcess("PokiCore's restart")
                 }
                 return
             }
             Task.detached {
+                guard !stopped() else { return }
                 let answers = await RunnerProbe.answers()
+                guard !stopped() else { return }
                 await MainActor.run { AppLog.shared.add("runner", answers ? "PokiCore asked for a restart; the runner answers, so it was kept" : "PokiCore asked for a restart; the runner does not answer: restarting it") }
                 if !answers { launcher.restart() }
             }
@@ -531,7 +609,7 @@ final class AppModel {
         host.onWake { [weak self] in Task { @MainActor in self?.wakeRunner() } }
         host.onWarmUp { [weak self] in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, !PhoneOperationCancellation.stopped else { return }
                 if self.automationPath == .runner { _ = self.host.runnerState() }
                 else { self.prepareForTask() }
             }
@@ -539,7 +617,7 @@ final class AppModel {
         if automationPath == .inProcess {
             host.onRetry { [weak self] in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, !PhoneOperationCancellation.stopped else { return }
                     self.wakeRunner()
                     if self.sessionOn { self.host.update(runner: self.coreState(of: self.runner)) }
                 }
@@ -552,24 +630,32 @@ final class AppModel {
             return true
         }
         // The same answers from the approval notification's own buttons.
-        ApprovalNotice.registerActions()
+        Task { @MainActor in ApprovalNotice.registerActions() }
         listenForApprovals()
         talkActivity = TalkActivity(voice: voice, activity: self.activity, deviceName: { UIDevice.current.name },
                                     keepsActivity: { [weak self] in self?.sessionOn == true },
                                     ended: { [weak self] in self?.talkEnded() },
                                     endFromLiveActivity: { [weak self] in self?.stopFromOutside(AppModel.liveActivityEnd) })
+        voice.onFastVoicePrepare = { [weak self] in self?.warmUpForFastVoice() }
         // One pump for the app's whole life. Cancelling a task that reads an AsyncStream ends the
         // stream for good, so a pump per session would go silent after the first Turn off (no steps,
         // no approvals, no relay state in the log, which is what happened on the phone).
         eventsTask = Task { [weak self, core] in
             for await event in core.events { self?.handle(event) }
         }
+        host.onExternalTaskReturning { [weak self] session in
+            await self?.externalCaptureTaskReturning(session)
+        }
+        host.onExternalTaskFinished { [weak self] session in
+            await self?.externalCaptureTaskEnded(session)
+        }
+        setHostTools([])
         loopback.onChange = { [weak self] old, new in self?.loopbackChanged(from: old, to: new) }
         loopback.onPairingPort = { [weak self] port in self?.pairingPortFound(port) }
         loopback.onPairingPortSearchEnded = { [weak self] in self?.pairingPortSearchEnded() }
         // A built-in tunnel that fails or drops while Poki is on dials again by itself; the loopback
         // check that follows lets `loopbackChanged` start the runner, as for any other recovery.
-        tunnel.wanted = { [weak self] in self?.sessionOn == true && self?.setup.loopback == .builtIn }
+        tunnel.wanted = { [weak self] in !computerPrepared && self?.sessionOn == true && self?.setup.loopback == .builtIn }
         tunnel.onReconnected = { [weak self] in self?.loopback.check() }
         // When Poki detects the owner's own VPN it stops: the tunnel says so here, and the problem clears when it is back.
         tunnel.onAttention = { [weak self] text in
@@ -583,20 +669,29 @@ final class AppModel {
                 self.tunnelAttention = nil
             }
         }
-        Task { [weak self] in
-            guard let self else { return }
-            await self.diskImage.ensureChecked()
-            if !self.diskImage.hasFiles { await self.diskImage.download() }
+        if !computerPrepared, prepareDiskImageOnLaunch {
+            Task { [weak self] in
+                guard let self else { return }
+                await self.diskImage.ensureChecked()
+                if !self.diskImage.hasFiles { await self.diskImage.download() }
+            }
         }
         // Just installed by Poki Setup on a computer (its signing key still waits in the container, and
         // the owner never turned Poki on or off): Poki turns on by itself, so it does not stand at Off.
-        if resolvedStorage.defaults.object(forKey: "wantsOn") == nil, FileManager.default.fileExists(atPath: SelfSigner.handedIdentity.path) {
+        if !computerPrepared, resolvedStorage.defaults.object(forKey: "wantsOn") == nil, FileManager.default.fileExists(atPath: SelfSigner.handedIdentity.path) {
             wantsOn = true
             log.add("session", "installed by Poki Setup: Poki turns on by itself")
         }
         // The installer on the Mac reads the hello and may leave a sealed model key while Poki is in front.
         handoffTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in if self?.inFront == true { self?.handoffTick() } }
+            Task { @MainActor in
+                guard let self, self.inFront else { return }
+                let now = Date()
+                // Once setup is complete and a model key is already present, poll less aggressively.
+                let interval: TimeInterval = (self.pairingPath != nil && ModelKeys.hasUsableKey(in: self.storage)) ? 10 : 2
+                guard now.timeIntervalSince(self.lastHandoffTickAt) >= interval else { return }
+                self.scheduleHandoffTick()
+            }
         }
         // An agent whose session began before this launch is named from its connector.
         SessionStore.shared.connectorAgent = { [identity] hash in
@@ -609,7 +704,7 @@ final class AppModel {
         // Installed over the local-VPN build (both use one bundle ID): this build has only external
         // connections, so a saved built-in choice becomes the external one. Otherwise Setup showed the
         // step done while Turn on said this build has no local VPN.
-        if setup.loopback == .builtIn, !isLocalVPNAvailable {
+        if !computerPrepared, setup.loopback == .builtIn, !isLocalVPNAvailable {
             setup.loopback = .proxy
             setup.save(storage: resolvedStorage)
             log.add("loopback", "this build has no built-in connection: the saved choice is now an external one")
@@ -617,22 +712,54 @@ final class AppModel {
     }
 
     isolated deinit {
+        eventsTask?.cancel()
         idleTimer?.invalidate()
         handoffTimer?.invalidate()
         if let terminationObserver { NotificationCenter.default.removeObserver(terminationObserver) }
     }
 
-    private var canAutoUnlock: Bool {
-        sessionOn && !ownerPaused && ChatModel.delegatedBusy == nil &&
-            (automationPath == .runner || inProcessSession == .open)
-    }
-
-    private func unlockForLocalTask(timeout: Double) async -> Bool {
-        await autoUnlock.unlock(using: automation, opensSession: automationPath == .runner, timeout: timeout)
+    private func unlockForLocalTask(timeout: Double, forFastVoice: Bool = false) async -> AutoUnlockOutcome {
+        guard supportsAutoUnlock else { return .skipped }
+        // Stop revokes the old task's scope. A new task can unlock before it wakes automation.
+        guard !PhoneOperationCancellation.stopped else {
+            log.add("auto-unlock", "lock detected: task stopped before unlocking")
+            return .failed
+        }
+        let normalTaskChecksClear = forFastVoice || (ChatModel.delegatedBusy == nil && approvals.isEmpty)
+        guard sessionOn, normalTaskChecksClear,
+              !passcodeConfirmationPending, !InProcessWDA.automationDeclined else {
+            log.add("auto-unlock", "lock detected: the current task cannot unlock the iPhone")
+            return .skipped
+        }
+        if automationPath == .runner {
+            log.add("auto-unlock", "lock detected: allowed to try with a temporary session")
+            return await autoUnlock.unlock(using: automation, session: .temporary, timeout: timeout)
+        }
+        if inProcessSession == .open {
+            log.add("auto-unlock", "lock detected: allowed to try with the current session")
+            return await autoUnlock.unlock(using: automation, session: .current, timeout: timeout)
+        }
+        guard !inProcessWarming, inProcessSession == .idle || inProcessSession == .opening else {
+            log.add("auto-unlock", "lock detected: an automation session is changing")
+            return .skipped
+        }
+        guard AutomationAllowance.saved(in: storage)?.covers(boot: BootClock.current, at: Date()) == true else {
+            log.add("auto-unlock", "lock detected: iOS automation authorization must be obtained first")
+            return .skipped
+        }
+        log.add("auto-unlock", "lock detected: allowed to try before preparing the task session")
+        let epoch = inProcessEpoch
+        inProcessOpensInFlight += 1
+        inProcessOpens.enter()
+        defer {
+            if epoch == inProcessEpoch { inProcessOpensInFlight -= 1 }
+            inProcessOpens.leave()
+        }
+        return await autoUnlock.unlock(using: automation, session: .beforeTask, timeout: timeout)
     }
 
     /// The in-process session as prepare last answered it in this process (ESP-152).
-    private var inProcessSession = InProcessSession.idle
+    private var inProcessSession = InProcessSession.idle { didSet { historyTaskChanged() } }
     var developerToolsFailure: LocalizedStringResource? {
         if case .failed("developer_framework_unavailable", _) = inProcessSession {
             return DiskImageStore.loadFailureMessage
@@ -655,6 +782,7 @@ final class AppModel {
     private var preparingCellularImage = false
     private var inProcessWarming = false
     private var inProcessOpensInFlight = 0
+    private let inProcessOpens = DispatchGroup()
     /// A failed local open went back to the loopback once since it last answered.
     private var retriedLocalDDIOnLoopback = false
     /// iOS is asking the owner for the passcode to allow automation (in-process): the open under way
@@ -688,7 +816,8 @@ final class AppModel {
 
     /// An open that a close overtook answered ready: the session it opened is closed again, unless
     /// a newer open or phone step wants it now (that one reuses the same session).
-    private func closeLateOpen(_ why: String) {
+    private func closeLateOpen(_ why: String, afterCloseEpoch: Int? = nil) {
+        guard afterCloseEpoch == nil || inProcessEpoch == afterCloseEpoch else { return }
         switch inProcessSession {
         case .idle:
             log.add("runner", "closing the session that the late open for \(why) left on")
@@ -698,7 +827,7 @@ final class AppModel {
             // The close under way may have run before the open finished: close again after it.
             afterInProcessClose.append { [weak self] in
                 guard let self, self.inProcessSession == .idle else { return }
-                self.closeLateOpen(why)
+                self.closeLateOpen(why, afterCloseEpoch: afterCloseEpoch)
             }
         default:
             break
@@ -707,6 +836,7 @@ final class AppModel {
 
     func closeInProcess(_ why: String, keepingSession: Bool = false, then: (@MainActor () -> Void)? = nil) {
         guard automationPath == .inProcess else { return }
+        autoUnlock.cancelAttempt()
         if let then { afterInProcessClose.append(then) }
         if case .closing = inProcessSession {
             if !keepingSession { pendingInProcessClose = why; lastCloseKeptSession = false }
@@ -715,14 +845,14 @@ final class AppModel {
         lastCloseKeptSession = keepingSession
         inProcessSession = .closing(reopen: false)
         inProcessEpoch += 1
+        let closeEpoch = inProcessEpoch
+        let hadOpening = inProcessOpens.wait(timeout: .now()) == .timedOut
         inProcessWarming = false
         inProcessOpensInFlight = 0
         retriedLocalDDIOnLoopback = false
         endPasscodeWait(opened: false)
-        DispatchQueue.global(qos: .userInitiated).async { [automation] in
-            var result = keepingSession ? automation.pauseAutomation() : automation.close()
-            let kept = keepingSession && result["paused"] as? Bool == true && result["how"] as? String != "no session"
-            if keepingSession, !kept { result = automation.close() }
+        let queue = DispatchQueue.global(qos: .userInitiated)
+        let complete: @Sendable ([String: Any], Bool) -> Void = { [weak self] result, kept in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let reopen: Bool
@@ -749,21 +879,77 @@ final class AppModel {
                 if reopen, self.sessionOn { self.wakeRunner(asked: "a phone step arrived while closing") }
             }
         }
+        queue.async { [weak self, automation, inProcessOpens] in
+            var result = keepingSession ? automation.pauseAutomation() : automation.close()
+            let kept = keepingSession && result["paused"] as? Bool == true && result["how"] as? String != "no session"
+            if keepingSession, !kept { result = automation.close() }
+            complete(result, kept)
+            if hadOpening {
+                // An open can outlive the first close (iOS can hold its passcode prompt for about a
+                // minute). Finish reporting this close immediately and close any session left behind
+                // once all overtaken opens return.
+                inProcessOpens.notify(queue: queue) {
+                    Task { @MainActor [weak self] in self?.closeLateOpen(why, afterCloseEpoch: closeEpoch) }
+                }
+            }
+        }
     }
 
     /// Mounting developer services does not enable Automation Mode. A probe-driven model already
     /// has the session the probe opened, so it starts no other.
     func prepareForTask() {
-        guard automationPath == .inProcess, setup.loopback != .none, !probeDriven else { return }
+        if computerPrepared {
+            if !PhoneOperationCancellation.stopped, !sessionOn, !probeDriven, imageMounted() { startSession() }
+            return
+        }
+        guard !PhoneOperationCancellation.stopped, automationPath == .inProcess, setup.loopback != .none, !probeDriven else { return }
         if !sessionOn {
             pendingPrepareForTask = true
             startSession()
         }
         guard sessionOn, runnerPaused else { return }
+        resumeRestingSession()
         pendingPrepareForTask = false
         runnerPaused = false
         host.setPaused(false)
         launchRunner()
+    }
+
+    /// Warm up or reuse the automation service immediately when Fast Voice opens the microphone,
+    /// overlapping startup with speech instead of waiting until final transcription arrives.
+    func warmUpForFastVoice() {
+        guard !PhoneOperationCancellation.stopped, setup.loopback != .none, !probeDriven,
+              !InProcessWDA.automationDeclined, !passcodeConfirmationPending else { return }
+        talkStoppedByOwner = false
+        if !sessionOn {
+            pendingPrepareForTask = true
+            pendingFastVoiceWake = true
+            startSession()
+            return
+        }
+        resumeRestingSession()
+        pendingFastVoiceWake = false
+        guard automationPath == .inProcess else {
+            if runnerPaused { wakeRunner(asked: "Fast Voice opened the microphone", updateActivity: false) }
+            return
+        }
+        if hasOpenInProcessSession, !runnerPaused {
+            lastAgentActivity = Date()
+            host.update(runner: .automationReady(revision: automationRevision))
+            return
+        }
+        let canOpenWithoutPasscodeBlock = InProcessWDA.gate.withLock { $0.startedThisBoot || $0.inFront }
+            && !(passcodeExpected && passcodeHeadsUpSeen != BootClock.current && inFront && !Self.onSimulator)
+        guard canOpenWithoutPasscodeBlock else {
+            prepareForTask()
+            return
+        }
+        let shouldRestartLauncher = !runnerPaused && !runner.isRunning
+            && ["idle", "failed", "waiting_network"].contains(runner.state)
+        wakeRunner(asked: "Fast Voice opened the microphone", updateActivity: false)
+        if shouldRestartLauncher {
+            launchRunner()
+        }
     }
 
     enum CellularPreparation: Equatable {
@@ -797,8 +983,8 @@ final class AppModel {
     }
 
     func warmInProcess(_ why: String) {
-        guard automationPath == .inProcess, sessionOn, runner.isRunning,
-              inProcessSession != .idle, inProcessSession != .open else { return }
+        guard !PhoneOperationCancellation.stopped, automationPath == .inProcess, sessionOn, runner.isRunning,
+              inProcessSession != .idle, inProcessSession != .open, !autoUnlock.isAttempting else { return }
         if case .closing = inProcessSession { return }
         if InProcessWDA.automationDeclined || passcodeConfirmationPending { return }
         // The first open since the iPhone restarted is what brings up iOS's passcode screen: with
@@ -827,22 +1013,25 @@ final class AppModel {
             inProcessSession = .opening
         }
         host.update(runner: coreState(of: runner))
-        DispatchQueue.global(qos: .userInitiated).async { [automation] in
-            var result = InProcessWDA.openThroughGate { automation.prepare() }
+        let stopped = PhoneOperationCancellation.stopCheck()
+        inProcessOpens.enter()
+        DispatchQueue.global(qos: .userInitiated).async { [automation, inProcessOpens] in
+            defer { inProcessOpens.leave() }
+            var result = InProcessWDA.openThroughGate {
+                stopped() ? ["ok": false, "code": "task_stopped"] : automation.prepare()
+            }
             var resumeFailure: String?
-            if resuming, Self.shouldOpenNewSessionAfterFailedResume(result) {
+            if resuming, !stopped(), Self.shouldOpenNewSessionAfterFailedResume(result) {
                 resumeFailure = "\(result["code"] ?? "unknown")"
                 _ = automation.close()
-                result = InProcessWDA.openThroughGate { automation.prepare() }
+                result = InProcessWDA.openThroughGate {
+                    stopped() ? ["ok": false, "code": "task_stopped"] : automation.prepare()
+                }
             }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 guard epoch == self.inProcessEpoch else {
                     self.log.add("runner", "an in-process open for \(why) answered after the session was closed: not taken")
-                    // iOS's close does not wait for an open under way, so an open that answers ready
-                    // after it left a session with Automation Mode on that nothing would ever close
-                    // (the banner stayed until Poki was force-quit). It is closed now, as the close asked.
-                    if (result["ok"] as? Bool) == true { self.closeLateOpen(why) }
                     return
                 }
                 let ok = (result["ok"] as? Bool) == true
@@ -901,6 +1090,9 @@ final class AppModel {
                     self.log.add("runner", "the passcode for automation was not entered: Poki will not ask again until it is turned on again")
                 }
                 self.inProcessSession = ok ? .open : passcodeMissed ? .passcodeMissed : .failed(code: "\(result["code"] ?? "unknown")", detail: detail)
+                if case .failed("open_poki_first", _) = self.inProcessSession, !self.inFront, self.voice.isOn {
+                    self.activity.showOpenPokiFirst()
+                }
                 if !ok { self.recoverAutomationLoopback() }
             }
         }
@@ -918,7 +1110,7 @@ final class AppModel {
     /// A local open failed after the launcher found only the mounted image: once the loopback answers,
     /// the launcher goes the normal way, once until the loopback drops and comes back.
     private func retryLocalDDIOverLoopbackIfNeeded() -> Bool {
-        guard automationPath == .inProcess, sessionOn, !runnerPaused, runner.isRunning, runner.code == "local_ddi",
+        guard !computerPrepared, automationPath == .inProcess, sessionOn, !runnerPaused, runner.isRunning, runner.code == "local_ddi",
               loopback.isWorking, inProcessOpensInFlight == 0, !retriedLocalDDIOnLoopback,
               !InProcessWDA.automationDeclined, case .failed(let code, _) = inProcessSession,
               code != "open_poki_first", code != "open_under_way" else { return false }
@@ -927,7 +1119,11 @@ final class AppModel {
         runner = RunnerStatus(state: "connecting")
         inProcessSession = .opening
         log.add("runner", "the local automation session did not open; trying again over the loopback")
-        launcher.restart()
+        if launcherStartedMountedOnly {
+            launchRunner(forceLoopback: true)
+        } else {
+            launcher.restart()
+        }
         return true
     }
 
@@ -956,17 +1152,32 @@ final class AppModel {
     /// Poki came to the front: turn on again if it was on, check the loopback live, and finish a
     /// setup step the person just did in Settings.
     func becameActive() {
+        if computerPrepared { InstalledApps.shared.refreshSoon() }
+        let reopened = !inFront
         inFront = true
+        ActivityController.refreshTopSafeAreaGeometry()
+        if reopened { handoffTimer?.fireDate = Date().addingTimeInterval(2) }
+        resumeRestingSession()
+        // Remember a return during cleanup, even if the capture owner finishes after the return.
+        if reopened {
+            reopenedDuringTaskCleanup = endingTasks > 0 || returningCaptureSession != nil
+        }
+        if reopened || reopenedDuringTaskCleanup { restoreCaptureActivityIfReady() }
         guard signer.installFinish == .idle else { return }
         InProcessWDA.gate.withLock { $0.inFront = true }
+        if activity.state.needsPokiInFront {
+            activity.update { $0.phase = .idle; $0.headline = "Waiting for agent" }
+        }
         cameToFront = Date()
         // A pairing file and disk image Poki Setup put in the container while Poki was running (or
-        // since it last came to the front) count at once: mirrored to the Keychain, the disk image
-        // checked again, and the pairing checked as soon as the loopback answers.
-        SetupVault.mirrorPairingFromContainer(storage: storage)
-        lookForHandedPairing()
-        handoffTick()
-        diskImage.notice()
+        // since it last came to the front) count at once: mirrored to the Keychain off the main thread,
+        // the disk image checked again, and the pairing checked as soon as the loopback answers.
+        if !computerPrepared {
+            SetupVault.mirrorPairingFromContainerInBackground(storage: storage)
+            lookForHandedPairing()
+            diskImage.notice()
+        }
+        scheduleHandoffTick()
         warmInProcess("Poki came to the front")
         openWhileInFront("Poki came to the front")
         closeBecausePokiOpened()
@@ -998,7 +1209,12 @@ final class AppModel {
 
     /// Turns on when Poki was on (or Poki Setup just installed it) and the pairing and disk image are there.
     private func turnOnIfWanted() {
+        if computerPrepared {
+            if wantsOn, !sessionOn { startSession(reconnectLocal: false) }
+            return
+        }
         Task {
+            await identity.waitUntilLoaded()
             await tunnel.refresh()
             await diskImage.ensureChecked()
             if wantsOn, !sessionOn, pairingPath != nil, diskImage.hasFiles { startSession(reconnectLocal: false) }
@@ -1007,9 +1223,15 @@ final class AppModel {
 
     // MARK: Hand-off with the installer on the Mac (PokiHandoff)
 
+    @ObservationIgnored private var lastHandoffTickAt = Date.distantPast
+    @ObservationIgnored private var handoffBusy = false
+    @ObservationIgnored private var cachedPhonePairing: (path: String?, value: Bool) = (nil, false)
+    private static let handoffQueue = DispatchQueue(label: "nz.zheha.poki.handoff", qos: .utility)
+
     /// Takes a model key the installer sealed to this phone, then tells the installer how Poki is.
     /// A key that just came may be what Poki needed to turn on.
     func handoffTick() {
+        lastHandoffTickAt = Date()
         if let what = PokiHandoff.takeSealedKey() {
             log.add("setup", what)
             turnOnIfWanted()
@@ -1017,8 +1239,29 @@ final class AppModel {
         PokiHandoff.writeHello(loopbackWorking: loopback.isWorking, loopbackSay: loopback.isWorking ? nil : loopbackSentence)
     }
 
+    private func scheduleHandoffTick() {
+        guard !handoffBusy else { return }
+        handoffBusy = true
+        lastHandoffTickAt = Date()
+        let loopbackWorking = loopback.isWorking
+        let loopbackSay = loopbackWorking ? nil : loopbackSentence
+        Self.handoffQueue.async { [weak self] in
+            let what = PokiHandoff.takeSealedKey()
+            PokiHandoff.writeHello(loopbackWorking: loopbackWorking, loopbackSay: loopbackSay)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.handoffBusy = false
+                if let what {
+                    self.log.add("setup", what)
+                    self.turnOnIfWanted()
+                }
+            }
+        }
+    }
+
     /// The one thing to do for the local connection, for the person, as the installer says it.
     var loopbackSentence: String {
+        if computerPrepared { return Self.preparationNeeded }
         if tunnel.available { return "In Poki, open Setup > Connect to this iPhone and turn on Poki's own connection." }
         guard let app = ProxyApps.all.first(where: \.isInstalled) else {
             return "Install the free LocalDevVPN from the App Store and tap Connect in it. Another VPN app that can reach 10.7.0.1 also works, such as Karing, Surge, Loon or Shadowrocket: in Poki, open Setup > Connect to this iPhone and follow the line for it."
@@ -1034,11 +1277,13 @@ final class AppModel {
     /// The agent runner and Screen History need to hear when the local connection changes.
     func wentToBackground() {
         inFront = false
+        handoffTimer?.fireDate = .distantFuture
+        reopenedDuringTaskCleanup = false
         cancelLiveActivityReturn()
         InProcessWDA.gate.withLock { $0.inFront = false }
         // The idle time counts from here: Poki in front was not idle (it stands by only away from it).
         if sessionOn { lastAgentActivity = max(lastAgentActivity, Date()) }
-        sessionOn || HistoryCapture.isEnabled ? loopback.resume(every: 6) : loopback.pause()
+        !computerPrepared && ((sessionOn && !resting) || HistoryCapture.isEnabled) ? loopback.resume(every: 6) : loopback.pause()
         if pairingUnderWay { log.add("pairing", "Poki in the background while pairing; keep-alive \(pairingKeepAlive.isOn ? "playing" : "off")") }
     }
     private var inFront = true
@@ -1048,7 +1293,7 @@ final class AppModel {
     /// iOS's automation banner up for half a minute. iOS gives a few seconds for this.
     private func appWillTerminate() {
         // The Live Activity goes with the app; the pause below gives its end time to reach iOS.
-        ActivityController.endAll()
+        ActivityController.endAll(priority: .userInitiated)
         guard sessionOn else { Thread.sleep(forTimeInterval: 0.5); return }
         log.add("app", "Poki is closing: ending the runner")
         if automationPath == .inProcess { _ = automation.close() }
@@ -1104,6 +1349,7 @@ final class AppModel {
     // MARK: Session
 
     func chooseConnection(_ method: SetupState.Loopback) {
+        guard !computerPrepared else { return }
         guard !connectionInUse, !tunnel.busy else { return }
         if method == .proxy { tunnel.disconnect() }
         setup.loopback = method
@@ -1173,6 +1419,7 @@ final class AppModel {
 
     @discardableResult
     func verifyPairing(force: Bool = false) async -> Bool {
+        guard !computerPrepared else { return false }
         if Self.onSimulator {
             if loopback.isWorking { servicesSilent = false }
             return true
@@ -1218,8 +1465,62 @@ final class AppModel {
         return await task.value
     }
 
+    #if DEBUG
+    private(set) var teaching = false
+
+    func claimTeachingSession() -> Bool {
+        guard localHistory == nil else { return false }
+        guard computerPrepared, !teaching, !sessionOn, !sessionStarting, automationPath == .inProcess,
+              !inProcessWarming, inProcessSession == .idle, !passcodeConfirmationPending,
+              Self.onSimulator || imageMounted() else { return false }
+        teaching = true
+        return true
+    }
+
+    func releaseTeachingSession() { teaching = false }
+    #endif
+
+    @ObservationIgnored private weak var localHistory: LocalHistory?
+    private var phoneBusy: Bool {
+        chatTaskActive || stepUnderWay != nil || !outsideAgentsAtWork.isEmpty || endingTasks > 0 ||
+            !approvals.isEmpty || handoffText != nil || (sessionOn && !runnerPaused) || inProcessSession != .idle
+    }
+
+    func registerHistory(_ history: LocalHistory) -> Bool {
+        #if DEBUG
+        guard !teaching else { return false }
+        #endif
+        guard computerPrepared, localHistory == nil, !sessionStarting, !phoneBusy,
+              !inProcessWarming, !passcodeConfirmationPending else { return false }
+        localHistory = history
+        return true
+    }
+
+    func unregisterHistory(_ history: LocalHistory) {
+        guard localHistory === history else { return }
+        localHistory = nil
+    }
+    private func historyTaskChanged() {
+        localHistory?.taskChanged(busy: phoneBusy)
+    }
+
     func startSession(reconnectLocal: Bool = true) {
-        guard !passcodeConfirmationPending, !sessionOn, !sessionStarting else { return }
+        #if DEBUG
+        guard !teaching else {
+            problem = AppLocalization.text("Finish the current lesson before starting a phone task.")
+            return
+        }
+        #endif
+        guard !sessionOn, !sessionStarting else { return }
+        guard !passcodeConfirmationPending else {
+            problem = AppLocalization.text("Confirm automation on this iPhone to continue.")
+            return
+        }
+        if computerPrepared {
+            InProcessWDA.gate.withLock { $0.declined = false }
+            beginSession()
+            return
+        }
         diskImage.refreshAvailability()
         // Turning on is the owner asking for automation again, after a cancelled passcode screen too.
         InProcessWDA.gate.withLock { $0.declined = false }
@@ -1273,7 +1574,10 @@ final class AppModel {
             sessionStartTask = Task {
                 defer { sessionStarting = false; sessionStartTask = nil }
                 guard await verifyPairing(), !Task.isCancelled else {
-                    if let pairingTrouble { problem = "The phone refused the pairing (\(pairingTrouble)). Pair again in Setup." }
+                    if !Task.isCancelled {
+                        problem = pairingTrouble.map { "The phone refused the pairing (\($0)). Pair again in Setup." }
+                            ?? AppLocalization.text("Check pairing in Setup and try again.")
+                    }
                     return
                 }
                 guard await ensureDiskImageForSession(), !Task.isCancelled else { return }
@@ -1290,9 +1594,10 @@ final class AppModel {
         } else { beginSession() }
     }
 
-    private func checkSessionStartPreconditions() -> (pairing: String, relay: RelayAddress?)? {
+    private func checkSessionStartPreconditions() -> (pairing: String?, relay: RelayAddress?)? {
         guard !sessionOn else { return nil }
         problem = nil
+        if computerPrepared { return (nil, activeRelay) }
         #if targetEnvironment(simulator)
         // A simulator has no pairing, disk image or launcher: the runner is WebDriverAgent started on
         // the Mac (see `launchRunner`).
@@ -1326,29 +1631,74 @@ final class AppModel {
 
     private func beginSession() {
         guard let (pairing, relay) = checkSessionStartPreconditions() else { return }
-        if !inFront { loopback.resume(every: 6) }
         log.add("session", "turned on")
-        background.start()
+        startSessionServices()
         ApprovalNotice.requestPermission()
         stopGuide()
         activity.start(deviceName: deviceName)
         log.add("activity", activity.isRunning ? "Live Activity started" : "Live Activity not running: \(activity.lastError ?? "unknown reason")")
         sessionOn = true
         wantsOn = true
-        launcherConfig = LauncherConfig(pairing_file: pairing, ddi_dir: AppFiles.ddiDirectory.path, in_process: automationPath == .inProcess, ddi_marker: Self.ddiMarker)
+        launcherConfig = computerPrepared ? .mountedOnly(marker: Self.ddiMarker) :
+            LauncherConfig(pairing_file: pairing, ddi_dir: AppFiles.ddiDirectory.path, in_process: automationPath == .inProcess, ddi_marker: Self.ddiMarker)
         lastAgentActivity = Date()
         // Away from Poki the runner (and with it iOS's automation banner) starts only when an agent asks.
         standBy(reason: nil)
-        if pendingPrepareForTask, automationPath == .inProcess, runnerPaused, !probeDriven {
+        if pendingFastVoiceWake, !probeDriven {
+            pendingFastVoiceWake = false
+            pendingPrepareForTask = false
+            warmUpForFastVoice()
+        } else if pendingPrepareForTask, automationPath == .inProcess, runnerPaused, !probeDriven {
             pendingPrepareForTask = false
             runnerPaused = false
             host.setPaused(false)
             launchRunner()
         }
-        if let relay { core.start(relay: relay) }
+        if let relay {
+            if identity.isLoaded {
+                core.start(relay: relay)
+            } else {
+                Task { [weak self] in
+                    guard let self else { return }
+                    await self.identity.waitUntilLoaded()
+                    guard self.sessionOn, let currentRelay = self.activeRelay else { return }
+                    self.core.start(relay: currentRelay)
+                }
+            }
+        }
+        openWhileInFront("turned on with Poki in front")
+    }
+
+    private func startSessionServices() {
+        resting = false
+        if !inFront { loopback.resume(every: 6) }
+        background.start()
         localListener?.start(name: deviceName)
         idleTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in Task { @MainActor in self?.checkIdle() } }
-        openWhileInFront("turned on with Poki in front")
+        idleTimer?.tolerance = 1
+    }
+
+    private func resumeRestingSession() {
+        guard sessionOn, resting else { return }
+        lastAgentActivity = Date()
+        startSessionServices()
+    }
+
+    private func restIfUnused(now: Date) {
+        guard sessionOn, !inFront, !resting, runnerPaused, now.timeIntervalSince(lastAgentActivity) >= 10,
+              activeRelay == nil, LocalComputers.trusted.isEmpty, connectionAsk == nil, !pairingUnderWay,
+              !background.historyHold, computerPrepared || !HistoryCapture.isEnabled, inProcessOpensInFlight == 0, !inProcessWarming,
+              !chatTaskActive, !(AskPoki.app === self && AskPoki.chat?.running == true), !voice.isOn,
+              stepUnderWay == nil, outsideAgentsAtWork.isEmpty, endingTasks == 0, !preparingCellularImage,
+              approvals.isEmpty, checking.isEmpty, !core.hasPendingDecision, handoffText == nil,
+              activity.state.question == nil, !inProcessPasscode, !passcodeConfirmationPending else { return }
+        resting = true
+        idleTimer?.invalidate()
+        idleTimer = nil
+        localListener?.stop()
+        background.stop()
+        loopback.pause()
+        BackgroundRefresh.cancel()
     }
 
     /// The separate Runner path keeps its existing foreground startup behavior.
@@ -1414,6 +1764,8 @@ final class AppModel {
     func windDownForUpdate() async {
         sessionStartTask?.cancel()
         pendingPrepareForTask = false
+        pendingFastVoiceWake = false
+        launcherStartedMountedOnly = false
         idleTimer?.invalidate(); idleTimer = nil
         sessionOn = false
         background.stop()
@@ -1435,19 +1787,34 @@ final class AppModel {
         log.add("signing", "update runtime stopped")
     }
 
+    private func invalidateAutomation() {
+        host.invalidateAutomation()
+        autoUnlock.cancelAttempt()
+        if case .closing(reopen: true) = inProcessSession {
+            inProcessSession = .closing(reopen: false)
+        }
+    }
+
     func stopSession() {
+        localHistory?.stop()
+        invalidateAutomation()
         let awaitingAuthorization = passcodeConfirmationPending || inProcessPasscode || runner.code == "passcode"
         cancelPasscodeHeadsUp()
+        reopenedDuringTaskCleanup = false
+        returningCaptureSession = nil
+        activity.resetCaptureVisibility()
         sessionStartTask?.cancel()
         pendingPrepareForTask = false
+        pendingFastVoiceWake = false
+        launcherStartedMountedOnly = false
         preparingCellularImage = false
         wantsOn = false
-        if AskPoki.app === self, let chat = AskPoki.chat, chat.isRunningInSplitView { chat.stop() }
+        if AskPoki.app === self, let chat = AskPoki.chat, chat.isRunningInSplitView { chat.stop(endingAutomation: false) }
         // Screen History reads over the local connection whether or not Poki is on: while it is on,
         // the connection and its checks stay.
         let historyReads = HistoryCapture.isEnabled
         guard sessionOn else {
-            if setup.loopback == .builtIn, !historyReads { tunnel.disconnect() }
+            if !computerPrepared, setup.loopback == .builtIn, !historyReads { tunnel.disconnect() }
             return
         }
         if !inFront, !historyReads { loopback.pause() }
@@ -1458,7 +1825,7 @@ final class AppModel {
         core.stop()
         localListener?.stop()
         launcher.stop()
-        if setup.loopback == .builtIn, !historyReads { tunnel.disconnect() }
+        if !computerPrepared, setup.loopback == .builtIn, !historyReads { tunnel.disconnect() }
         if automationPath == .runner {
             if !Self.onSimulator { Task { await RunnerProbe.shutdown() } }
             confirmRunnerEnded()
@@ -1478,7 +1845,14 @@ final class AppModel {
         activityText = "Idle"
     }
 
-    func restartRunner() { launcher.restart() }
+    func restartRunner() {
+        if computerPrepared, runner.code == "ddi_not_mounted" {
+            guard sessionOn, imageMounted() else { return }
+            standBy(reason: nil)
+            return
+        }
+        launcher.restart()
+    }
 
     #if targetEnvironment(simulator)
     static let onSimulator = true
@@ -1486,23 +1860,52 @@ final class AppModel {
     static let onSimulator = false
     #endif
 
-    private func launchRunner() {
+    /// Uses mounted-only startup when the developer disk image is already mounted in-process so the
+    /// launcher does not block for seconds dialing 10.7.0.1 before falling back to `local_ddi`.
+    nonisolated static func launcherConfigForLaunch(
+        _ base: LauncherConfig,
+        automationPath: AutomationPath,
+        imageMounted: Bool,
+        preparingCellularImage: Bool,
+        forceLoopback: Bool
+    ) -> LauncherConfig {
+        var resolved = base
+        if automationPath == .inProcess, imageMounted, !preparingCellularImage, !forceLoopback {
+            resolved.mounted_only = true
+        } else {
+            resolved.mounted_only = nil
+        }
+        return resolved
+    }
+
+    private func launchRunner(forceLoopback: Bool = false) {
         #if targetEnvironment(simulator)
         // On a simulator, WebDriverAgent runs from Xcode on the Mac (`xcodebuild test` of
         // WebDriverAgentRunner, as in .github/workflows/ios-core.yml) and answers on 127.0.0.1:8100.
-        Task { [weak self] in
-            let up = await RunnerProbe.answers()
-            self?.runnerChanged(up ? RunnerStatus(state: "running") :
-                RunnerStatus(state: "failed", detail: "WebDriverAgent is not answering on 127.0.0.1:8100", fix: "Start WebDriverAgentRunner on this simulator from Xcode"))
+        if !computerPrepared {
+            Task { [weak self] in
+                let up = await RunnerProbe.answers()
+                self?.runnerChanged(up ? RunnerStatus(state: "running") :
+                    RunnerStatus(state: "failed", detail: "WebDriverAgent is not answering on 127.0.0.1:8100", fix: "Start WebDriverAgentRunner on this simulator from Xcode"))
+            }
+            return
         }
-        return
-        #else
-        guard let launcherConfig else { return }
-        recoverAutomationLoopback()
-        do {
-            try launcher.start(config: launcherConfig) { [weak self] status in Task { @MainActor in self?.runnerChanged(status) } }
-        } catch { runnerChanged(RunnerStatus(state: "failed", detail: "\(error)")) }
         #endif
+        guard let launcherConfig else { return }
+        let config = computerPrepared ? launcherConfig : Self.launcherConfigForLaunch(
+            launcherConfig,
+            automationPath: automationPath,
+            imageMounted: imageMounted(),
+            preparingCellularImage: preparingCellularImage,
+            forceLoopback: forceLoopback
+        )
+        launcherStartedMountedOnly = config.mounted_only == true
+        if !launcherStartedMountedOnly {
+            recoverAutomationLoopback()
+        }
+        do {
+            try launcher.start(config: config) { [weak self] status in Task { @MainActor in self?.runnerChanged(status) } }
+        } catch { runnerChanged(RunnerStatus(state: "failed", detail: "\(error)")) }
     }
 
     /// Stops the runner, and with it iOS's automation banner, while the relay stays connected; the
@@ -1515,7 +1918,16 @@ final class AppModel {
         return Date().timeIntervalSince(answered) < 4
     }
 
-    /// The owner's Stop from outside Poki: Stop or End on the Live Activity, or Poki Anytime run again.
+    /// A repeated voice shortcut ends only the talk. The Live Activity can also stop other work.
+    func stopTalkByOwner() {
+        guard voice.isOn else { return }
+        talkStoppedByOwner = true
+        let startedAt = voice.activeFastVoiceStart
+        voice.stop()
+        if let startedAt { core.discardVoiceOrigin(startedAt: startedAt) }
+    }
+
+    /// The owner's Stop from outside Poki: Stop or End on the Live Activity.
     /// The talk, the chat's task, a waiting approval and the agent's steps all stop at once, and the
     /// Live Activity shows Stopped. End with nothing under way only ends the talk: the automation
     /// then closes as after a task (`closeAfterTalk`), so on iOS 18–26 the next talk needs no passcode.
@@ -1523,6 +1935,10 @@ final class AppModel {
     /// can start again from the background, where iOS starts no Live Activity, and its steps and Stop
     /// must show there.
     func stopFromOutside(_ reason: String) {
+        if voice.isFastVoiceActive, reason == Self.liveActivityEnd || reason == Self.liveActivityStop {
+            stopTalkByOwner()
+            return
+        }
         let chat = AskPoki.app === self ? AskPoki.chat : nil
         // A Split View task stops at once, even right after an approval (as in `pauseRunner`).
         if chat?.isRunningInSplitView != true, isApprovalTapEcho(reason) {
@@ -1530,14 +1946,14 @@ final class AppModel {
             return
         }
         let busy = chat?.running == true || stepUnderWay != nil || !approvals.isEmpty
-        if voice.isOn { voice.stop() }
+        stopTalkByOwner()
         guard busy || reason == Self.liveActivityStop else {
             log.add("session", "\(reason): the talk ends")
             return
         }
         log.add("session", "\(reason): the talk and the task stop")
         endLiveActivityTaskGeneration()
-        if let chat, chat.running { chat.stop() }
+        if let chat, chat.running { chat.stop(endingAutomation: false) }
         else { activity.stopRun() }
         for approval in approvals { resolve(approval, approved: false) }
         pauseRunner(reason: reason, fromOutside: true)
@@ -1547,8 +1963,8 @@ final class AppModel {
     /// `fromOutside`: `stopFromOutside` has stopped the chat's task, checked the Stop is no echo of an
     /// approval's tap, and refused the approvals that wait, which end a moment later.
     func pauseRunner(reason: String = "Stopped", byOwner: Bool = true, fromOutside: Bool = false) {
-        let splitChat = byOwner && AskPoki.app === self && AskPoki.chat?.isRunningInSplitView == true ? AskPoki.chat : nil
-        splitChat?.stop()
+        let splitChat = byOwner && !fromOutside && AskPoki.app === self && AskPoki.chat?.isRunningInSplitView == true ? AskPoki.chat : nil
+        splitChat?.stop(endingAutomation: false)
         guard sessionOn, !runnerPaused || byOwner else { return }
         // Allow on the Live Activity is followed by its layout changing under the finger: a Stop
         // that lands within a few seconds of an answered approval is that same tap (build 144: an
@@ -1559,7 +1975,11 @@ final class AppModel {
             return
         }
         guard approvals.isEmpty || splitChat != nil || fromOutside else { return }
-        if byOwner { activity.stopRun() }
+        if case .external(let session) = activity.captureOwner { externalCaptureTaskEnded(session) }
+        if byOwner {
+            invalidateAutomation()
+            activity.stopRun()
+        }
         ownerPaused = byOwner
         if runnerPaused {
             if automationPath == .inProcess { closeInProcess("stopped by the owner") }
@@ -1634,6 +2054,7 @@ final class AppModel {
     func pauseByOwner() {
         guard sessionOn else { return }
         if runnerPaused {
+            invalidateAutomation()
             ownerPaused = true
             if automationPath == .inProcess { closeInProcess("stopped by the owner") }
         } else { pauseRunner() }
@@ -1653,7 +2074,7 @@ final class AppModel {
             if state.phase == .stopped { return }
             // A task that just ended keeps its finished Live Activity, and one waiting on the owner
             // keeps what it asks.
-            if keepingDone, state.phase == .done || state.handoff != nil || state.approval != nil { return }
+            if keepingDone, state.phase == .done || state.handoff != nil || state.approval != nil || state.needsPokiInFront { return }
             state.phase = .idle; state.headline = "Runner asleep"; state.since = nil
         }
     }
@@ -1668,7 +2089,21 @@ final class AppModel {
     /// screen hands the front back to Poki). The next phone step opens a new session.
     /// Task endings whose return to the app the task began in is still under way: that return needs
     /// the session, so Poki coming forward because of it does not close the session under it.
-    private var endingTasks = 0
+    private var endingTasks = 0 {
+        didSet {
+            historyTaskChanged()
+            if reopenedDuringTaskCleanup { restoreCaptureActivityIfReady() }
+        }
+    }
+    private var reopenedDuringTaskCleanup = false
+    private var returningCaptureSession: String?
+
+    private func restoreCaptureActivityIfReady() {
+        guard inFront, signer.installFinish == .idle, endingTasks == 0, returningCaptureSession == nil,
+              activity.reopenedAfterBackground() else { return }
+        reopenedDuringTaskCleanup = false
+        if sessionOn { activity.start(deviceName: deviceName) }
+    }
     private var pendingLiveActivityReturnAt: Date?
     private(set) var liveActivityReturnTask: Task<Void, Never>?
     private var liveActivityReturnID: UUID?
@@ -1727,7 +2162,7 @@ final class AppModel {
 
     /// The outside agents whose steps ran on this iPhone since the owner was last told, by MCP
     /// session id (the id the core's events carry, whichever saved conversation shows the steps).
-    private var outsideAgentsAtWork: [String: String] = [:]
+    private var outsideAgentsAtWork: [String: String] = [:] { didSet { historyTaskChanged() } }
 
     /// An outside agent's task is over (it ended its session, or went quiet for the idle time): the
     /// owner is told that it used the iPhone, in a notification that breaks through, wherever they
@@ -1773,7 +2208,25 @@ final class AppModel {
     /// as at the end of a task, so iOS's banner goes at once, not when Poki next comes to the front.
     /// A step still running closes it when it finishes.
     private var talkStepsToClose = false
+    /// Monotonic timestamp when a voice session just ended cleanly so late-arriving AsyncStream
+    /// `.toolStarted` events from that voice turn cannot re-enter `.working` and arm the 15 s timer.
+    @ObservationIgnored private var lastVoiceEndedUptime: TimeInterval?
     private func talkEnded() {
+        let stoppedByOwner = talkStoppedByOwner
+        talkStoppedByOwner = false
+        lastVoiceEndedUptime = ProcessInfo.processInfo.systemUptime
+        // Keep a healthy in-process session warm for Fast Voice turns until explicit Stop or idle timeout.
+        if !stoppedByOwner, voice.fastVoiceEnabled, automationPath == .inProcess, hasOpenInProcessSession, !ownerPaused {
+            lastAgentActivity = Date()
+            // Fast Voice runs on an isolated trusted path (`owner-fast-voice`) that never writes
+            // task origin, approvals, or handoffs; ending a turn only clears its own screenshots.
+            core.clearTaskScreenshots(localTask: "owner-fast-voice")
+            return
+        }
+        if stoppedByOwner, handoffText != nil, automationPath == .inProcess, hasOpenInProcessSession {
+            closeForHandoff()
+            return
+        }
         talkStepsToClose = true
         closeAfterTalk()
     }
@@ -1788,9 +2241,18 @@ final class AppModel {
     }
 
     /// Starts a paused runner again (the next agent request, or the owner).
-    func wakeRunner(asked: String = "an agent asked") {
+    func wakeRunner(asked: String = "an agent asked", updateActivity: Bool = true) {
+        guard !PhoneOperationCancellation.stopped else { return }
+        if computerPrepared, sessionOn, !capabilities.canAttemptAutomation {
+            runnerPaused = false
+            host.setPaused(false)
+            runnerChanged(RunnerStatus(state: "failed", detail: Self.preparationNeeded, code: "ddi_not_mounted"))
+            return
+        }
+        if computerPrepared, sessionOn, runner.code == "ddi_not_mounted" { standBy(reason: nil) }
         ownerPaused = false
         guard sessionOn else { return }
+        resumeRestingSession()
         if automationPath == .inProcess {
             if case .closing = inProcessSession {
                 inProcessSession = .closing(reopen: true)
@@ -1804,13 +2266,24 @@ final class AppModel {
         host.setPaused(false)
         lastAgentActivity = Date()
         log.add("runner", automationPath == .inProcess ? "\(asked): opening the automation session again" : "\(asked): starting the runner")
-        activity.update { $0.runnerPaused = false; $0.phase = .working; $0.headline = "Starting the runner"; $0.since = Date() }
+        if updateActivity {
+            activity.update { state in
+                state.runnerPaused = false
+                if state.approval == nil && state.handoff == nil {
+                    state.phase = .working
+                    state.headline = "Starting the runner"
+                    state.since = Date()
+                }
+            }
+        }
         if automationPath == .inProcess, runner.isRunning { warmInProcess(asked); return }
         launchRunner()
     }
 
     func checkIdle(now: Date = Date()) {
-        if automationPath == .inProcess, inProcessWarming, !inProcessPasscode {
+        restIfUnused(now: now)
+        if !HistoryCapture.isEnabled { background.ensure("session check") }
+        if automationPath == .inProcess, inProcessOpensInFlight > 0, !inProcessPasscode {
             let waited = automation.authorizationWaitSeconds()
             if waited > Self.passcodeEvidence { beginPasscodeWait(waited: waited) }
         }
@@ -1818,25 +2291,37 @@ final class AppModel {
         guard canStandByWhenIdle, now.timeIntervalSince(lastAgentActivity) >= Double(idleStopSeconds) else { return }
         let activityAtIdle = lastAgentActivity
         let reason = "Stopped after \(idleStopSeconds / 60 > 0 ? "\(idleStopSeconds / 60) min" : "\(idleStopSeconds) s") without agent activity"
+        // If a normal task still holds a handoff, pending approval, or unexpired unused grant,
+        // idle cleanup may only rest the local in-process session and must never finish that
+        // task, clear its decisions/handoff, or switch back to its origin app.
+        if handoffText != nil || core.hasActiveDecision {
+            if automationPath == .inProcess, hasOpenInProcessSession {
+                closeInProcess("idle with active owner decision", keepingSession: idleSessionPolicy == .pauseAutomation)
+                standBy(reason: nil, keepingDone: true)
+            }
+            return
+        }
         Task { [weak self, core] in
-            guard let self, self.canStandByWhenIdle, self.lastAgentActivity == activityAtIdle else { return }
+            guard let self, self.canStandByWhenIdle, self.lastAgentActivity == activityAtIdle,
+                  self.handoffText == nil, !core.hasActiveDecision else { return }
             // Returning to Poki activates its scene before the runner answers the activation.
             // Keep that foreground callback from closing the session underneath the return.
             self.endingTasks += 1
             let line = await core.finishTask(ifNoLocalWorkspace: true)
             self.endingTasks -= 1
             if let line { self.log.add("runner", line) }
-            guard self.canStandByWhenIdle, self.lastAgentActivity == activityAtIdle else { return }
+            guard self.canStandByWhenIdle, self.lastAgentActivity == activityAtIdle,
+                  self.handoffText == nil, !core.hasActiveDecision else { return }
             self.pauseRunner(reason: reason, byOwner: false)
             self.tellOwnerAgentsWereHere()
         }
     }
 
     /// The in-process session stands by when idle with Poki in front too: it opens again on the next
-    /// phone step. Never during the chat's task, or while Split View work is under way.
+    /// phone step. Never during the chat's task, during voice, or while Split View work is under way.
     private var canStandByWhenIdle: Bool {
         sessionOn && !runnerPaused && (automationPath == .inProcess || !inFront) && idleStopSeconds > 0 && approvals.isEmpty
-            && activityText == "Idle" && !chatTaskActive && endingTasks == 0
+            && activityText == "Idle" && !chatTaskActive && !voice.isOn && endingTasks == 0
             && !(preparingCellularImage && inProcessSession == .idle)
             && !(AskPoki.app === self && AskPoki.chat?.isRunningInSplitView == true)
     }
@@ -1845,6 +2330,7 @@ final class AppModel {
     /// may have said Working all along (lockdown answered), so no change of state starts things
     /// again: the launcher tries at once, and the pairing is checked on the port that answers.
     func pairingPortFound(_ port: UInt16) {
+        guard !computerPrepared else { return }
         let starts = sessionOn && !runner.isRunning && !runnerPaused
         log.add("loopback", "using remote pairing port \(port) from now on" + (starts ? "; starting the runner now" : ""))
         if starts { launcher.restart() }
@@ -1856,6 +2342,7 @@ final class AppModel {
     /// connection is handled as before again (on a mounted disk image, Poki's own session), so the
     /// launcher tries at once instead of waiting out its backoff.
     func pairingPortSearchEnded() {
+        guard !computerPrepared else { return }
         let starts = sessionOn && !runner.isRunning && !runnerPaused
         log.add("loopback", "stopped looking for a moved remote pairing port" + (starts ? "; starting the runner now" : ""))
         if starts { launcher.restart() }
@@ -1901,7 +2388,7 @@ final class AppModel {
     }
 
     private func recoverAutomationLoopback() {
-        guard !loopback.isWorking, automationNeedsLoopbackRecovery,
+        guard !computerPrepared, !loopback.isWorking, automationNeedsLoopbackRecovery,
               canInterruptForLoopback(.automation) else { return }
         Task { await loopbackRecovery.restore(for: .automation) }
     }
@@ -1910,6 +2397,7 @@ final class AppModel {
     /// of "Checking pairing". Back: the launcher tries at once instead of waiting out its backoff
     /// (the runner dies with the tunnel, so every drop costs a restart).
     func loopbackChanged(from old: LoopbackMonitor.State, to new: LoopbackMonitor.State) {
+        guard !computerPrepared else { return }
         let wasWorking = old.isWorking
         // 10.7.0.1 answers with no connection chosen in Setup: something outside Poki (a proxy app set
         // up before, or by Poki Setup) provides it. The external connection is the recorded choice, so
@@ -1978,7 +2466,7 @@ final class AppModel {
             return .awaitingAutomationAuthorization("iOS is waiting for the owner to enter the passcode in the system prompt on the iPhone. The Live Activity asks them. Continue the task once automation is ready")
         }
         let preLaunch = ["connecting", "pairing", "tunnel", "waiting_network", "standby", "idle"].contains(status.state)
-        if preLaunch, !loopback.isWorking, loopback.state != .checking || status.state == "waiting_network" {
+        if !computerPrepared, preLaunch, !loopback.isWorking, loopback.state != .checking || status.state == "waiting_network" {
             if loopback.cellularRefused {
                 let since = loopback.droppedAt.map { " since \(Self.clock.string(from: $0))" } ?? ""
                 return .starting(cellularNeedsWiFi
@@ -2006,7 +2494,7 @@ final class AppModel {
             clearLoopbackProblemIfNeeded()
             // Only the mounted image was found: nothing reached the phone, so the pairing and the
             // setup steps stay as they were until the session opens (warmInProcess).
-            log.add("runner", "the loopback did not answer; using the mounted developer disk image")
+            log.add("runner", computerPrepared ? "using the computer-mounted developer disk image" : "the loopback did not answer; using the mounted developer disk image")
         case "launching", "running":
             // The phone accepted the pairing.
             if pairingTrouble != nil { log.add("pairing", "accepted again") }
@@ -2039,7 +2527,7 @@ final class AppModel {
         if status.isRunning, activity.state.handoff?.id == Self.runnerPasscodeHandoff {
             activity.update { $0.handoff = nil; $0.phase = .idle; $0.headline = "Ready for the agent" }
         }
-        if status.code == "ddi_bad", runner.code != "ddi_bad" {
+        if !computerPrepared, status.code == "ddi_bad", runner.code != "ddi_bad" {
             log.add("ddi", "the phone would not install the disk image: downloading it again")
             diskImage.redownload()
         }
@@ -2050,7 +2538,7 @@ final class AppModel {
         host.update(runner: coreState(of: status))
         // Readiness can satisfy an outstanding phone step; preparation alone leaves it idle.
         if status.state == "running" {
-            diskImage.refreshAvailability()
+            if !computerPrepared { diskImage.refreshAvailability() }
             warmInProcess("the launcher is ready")
         }
         if status.state == "failed" {
@@ -2067,7 +2555,7 @@ final class AppModel {
         }
     }
 
-    private func handle(_ event: ShellEvent) {
+    func handle(_ event: ShellEvent) {
         if case .approvalRequested(let approval) = event, let probe = onProbeApproval { probe(approval) }
         // Every outside agent's session and step goes into the Sessions list, on or off.
         SessionStore.shared.observe(event, approvals: approvals)
@@ -2099,6 +2587,7 @@ final class AppModel {
                 Task { [weak self, core] in
                     _ = await core.finishTask(session: id)
                     guard let self else { return }
+                    self.externalCaptureTaskEnded(id)
                     self.endingTasks -= 1
                     if self.outsideAgentsAtWork.isEmpty { self.closeAfterTask("an agent ended its session") }
                     if let agent { self.tellOwner(agentWasHere: agent) }
@@ -2119,13 +2608,20 @@ final class AppModel {
             log.add("agent", "started: \(summary)")
             if problem?.hasPrefix("An approval ran out") == true { problem = nil }
             let caller = currentCaller
-            activity.update { state in
-                if state.approval == nil {
-                    if state.phase != .working || state.since == nil { state.since = Date() }
-                    state.phase = .working
+            let isLateEndedVoiceEvent = session == nil
+                && !chatTaskActive
+                && !voice.isOn
+                && outsideAgentsAtWork.isEmpty
+                && lastVoiceEndedUptime.map { ProcessInfo.processInfo.systemUptime - $0 < 1.0 } == true
+            if !isLateEndedVoiceEvent {
+                activity.update { state in
+                    if state.approval == nil && state.handoff == nil {
+                        if state.phase != .working || state.since == nil { state.since = Date() }
+                        state.phase = .working
+                        state.headline = summary
+                        state.caller = caller
+                    }
                 }
-                state.headline = summary
-                state.caller = caller
             }
         case .stepIntent(let session, let intent):
             if let session { agentIntents[session] = intent }
@@ -2158,8 +2654,9 @@ final class AppModel {
             lastShot = thumbnail.flatMap(UIImage.init(data:))
             closeAfterTalk()
         case .approvalRequested(let approval):
-            let origin = ApprovalClassifier.origin(voiceOn: voice.isOn, outsideSession: approval.sourceSession)
-            switch ApprovalClassifier.route(approval, voiceOn: voice.isOn, origin: origin, storage: storage) {
+            let standardVoiceOn = voice.isOn && !voice.isFastVoiceActive
+            let origin = ApprovalClassifier.origin(voiceOn: standardVoiceOn, outsideSession: approval.sourceSession)
+            switch ApprovalClassifier.route(approval, voiceOn: standardVoiceOn, origin: origin, storage: storage) {
             case .allow:
                 // The rules were on when Poki started and asking has been turned off since.
                 checking.append(approval)
@@ -2189,6 +2686,7 @@ final class AppModel {
                 askOwner(approval)
             }
         case .approvalEnded(let id, let approved):
+            voice.clearPendingOnDeviceApproval(id: id)
             lastApprovalAnswered = Date()
             if let approval = approvals.first(where: { $0.id == id }) {
                 record(approval, approved: approved)
@@ -2270,11 +2768,13 @@ final class AppModel {
     }
 
     func finishSplitViewTask(localSession: String, pairConfirmed: Bool = true, authorizationDeclined: Bool = false, cancelled: () -> Bool = { false }) async {
+        endingTasks += 1
+        defer { endingTasks -= 1 }
         if authorizationDeclined {
             await core.discardWorkspace(session: localSession)
         } else {
             _ = await core.settle(timeout: 30)
-            if let line = await core.finishTask(switching: pairConfirmed, localSession: localSession) { log.add("runner", line) }
+            if let line = await core.finishTask(switching: pairConfirmed && !cancelled(), localSession: localSession) { log.add("runner", line) }
         }
         if chatTaskActive { lastAgentActivity = Date() }
         chatTaskActive = false
@@ -2304,6 +2804,43 @@ final class AppModel {
 
     // MARK: The chat's task
 
+    func hideLiveActivityForCapture(task: ActivityController.CaptureTask) async -> PokiCore.ToolAnswer {
+        guard UserDefaults.standard.object(forKey: ActivityController.capturePermissionKey) as? Bool ?? true else {
+            return .init(text: "The owner has disabled hiding the Live Activity.", jpeg: nil, isError: true)
+        }
+        guard approvals.isEmpty, checking.isEmpty, handoffText == nil,
+              activity.state.approval == nil, activity.state.handoff == nil, activity.state.question == nil, !core.hasPendingDecision else {
+            return .init(text: "Wait for the owner to answer the pending approval, question or hand-off, then try again.", jpeg: nil, isError: true)
+        }
+        if case .external = task, !sessionOn || chatTaskActive || (AskPoki.app === self && AskPoki.chat?.running == true) {
+            return .init(text: "The phone session is off or Poki’s chat is using it.", jpeg: nil, isError: true)
+        }
+        if activity.captureOwner == nil { reopenedDuringTaskCleanup = false }
+        switch await activity.hideForCapture(task: task) {
+        case .hidden:
+            return .init(text: "Poki’s Live Activity is hidden until this task ends and Poki is opened again.", jpeg: nil, isError: false)
+        case .ownedByAnotherTask:
+            return .init(text: "Another task has already hidden the Live Activity. Wait for that task to end before requesting a new capture.", jpeg: nil, isError: true)
+        case .dismissalUnconfirmed:
+            return .init(text: "iOS has not confirmed that Poki’s Live Activity is hidden. Retry before capturing.", jpeg: nil, isError: true)
+        }
+    }
+
+    func chatCaptureTaskEnded(_ taskID: UUID) {
+        activity.captureTaskEnded(.chat(taskID))
+        if reopenedDuringTaskCleanup { restoreCaptureActivityIfReady() }
+    }
+
+    private func externalCaptureTaskReturning(_ session: String) {
+        if activity.captureOwner == .external(session) { returningCaptureSession = session }
+    }
+
+    private func externalCaptureTaskEnded(_ session: String) {
+        if returningCaptureSession == session { returningCaptureSession = nil }
+        activity.captureTaskEnded(.external(session))
+        if reopenedDuringTaskCleanup { restoreCaptureActivityIfReady() }
+    }
+
     private var duoCompanionTask: UUID?
     var drivesDuoCompanion: Bool { duoCompanionTask != nil }
     var hasVisibleDuoCompanion: Bool {
@@ -2321,10 +2858,16 @@ final class AppModel {
         activity.stopRun()
     }
 
+    func stopForManualUnlock(_ message: String) {
+        pauseRunner(fromOutside: true)
+        if !inFront { postReply(message) }
+    }
+
     /// The chat's task began (Poki is in front): the Live Activity is there for it, with no old plan.
     /// The chat says when the task ends (chatTaskEnded), so until then a pause between steps, while the
     /// model thinks, never reads as the end of the run (ESP-954).
     func chatTaskBegan(splitViewSession: String? = nil) async {
+        resumeRestingSession()
         log.add("session-timing", String(format: "task_submitted uptime=%.6f", ProcessInfo.processInfo.systemUptime))
         chatTaskActive = automationPath == .inProcess
         endLiveActivityTaskGeneration()
@@ -2463,13 +3006,27 @@ final class AppModel {
 
     /// `conversation`: the chat a `skills` call comes from (a note keeps it as where it was heard).
     func runTool(_ name: String, arguments: String, localSession: String? = nil, expectedApps: Set<String>? = nil, conversation: String? = nil, localTask: String? = nil, offeredMemoryIDs: Set<String> = [], onActionSucceeded: PokiCore.ActionSucceeded? = nil) async -> PokiCore.ToolAnswer {
-        if name == "status" || name == "skills" || name == "routines" || name == "screen_history" { return await core.callTool(name, arguments: arguments, localSession: localSession, conversation: conversation) }
+        let epoch = PhoneOperationCancellation.automation ?? host.automationCancellation
+        return await PhoneOperationCancellation.$automation.withValue(epoch) {
+            await runToolInAutomationScope(name, arguments: arguments, localSession: localSession, expectedApps: expectedApps,
+                                           conversation: conversation, localTask: localTask, offeredMemoryIDs: offeredMemoryIDs,
+                                           onActionSucceeded: onActionSucceeded)
+        }
+    }
+
+    private func runToolInAutomationScope(_ name: String, arguments: String, localSession: String?, expectedApps: Set<String>?, conversation: String?, localTask: String?, offeredMemoryIDs: Set<String>, onActionSucceeded: PokiCore.ActionSucceeded?) async -> PokiCore.ToolAnswer {
+        guard !PhoneOperationCancellation.stopped else { return PokiCore.ToolAnswer(text: "Task stopped. Nothing was sent.", jpeg: nil, isError: true) }
+        if PhoneCapabilities.isBasicTool(name) { return await core.callTool(name, arguments: arguments, localSession: localSession, conversation: conversation) }
         if name == "get_screenshot" { return await core.callTool(name, arguments: arguments, localTask: localTask) }
         if probeDriven { return await core.callTool(name, arguments: arguments, localSession: localSession, expectedApps: expectedApps, localTask: localTask, offeredMemoryIDs: offeredMemoryIDs, onActionSucceeded: onActionSucceeded) }
+        if computerPrepared, !capabilities.canAttemptAutomation {
+            return PokiCore.ToolAnswer(text: "not_sent: \(Self.preparationNeeded)", jpeg: nil, isError: true)
+        }
         if !sessionOn {
             if !sessionStarting { startSession() }
             if let task = sessionStartTask { await task.value }
         }
+        guard !PhoneOperationCancellation.stopped else { return PokiCore.ToolAnswer(text: "Task stopped. Nothing was sent.", jpeg: nil, isError: true) }
         if passcodeConfirmationPending, automationPath != .inProcess || !sessionOn {
             return PokiCore.ToolAnswer(text: "not_sent: \(AppLocalization.text(Self.passcodeConfirmationMessage)) Nothing was sent.", jpeg: nil, isError: true)
         }
@@ -2499,21 +3056,19 @@ final class AppModel {
 
     // MARK: Approvals
 
-    /// Approvals from the app's own screen (the same path as the Live Activity's buttons).
-    /// An approval's answer in the Activity Log: what was asked, who answered, and the model's reason.
+    /// The saved preference can change while the card is open. Use the route chosen for this request.
     private func record(_ approval: PendingApproval, approved: Bool?) {
         let detail: String
-        if ApprovalClassifier.modelAnswered(approval.id), let verdict = ApprovalClassifier.verdicts[approval.id] {
+        if approved == nil {
+            detail = AppLocalization.text(LocalizedStringResource("Ran out before an answer"))
+        } else if ApprovalClassifier.modelAnswered(approval.id), let verdict = ApprovalClassifier.verdicts[approval.id] {
             detail = (approved == true ? AppLocalization.text(LocalizedStringResource("Allowed automatically")) : AppLocalization.text(LocalizedStringResource("Not allowed automatically"))) + (verdict.reason.isEmpty ? "" : ": \(verdict.reason)")
-        } else if ApprovalClassifier.mode(in: storage) == .off, !ApprovalClassifier.requiresOwner(approval) {
+        } else if approved == true, ApprovalClassifier.allowedWithoutAsking(approval.id) {
             detail = AppLocalization.text(LocalizedStringResource("Allowed, asking is off"))
-
         } else {
-            switch approved {
-            case true?: detail = AppLocalization.text(LocalizedStringResource("You allowed it"))
-            case false?: detail = AppLocalization.text(LocalizedStringResource("You did not allow it"))
-            case nil: detail = AppLocalization.text(LocalizedStringResource("Ran out before an answer"))
-            }
+            detail = approved == true
+                ? AppLocalization.text(LocalizedStringResource("You allowed it"))
+                : AppLocalization.text(LocalizedStringResource("You did not allow it"))
         }
         let chat = AskPoki.chat
         ActionLog.shared.add(approval.summary, app: approval.app, ok: approved == true,
@@ -2524,6 +3079,9 @@ final class AppModel {
     /// The island asks first. The notification is available if nobody answers before iOS folds it.
     private func askOwner(_ approval: PendingApproval) {
         approvals.append(approval)
+        if !voice.isFastVoiceActive {
+            voice.setPendingOnDeviceApproval(id: approval.id, reason: approval.reason)
+        }
         cancelLiveActivityReturn()
         log.add("approval", "requested \(approval.id) in \(approval.app): \(approval.summary); Live Activity \(activity.isRunning ? "running" : "NOT running: \(activity.lastError ?? "no error")")")
         let caller = currentCaller
@@ -2835,6 +3393,7 @@ final class AppModel {
     /// code: that is their answer already. The other links (`chat`, `log`, `voice`, a setup step) only
     /// show a screen and need no answer.
     func open(link url: URL, scanned: Bool = false) -> LinkOpening {
+        if computerPrepared, url.isFileURL || url.host() == "pairing" || url.host() == "reconnect" { return .ignored }
         if url.isFileURL {
             do { try importPairingFile(from: url) } catch { pairingNote = AppLocalization.text(LocalizedStringResource("Invalid Pairing File. \(error.localizedDescription)")) }
             try? FileManager.default.removeItem(at: url)
@@ -2881,6 +3440,7 @@ final class AppModel {
         case "setup" where item("step") != nil:
             // The Live Activity's link to a setup step (pairing).
             guard let step = item("step").flatMap(SetupStep.init(rawValue:)) else { return .continueRouting }
+            guard setupSteps.contains(step) else { return .ignored }
             return .showSetup(step)
         case "setup":
             // Poki Setup hands over the relay it configured (the Cloudflare proxy). The relay can see the
@@ -2901,6 +3461,7 @@ final class AppModel {
 
     @discardableResult
     func startPairing() async -> Bool {
+        guard !computerPrepared else { return false }
         guard !pairingUnderWay, pairingRecovery == nil else { return false }
         if !loopback.isWorking {
             let retriedAfterFailure = loopbackRecovery.attemptedDuringOutage
@@ -3043,12 +3604,14 @@ final class AppModel {
 
     // MARK: Setup guide
 
+    var setupSteps: [SetupStep] { computerPrepared ? SetupStep.prepared : SetupStep.shown }
+
     /// The person is going to Settings for a setup step: the Live Activity shows the step and what to
     /// tap, so it stays in view there. Ended when they come back and the step is done.
     func guide(_ step: SetupStep) {
         guiding = step
         guard !sessionOn else { return }
-        let steps = SetupStep.shown
+        let steps = setupSteps
         activity.update {
             $0.phase = .setup
             $0.headline = "Setting up Poki"
@@ -3080,7 +3643,7 @@ final class AppModel {
         }
     }
 
-    var setupComplete: Bool { SetupStep.shown.allSatisfy(isDone) }
+    var setupComplete: Bool { setupSteps.allSatisfy(isDone) }
 
     /// A step as Home, the tab badge and the status pill show it: the loopback's first check after
     /// launch (a connection was chosen before) counts as done until it says otherwise, so Poki shows
@@ -3089,7 +3652,7 @@ final class AppModel {
         if step == .loopback, loopback.state == .checking, setup.loopback != .none { return true }
         return isDone(step)
     }
-    var setupLooksComplete: Bool { SetupStep.shown.allSatisfy(looksDone) }
+    var setupLooksComplete: Bool { setupSteps.allSatisfy(looksDone) }
 
     func stepReadyForUse(_ step: SetupStep) -> Bool {
         step == .loopback && (canStartTasks || mountedImageStandsIn) ? true : looksDone(step)
@@ -3105,16 +3668,19 @@ final class AppModel {
 
     /// The pairing is an RPPairing record made on this iPhone, the only kind the launcher can hand to the mounted image.
     private var hasPhonePairing: Bool {
-        guard let pairingPath, let record = Self.pairingRecord(at: pairingPath) else { return false }
-        return Self.isRemotePairingRecord(record)
+        let path = pairingPath
+        if cachedPhonePairing.path == path { return cachedPhonePairing.value }
+        let value = path.flatMap(Self.pairingRecord(at:)).map(Self.isRemotePairingRecord) ?? false
+        cachedPhonePairing = (path, value)
+        return value
     }
-    var setupReadyForUse: Bool { SetupStep.shown.allSatisfy(stepReadyForUse) }
+    var setupReadyForUse: Bool { computerPrepared || setupSteps.allSatisfy(stepReadyForUse) }
 
     /// A setup step is still to do. The loopback counts as done once a connection is chosen: whether it
     /// answers right now is checked live and is off whenever Poki is (the built-in connection), which is
     /// not a step left for the owner.
     var setupStepsLeft: Bool {
-        SetupStep.shown.contains { $0 == .loopback ? setup.loopback == .none : !isDone($0) }
+        setupSteps.contains { $0 == .loopback ? setup.loopback == .none : !isDone($0) }
     }
 
     /// Home offers Start although the loopback is not answering: the image is mounted and the
@@ -3123,9 +3689,10 @@ final class AppModel {
 
     /// Poki can start a task: setup looks complete, or on cellular the mounted image stands in for the
     /// loopback, because the launcher already handed a task to it or Home can start one there (ESP-448).
-    var canStartTasks: Bool { runner.code == "local_ddi" || canStartFromHome }
+    var canStartTasks: Bool { computerPrepared ? capabilities.canAttemptAutomation : runner.code == "local_ddi" || canStartFromHome }
 
     func canStartFromHome(localDDIAvailable: @autoclosure () -> Bool) -> Bool {
+        if computerPrepared { return capabilities.canAttemptAutomation }
         if setupLooksComplete { return true }
         guard automationPath == .inProcess, setup.loopback != .none, !setupStepsLeft, hasPhonePairing else { return false }
         return localDDIAvailable()
@@ -3135,12 +3702,22 @@ final class AppModel {
     nonisolated static let ddiMarker = "/System/Developer/Library/Frameworks/XCUIAutomation.framework/XCUIAutomation"
 
     /// Whether the developer disk image is mounted now: `localDDIMounted`, or a fake in tests.
-    private let imageMounted: () -> Bool
+    let imageMounted: () -> Bool
 
     /// The developer disk image is mounted, as the launcher checks it (`ddi_marker`).
+    /// Cached briefly to avoid synchronous filesystem stat calls on every SwiftUI body evaluation.
+    nonisolated private static let ddiCacheLock = NSLock()
+    nonisolated(unsafe) private static var ddiCache: (at: TimeInterval, mounted: Bool)?
+
     nonisolated static var localDDIMounted: Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = ddiCacheLock.withLock({ ddiCache }), now - cached.at < 3.0 {
+            return cached.mounted
+        }
         var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: ddiMarker, isDirectory: &isDirectory) && !isDirectory.boolValue
+        let mounted = FileManager.default.fileExists(atPath: ddiMarker, isDirectory: &isDirectory) && !isDirectory.boolValue
+        ddiCacheLock.withLock { ddiCache = (now, mounted) }
+        return mounted
     }
 
     /// Poki's own session did not open after the launcher found only the mounted image (ESP-448):
@@ -3154,6 +3731,8 @@ final class AppModel {
             return nil
         case .passcodeMissed, .failed("passcode_declined", _):
             return (AppLocalization.text(LocalizedStringResource("iOS asked for the iPhone passcode to allow automation, but it was not entered. Turn Poki off and on, then enter the passcode.")), false)
+        case .failed where computerPrepared:
+            return (AppLocalization.text(LocalizedStringResource("Automation could not start. Check Developer Mode and UI Automation, then prepare this iPhone again with Poki Setup.")), true)
         case .failed(let code, _) where loopback.cellularOnly:
             return (AppLocalization.text(LocalizedStringResource("Poki could not open its own automation session (\(code)). Connect to Wi-Fi and try again.")), false)
         case .failed(let code, _) where runner.loopbackHandshakeDropped == true:
@@ -3195,6 +3774,7 @@ final class AppModel {
         // A relay just set is on.
         if first || !relayEnabled { relayEnabled = true; storage.defaults.set(true, forKey: "relayEnabled") }
         if sessionOn {
+            resumeRestingSession()
             core.stop()
             core.start(relay: address)
         }
@@ -3215,6 +3795,11 @@ final class AppModel {
     func rename(_ secret: ConnectorSecret, to name: String) { identity.rename(secret, to: name) }
     private func accessChanged() {
         host.update(key: identity.signingKey, hashes: identity.accessHashes)
+        identity.onLoaded = { [weak self] in
+            guard let self else { return }
+            self.host.update(key: self.identity.signingKey, hashes: self.identity.accessHashes)
+            if self.sessionOn { self.core.accessChanged() }
+        }
         core.accessChanged()
     }
 }

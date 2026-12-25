@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 final class ComposerTaskSettingsUITests: XCTestCase {
@@ -91,6 +92,38 @@ final class ComposerTaskSettingsUITests: XCTestCase {
             throw XCTSkip("This simulator has a model account (\(name)).")
         }
         XCTAssertEqual(model.label, "Add Model")
+    }
+
+    func testModelSheetHelpUsesFootnoteSizeAndScalesWithInterfaceSize() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+
+        func measureHelp(at size: UIContentSizeCategory, name: String) -> CGFloat {
+            app.launchArguments = [
+                "-pokiChat", "empty", "-pokiShowComposerModelSheet",
+                "-appInterfaceSize", size.rawValue, "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                "-appearance", "dark",
+            ]
+            app.launch()
+            defer { app.terminate() }
+
+            XCTAssertTrue(app.buttons["composer.settings.close"].waitForExistence(timeout: 15))
+            let help = app.staticTexts.matching(NSPredicate(
+                format: "label == %@", "Add a model account so Poki can reply."
+            )).firstMatch
+            XCTAssertTrue(help.waitForExistence(timeout: 5))
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = name
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            return help.frame.height
+        }
+
+        let standard = measureHelp(at: .large, name: "Model sheet, default size")
+        // The accessibility frame includes the List footer’s vertical insets.
+        XCTAssertLessThan(standard, 31, "The one-line help should use the Settings footnote style")
+        let larger = measureHelp(at: .accessibilityMedium, name: "Model sheet, accessibility size")
+        XCTAssertGreaterThan(larger, standard + 8)
     }
 
     func testInputFieldPreviewStaysOnOneRowWithTheModelButtonOff() {

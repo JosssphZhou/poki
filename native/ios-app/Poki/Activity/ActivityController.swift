@@ -7,6 +7,8 @@
 import ActivityKit
 import Foundation
 import ImageIO
+import os
+import PokiCore
 import UIKit
 import UniformTypeIdentifiers
 
@@ -73,6 +75,11 @@ final class ActivityController {
     }
 
     private func clearActivity() {
+        // A recording must give up its audio session before hide() or end() removes its activity.
+        // The same hook handles a dismissal delivered by ActivityKit.
+        let stopRecording = beforeRecordingActivityEnds
+        beforeRecordingActivityEnds = nil
+        stopRecording?()
         activity = nil
         contentObserver?.cancel()
         contentObserver = nil
@@ -98,10 +105,29 @@ final class ActivityController {
     var canStart: () -> Bool = { true }
     /// The device name `start` was last asked with: the activity is wanted, shown or not.
     private var wanted: String?
+    enum CaptureTask: Equatable {
+        case chat(UUID), external(String)
+    }
+    private enum CaptureVisibility: Equatable {
+        case visible, hiddenDuringTask(CaptureTask), hiddenUntilReopen
+    }
+    nonisolated static let capturePermissionKey = "allowAgentToHideLiveActivity"
+    private var captureVisibility = CaptureVisibility.visible
     /// Wanted but not shown because nothing is happening: not a fault.
     var waitsForWork: Bool { activity == nil && wanted != nil && state.isQuiet && hidesWhenIdle() }
 
     var isRunning: Bool { activity != nil }
+    var currentActivityID: String? { activity?.id }
+
+    /// A retained handle can outlive system dismissal. A pending activity cannot cover recording.
+    var hasActiveRecordingActivity: Bool {
+        guard let activity, activity.activityState == .active else { return false }
+        return Activity<PokiActivityAttributes>.activities.contains {
+            $0.id == activity.id && $0.activityState == .active
+        }
+    }
+
+    var beforeRecordingActivityEnds: (@MainActor () -> Void)?
 
     func showPairingCode(_ pin: String, postNotice: @MainActor (String) -> Void = { PairingNotice.post(pin: $0) }) {
         guard state.pin != pin else { return }
@@ -114,33 +140,86 @@ final class ActivityController {
     /// to 68 on the island phones) against the notch phones' (47 to 50). A phone this cannot read
     /// counts as having none, which keeps the banner.
     private static let dynamicIslandMinInset: CGFloat = 51
+    private nonisolated static let cachedTopSafeArea = OSAllocatedUnfairLock<TopSafeAreaGeometry?>(initialState: nil)
 
-    static func hasDynamicIsland() -> Bool {
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return false }
+    /// Captures and caches the host device's real safe-area sensor inset from active `UIWindowScene`
+    /// geometry so `PokiCore` can avoid the Dynamic Island cutout off the main thread without ever
+    /// blocking top-left/top-right buttons or non-island devices.
+    @discardableResult
+    static func refreshTopSafeAreaGeometry() -> TopSafeAreaGeometry {
+        guard UIDevice.current.userInterfaceIdiom == .phone else {
+            let none = TopSafeAreaGeometry(topInset: 0, hasDynamicIsland: false)
+            cachedTopSafeArea.withLock { $0 = none }
+            return none
+        }
+        let priorCached = cachedTopSafeArea.withLock { $0 }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         for scene in scenes {
             let zoom = scene.screen.scale > 0 ? max(1, scene.screen.nativeScale / scene.screen.scale) : 1
             let visible = scene.windows.filter { !$0.isHidden }
+            var windowBottomInset: Double?
             if let window = visible.first(where: \.isKeyWindow) ?? visible.first {
                 let insets = window.safeAreaInsets
-                let sensorInset = max(insets.top, max(insets.left, insets.right)) * zoom
-                if sensorInset > 0 { return sensorInset >= dynamicIslandMinInset }
+                let logicalSensorInset = max(insets.top, max(insets.left, insets.right))
+                let nativeSensorInset = logicalSensorInset * zoom
+                let isPortraitWindow = window.bounds.height >= window.bounds.width
+                if isPortraitWindow, insets.bottom.isFinite, insets.bottom >= 0 {
+                    windowBottomInset = Double(insets.bottom)
+                }
+                if logicalSensorInset > 0 {
+                    let geometry = TopSafeAreaGeometry(
+                        topInset: Double(logicalSensorInset),
+                        hasDynamicIsland: nativeSensorInset >= dynamicIslandMinInset,
+                        bottomInset: windowBottomInset ?? priorCached?.bottomInset ?? 0
+                    )
+                    cachedTopSafeArea.withLock { $0 = geometry }
+                    return geometry
+                }
             }
             if let statusHeight = scene.statusBarManager?.statusBarFrame.height, statusHeight > 0 {
-                return statusHeight * zoom >= dynamicIslandMinInset
+                let geometry = TopSafeAreaGeometry(
+                    topInset: Double(statusHeight),
+                    hasDynamicIsland: statusHeight * zoom >= dynamicIslandMinInset,
+                    bottomInset: windowBottomInset ?? priorCached?.bottomInset ?? 0
+                )
+                cachedTopSafeArea.withLock { $0 = geometry }
+                return geometry
+            }
+            if let bottomOnly = windowBottomInset, bottomOnly > 0 {
+                let geometry = TopSafeAreaGeometry(
+                    topInset: priorCached?.topInset ?? 0,
+                    hasDynamicIsland: priorCached?.hasDynamicIsland ?? false,
+                    bottomInset: bottomOnly
+                )
+                cachedTopSafeArea.withLock { $0 = geometry }
+                return geometry
             }
         }
-        return false
+        let fallback = priorCached ?? TopSafeAreaGeometry(topInset: 0, hasDynamicIsland: false)
+        return fallback
+    }
+
+    nonisolated static func currentTopSafeAreaGeometry() -> TopSafeAreaGeometry? {
+        cachedTopSafeArea.withLock { $0 }
+    }
+
+    static func hasDynamicIsland() -> Bool {
+        refreshTopSafeAreaGeometry().hasDynamicIsland
     }
 
     /// Ends every Live Activity of Poki's: at launch, the ones a crashed or closed earlier run left
     /// behind (only this process updates its activity, so one it did not start is out of date); when
-    /// Poki closes, its own, since nothing would update it after that. Detached, because Poki holds
-    /// the main thread while it closes.
-    nonisolated static func endAll() {
-        let activities = Activity<PokiActivityAttributes>.activities
-        guard !activities.isEmpty else { return }
-        Task.detached { for old in activities { await old.end(nil, dismissalPolicy: .immediate) } }
+    /// Poki closes, its own, since nothing would update it after that. Queries ActivityKit inside the
+    /// detached task so synchronous ActivityKit XPC never blocks the main thread during startup.
+    nonisolated static func endAll(excluding activeID: (@Sendable () async -> String?)? = nil, priority: TaskPriority = .utility) {
+        Task.detached(priority: priority) {
+            let activities = Activity<PokiActivityAttributes>.activities
+            guard !activities.isEmpty else { return }
+            let keepID = await activeID?()
+            for old in activities where old.id != keepID {
+                await old.end(nil, dismissalPolicy: .immediate)
+            }
+        }
     }
 
     /// Starts the Live Activity if it is not running. iOS only allows this while Poki is in front, so
@@ -149,10 +228,15 @@ final class ActivityController {
     /// (Talk Here, a LiveActivityIntent) may start it with Poki in the background.
     func start(deviceName: String, fromIntent: Bool = false) {
         wanted = deviceName
+        // Drop a stale activity handle that ActivityKit already ended/dismissed before its state
+        // observer fired so an explicit Talk Here re-invocation can start a fresh Live Activity.
+        if let existing = activity, existing.activityState != .active {
+            clearActivity()
+        }
         guard activity == nil else { return }
         // Keep it wanted for the next foreground update, without asking ActivityKit to start from
         // the background. Direct callers and update-driven restarts share the same restriction.
-        guard fromIntent || canStart() else { return }
+        guard captureVisibility == .visible, fromIntent || canStart() else { return }
         if state.isQuiet, hidesWhenIdle() { lastError = nil; return }
         guard enabled else { lastError = "Live Activities are off for Poki (Settings > Poki > Live Activities)."; return }
         guard let content = content() else { return }
@@ -184,7 +268,10 @@ final class ActivityController {
     }
 
     /// Counts a finished step for the step line and the run's summary.
+    /// Ignores late `.toolFinished` events that arrive over `core.events` after a voice turn has
+    /// already folded the run back to `.idle`.
     func record(step text: String, ok: Bool) {
+        guard Self.runPhases.contains(state.phase) else { return }
         update { state in
             state.stepCount += 1
             if !ok {
@@ -207,15 +294,16 @@ final class ActivityController {
         finishTimer?.cancel(); foldTimer?.cancel(); eventTimer?.cancel()
         if Self.runPhases.contains(state.phase) { logRun("cut off by ending the Live Activity") }
         worker?.cancel(); worker = nil; plainWaiting = false
-        guard let activity else { return tail }
+        let endingActivity = activity
         clearActivity()
         // A finished run or a problem stays on the Lock Screen with its final content for a while (HIG:
         // end at once, keep the outcome readable); anything else goes at once.
-        let final: ActivityContent<PokiState>? = state.phase.isRunOutcome || state.phase == .problem
+        let final: ActivityContent<PokiState>? = endingActivity != nil && (state.phase.isRunOutcome || state.phase == .problem)
             ? Self.fittedState(state).map { ActivityContent(state: $0, staleDate: nil, relevanceScore: 0) } : nil
         let policy = dismissalPolicy ?? (final == nil ? .immediate : .after(.now.addingTimeInterval(15 * 60)))
         state.guide = nil; state.pin = nil; state.since = nil; state.event = nil; state.previous = nil; state.question = nil
         state.stepCount = 0; state.failedCount = 0; state.failedSteps = nil; state.endedAt = nil; state.decision = nil; state.plan = nil
+        guard let activity = endingActivity else { return tail }
         let previous = tail
         tail = Task { await previous?.value; await activity.end(final, dismissalPolicy: policy) }
         return tail
@@ -232,6 +320,43 @@ final class ActivityController {
         clearActivity()
         let previous = tail
         tail = Task { await previous?.value; await activity.end(nil, dismissalPolicy: .immediate) }
+    }
+
+    enum CaptureHideResult { case hidden, ownedByAnotherTask, dismissalUnconfirmed }
+
+    /// Keep tracking the task while ActivityKit removes its presentation.
+    func hideForCapture(task: CaptureTask) async -> CaptureHideResult {
+        if case .hiddenDuringTask(let owner) = captureVisibility, owner != task { return .ownedByAnotherTask }
+        captureVisibility = .hiddenDuringTask(task)
+        hide()
+        await tail?.value
+        // On device, end() can return before ActivityKit updates the list of visible activities.
+        let deadline = ContinuousClock.now + .seconds(3)
+        while Activity<PokiActivityAttributes>.activities.contains(where: {
+            $0.activityState != .ended && $0.activityState != .dismissed
+        }) {
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { return .dismissalUnconfirmed }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return .hidden
+    }
+
+    func captureTaskEnded(_ task: CaptureTask) {
+        if captureVisibility == .hiddenDuringTask(task) { captureVisibility = .hiddenUntilReopen }
+    }
+
+    func resetCaptureVisibility() { captureVisibility = .visible }
+
+    var captureOwner: CaptureTask? {
+        if case .hiddenDuringTask(let task) = captureVisibility { return task }
+        return nil
+    }
+
+    @discardableResult
+    func reopenedAfterBackground() -> Bool {
+        guard captureVisibility == .hiddenUntilReopen else { return false }
+        captureVisibility = .visible
+        return true
     }
 
     /// Language is a presentation update, never an activity transition or a new automation session.
@@ -364,8 +489,10 @@ final class ActivityController {
         }
         if state.phase == .problem, old.phase != .problem {
             setEvent(.problem, state.label ?? "Problem")
-            alert = critical(StatusWord.error.text, ActivityWords.local(state.headline))
-            attention = (StatusWord.error.text, ActivityWords.local(state.headline))
+            let title = state.needsPokiInFront ? ActivityWords.local(state.headline) : StatusWord.error.text
+            let body = state.needsPokiInFront ? PokiState.authorizationInstructions : ActivityWords.local(state.headline)
+            alert = critical(title, body)
+            attention = (title, body)
         }
         if let pin = state.pin, pin != old.pin {
             setEvent(.code, "Code ready")
@@ -388,7 +515,41 @@ final class ActivityController {
 
     /// Updates that change what the person must do or know go out at once, ahead of plain progress.
     private static func isCritical(_ state: PokiState, after old: PokiState) -> Bool {
-        state.phase != old.phase || state.approval?.id != old.approval?.id || state.decision != old.decision || state.pin != old.pin || state.question?.id != old.question?.id
+        state.phase != old.phase || state.approval?.id != old.approval?.id || state.decision != old.decision || state.pin != old.pin
+            || state.question?.id != old.question?.id || (state.phase == .idle && state.voice != old.voice)
+    }
+
+    func showOpenPokiFirst() {
+        guard state.phase == .working || state.phase == .idle,
+              state.approval == nil, state.handoff == nil, state.question == nil else { return }
+        update {
+            $0.phase = .problem
+            $0.headline = PokiState.openPokiFirst
+            $0.label = PokiState.openPokiFirst
+        }
+    }
+
+    func showVoice(_ voice: PokiState.Voice?) {
+        if let voice, state.voice == nil, state.phase.isRunOutcome {
+            foldRun(voice: voice)
+        } else {
+            update { $0.voice = voice }
+        }
+    }
+
+    func finishVoiceTurn(clearingVoice: Bool = false) {
+        guard !chatOwnsCompletion, canFinishRun else { return }
+        if clearingVoice {
+            finishTimer?.cancel()
+            foldRun(voice: nil)
+            return
+        }
+        guard state.voice != nil, state.stepCount > 0 else { return }
+        foldRun(voice: state.voice)
+    }
+
+    private var canFinishRun: Bool {
+        state.phase == .working && state.approval == nil && state.handoff == nil && state.question == nil
     }
 
     /// A run of steps counts as finished after `finishAfter` without a new one, for an agent that does
@@ -442,17 +603,20 @@ final class ActivityController {
     /// The chat's task ended: the run is finished now, not after the quiet wait. `alert` false when
     /// the chat tells the owner itself (its reply notification). True when the finish pop-up went to a
     /// Dynamic Island, so no banner is needed on top of it. `result` is finish_task's summary of a task
-    /// that succeeded (or, in a talk, what Poki said at its end), `task` the task as the owner asked it:
-    /// the finished run says what it came to.
+    /// that succeeded. `task` is the request as the owner asked it.
     @discardableResult
     func finishNow(alert: Bool, result: String? = nil, task: String? = nil) -> Bool {
         finishTimer?.cancel()
         chatOwnsCompletion = false
-        guard state.phase == .working, state.approval == nil, state.handoff == nil, state.question == nil else {
+        guard canFinishRun else {
             if Self.runPhases.contains(state.phase) { AppLog.shared.add("activity", "the run was not marked finished: the activity shows \(state.phase.rawValue)") }
             return false
         }
         inStep = false
+        if let voice = state.voice {
+            foldRun(voice: voice)
+            return false
+        }
         state.result = result.map(Self.oneLine)
         state.task = task.map(Self.oneLine)
         return finish(alert: alert)
@@ -500,13 +664,22 @@ final class ActivityController {
         foldTimer = Task { [weak self, foldAfter] in
             try? await Task.sleep(for: foldAfter)
             guard !Task.isCancelled, let self, self.state.phase.isRunOutcome else { return }
-            self.update { state in
-                state.phase = .idle
-                state.headline = "Waiting for agent"
-                state.previous = nil; state.stepCount = 0; state.failedCount = 0; state.failedSteps = nil
-                state.since = nil; state.endedAt = nil; state.event = nil; state.plan = nil
-                state.result = nil; state.task = nil
-            }
+            self.foldRun(voice: self.state.voice)
+        }
+    }
+
+    private func foldRun(voice: PokiState.Voice?) {
+        inStep = false
+        justRecorded = false
+        runAnnounced = false
+        eventTimer?.cancel()
+        update { state in
+            state.phase = .idle
+            state.voice = voice
+            state.headline = "Waiting for agent"
+            state.previous = nil; state.stepCount = 0; state.failedCount = 0; state.failedSteps = nil
+            state.since = nil; state.endedAt = nil; state.event = nil; state.plan = nil
+            state.result = nil; state.task = nil; state.app = nil; state.thumbnailVersion = 0
         }
     }
 

@@ -1,5 +1,6 @@
 import ActivityKit
 import Darwin
+import PokiCore
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -246,20 +247,290 @@ final class LiveActivityTests: XCTestCase {
         }
     }
 
+    func testCaptureHideWaitsForPendingQuestion() async throws {
+        let snapshot = DefaultsSnapshot(keys: [ActivityController.capturePermissionKey])
+        UserDefaults.standard.set(true, forKey: ActivityController.capturePermissionKey)
+        defer { snapshot.restore() }
+        let app = TestAppFactory.makeApp(automation: FakeAutomation())
+        app.chatQuestionAsked(id: "capture-question", text: "Which app?")
+        defer { app.chatQuestionEnded(id: "capture-question", answered: true) }
+        let answer = await app.hideLiveActivityForCapture(task: .chat(UUID()))
+        XCTAssertTrue(answer.isError)
+        XCTAssertTrue(answer.text.contains("question"))
+
+    }
+
+    func testCaptureHideWaitsForTaskEndAndThenForegroundReturn() async throws {
+        let taskID = UUID()
+        try await withSessionApp { app, activities in
+            app.startSession()
+            await app.chatTaskBegan()
+            let original = try XCTUnwrap(activities().first)
+
+            UserDefaults.standard.set(false, forKey: ActivityController.capturePermissionKey)
+            let refused = await app.hideLiveActivityForCapture(task: .chat(taskID))
+            XCTAssertTrue(refused.isError)
+            XCTAssertEqual(activities().map(\.id), [original.id])
+
+            UserDefaults.standard.removeObject(forKey: ActivityController.capturePermissionKey)
+            app.wakeRunner(asked: "Capture QA")
+            app.runnerChanged(RunnerStatus(state: "launching", code: "passcode"))
+            let blocked = await app.hideLiveActivityForCapture(task: .chat(taskID))
+            XCTAssertTrue(blocked.isError, "A pending hand-off must keep its Live Activity")
+            XCTAssertEqual(activities().map(\.id), [original.id])
+            app.handoffDoneInApp()
+
+            let hidden = await app.hideLiveActivityForCapture(task: .chat(taskID))
+            XCTAssertFalse(hidden.isError)
+            XCTAssertTrue(activities().isEmpty)
+
+            app.chatCaptureTaskEnded(UUID())
+            app.wentToBackground()
+            app.becameActive()
+            XCTAssertTrue(activities().isEmpty, "Opening Poki while the task is running must not restore the activity")
+
+            app.chatCaptureTaskEnded(taskID)
+            app.becameActive()
+            XCTAssertTrue(activities().isEmpty, "An active-scene callback without reopening must not restore the activity")
+
+            app.wentToBackground()
+            app.becameActive()
+            XCTAssertEqual(activities().count, 1)
+            XCTAssertNotEqual(activities().first?.id, original.id)
+        }
+    }
+
+    func testNewApprovalAndHandoffNotifyOwnerWhileCaptureHidesActivity() async throws {
+        _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.provisional])
+        try await withSessionApp { app, activities in
+            UserDefaults.standard.removeObject(forKey: ActivityController.capturePermissionKey)
+            app.startSession()
+            await app.chatTaskBegan()
+            XCTAssertFalse(activities().isEmpty, "The test must hide an existing activity")
+            let hidden = await app.hideLiveActivityForCapture(task: .chat(UUID()))
+            XCTAssertFalse(hidden.isError)
+            XCTAssertTrue(activities().isEmpty)
+            // Model the lifecycle change without suspending the shared test process.
+            app.wentToBackground()
+
+            let id = UUID().uuidString
+            let noticeID = "approval-\(id)"
+            clearNotice(AttentionNotice.id)
+            defer { clearNotice(noticeID); clearNotice(AttentionNotice.id) }
+            let approval = PendingApproval(id: id, app: "Messages", summary: "Send a message", reason: "sending a message (a tap in Messages)", expires: .now.addingTimeInterval(60))
+            app.handle(.approvalRequested(approval))
+            let notice = try await waitForDeliveredNotice(noticeID)
+            XCTAssertEqual(notice.request.content.userInfo["approval"] as? String, id)
+            XCTAssertTrue(activities().isEmpty)
+            app.handle(.approvalEnded(id: id, approved: false))
+
+            let handoffText = "Complete verification."
+            app.handle(.handoffRequested(id: UUID().uuidString, kind: "verification", text: handoffText, app: nil))
+            let handoff = try await waitForDeliveredNotice(AttentionNotice.id)
+            XCTAssertEqual(handoff.request.content.body, handoffText)
+            XCTAssertTrue(activities().isEmpty)
+        }
+    }
+
+    func testCaptureActivityReturnsWhenPokiOpensDuringTaskCleanup() async throws {
+        for captureEndsFirst in [true, false] {
+            try await withSessionApp { app, activities in
+                let taskID = UUID()
+                app.startSession()
+                await app.chatTaskBegan()
+                let original = try XCTUnwrap(activities().first)
+                let hidden = await app.hideLiveActivityForCapture(task: .chat(taskID))
+                XCTAssertFalse(hidden.isError)
+
+                app.wentToBackground()
+                let cleanup = expectation(description: "Task cleanup finished")
+                app.finishTask { cleanup.fulfill() }
+                // The scene callback arrives before the async return-to-origin call has completed.
+                app.becameActive()
+                XCTAssertTrue(activities().isEmpty)
+                if captureEndsFirst {
+                    app.chatCaptureTaskEnded(taskID)
+                    XCTAssertTrue(activities().isEmpty)
+                }
+
+                await fulfillment(of: [cleanup], timeout: 10)
+                if !captureEndsFirst {
+                    XCTAssertTrue(activities().isEmpty)
+                    app.chatCaptureTaskEnded(taskID)
+                }
+                XCTAssertEqual(activities().count, 1)
+                XCTAssertNotEqual(activities().first?.id, original.id)
+            }
+        }
+    }
+
+    func testChatDoneRestoresCaptureAfterReturningToPoki() async throws {
+        try await withSessionApp { app, activities in
+            let taskID = UUID()
+            app.startSession()
+            await app.chatTaskBegan()
+            let original = try XCTUnwrap(activities().first)
+            let hidden = await app.hideLiveActivityForCapture(task: .chat(taskID))
+            XCTAssertFalse(hidden.isError)
+
+            app.wentToBackground()
+            app.chatTaskEnded(reply: nil, session: "capture-test", acted: true,
+                              result: "Captured Notes", task: "Capture Notes")
+            app.becameActive()
+            XCTAssertTrue(activities().isEmpty)
+            app.chatCaptureTaskEnded(taskID)
+
+            for _ in 0..<100 {
+                if !activities().isEmpty { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let restored = try XCTUnwrap(activities().first)
+            XCTAssertNotEqual(restored.id, original.id)
+            XCTAssertEqual(restored.content.state.phase, .done)
+            XCTAssertEqual(restored.content.state.face.content, "Captured Notes")
+        }
+    }
+
+    func testExternalCaptureActivityReturnsAfterExplicitFinish() async throws {
+        try await withSessionApp { app, activities in
+            let session = "capture-session"
+            app.startSession()
+            app.handle(.toolStarted(name: "look", summary: "Look at Notes", session: session))
+            let original = try XCTUnwrap(activities().first)
+            let hidden = await app.hideLiveActivityForCapture(task: .external(session))
+            XCTAssertFalse(hidden.isError)
+
+            app.wentToBackground()
+            await app.host.externalTaskReturning(session: session)
+            app.becameActive()
+            await app.host.externalTaskFinished(session: "other-session")
+            XCTAssertTrue(activities().isEmpty)
+
+            await app.host.externalTaskFinished(session: session)
+            XCTAssertEqual(activities().count, 1)
+            XCTAssertNotEqual(activities().first?.id, original.id)
+        }
+    }
+
+    func testDeletingMCPSessionRestoresCaptureBeforeSessionEventIsHandled() async throws {
+        try await withSessionApp { app, activities in
+            let automation = FakeAutomation()
+            _ = automation.prepare()
+            let transport = CaptureReturnTransport(session: automation) {
+                await MainActor.run {
+                    app.becameActive()
+                    XCTAssertTrue(activities().isEmpty, "Return activation is still in progress")
+                }
+            }
+            let core = PokiCore(config: CoreConfig(treeFormat: "xml", humanize: false),
+                                host: app.host, transport: transport)
+            // This core's end event is deliberately not pumped into AppModel. UIKit's callback
+            // must be safe even when the AsyncStream consumer has not incremented endingTasks.
+            let initialized = await core.handle(RelayRequest(id: "init", method: "POST", headers: [:],
+                body: #"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#))
+            let session = try XCTUnwrap(initialized.headers["mcp-session-id"])
+            app.startSession()
+            app.inProcessReadyForProbe()
+            app.handle(.toolStarted(name: "look", summary: "Look at Notes", session: session))
+            XCTAssertTrue(app.sessionOn, app.problem ?? "Session did not start")
+            let original = try XCTUnwrap(activities().first, AppLog.shared.lines.suffix(12).joined(separator: "\n"))
+            let looked = await core.handle(RelayRequest(id: "look", method: "POST",
+                headers: ["mcp-session-id": session],
+                body: #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"look","arguments":{}}}"#))
+            XCTAssertFalse(looked.body.contains(#""isError":true"#), looked.body)
+            let hidden = await app.hideLiveActivityForCapture(task: .external(session))
+            XCTAssertFalse(hidden.isError)
+            app.wentToBackground()
+            await transport.leaveOrigin()
+
+            let deleted = await core.handle(RelayRequest(id: "delete", method: "DELETE",
+                headers: ["mcp-session-id": session], body: ""))
+            XCTAssertEqual(deleted.status, 200)
+            let activations = await transport.activations
+            XCTAssertEqual(activations, 1, "The test must actually return to the origin")
+            XCTAssertEqual(activities().count, 1)
+            XCTAssertNotEqual(activities().first?.id, original.id)
+        }
+    }
+
+    func testRestartingSessionInPokiClearsCaptureVisibility() async throws {
+        try await withSessionApp { app, activities in
+            app.startSession()
+            await app.chatTaskBegan()
+            let taskID = UUID()
+            let original = try XCTUnwrap(activities().first)
+            let hidden = await app.hideLiveActivityForCapture(task: .chat(taskID))
+            XCTAssertFalse(hidden.isError)
+            app.chatCaptureTaskEnded(taskID)
+            XCTAssertTrue(activities().isEmpty)
+
+            app.stopSession()
+            XCTAssertFalse(app.sessionOn)
+            app.startSession()
+            XCTAssertTrue(app.sessionOn)
+            XCTAssertEqual(activities().count, 1)
+            XCTAssertNotEqual(activities().first?.id, original.id)
+        }
+    }
+
+    func testActivityKitDismissesAndRestoresCaptureActivity() async throws {
+        let activity = ActivityController()
+        let taskID = UUID()
+        let recordEvidence = ProcessInfo.processInfo.environment["POKI_CAPTURE_QA"] == "1"
+        let background = recordEvidence ? UIApplication.shared.beginBackgroundTask(withName: "Capture QA") : .invalid
+        defer { if background != .invalid { UIApplication.shared.endBackgroundTask(background) } }
+        defer { activity.end(dismissalPolicy: .immediate) }
+        activity.hidesWhenIdle = { false }
+        activity.start(deviceName: "Capture QA")
+        XCTAssertTrue(activity.isRunning, activity.lastError ?? "ActivityKit did not start")
+        let initial = try XCTUnwrap(Activity<PokiActivityAttributes>.activities.first {
+            $0.attributes.deviceName == "Capture QA" && $0.activityState == .active
+        })
+        try await captureEvidenceWindow("visible")
+        if recordEvidence { XCTAssertEqual(UIApplication.shared.applicationState, .background) }
+
+        let hidden = await activity.hideForCapture(task: .chat(taskID))
+        guard case .hidden = hidden else { return XCTFail("ActivityKit did not confirm dismissal") }
+        XCTAssertFalse(activity.isRunning)
+        XCTAssertFalse(Activity<PokiActivityAttributes>.activities.contains {
+            $0.id == initial.id && $0.activityState != .ended && $0.activityState != .dismissed
+        })
+        try await captureEvidenceWindow("hidden")
+        activity.update { $0.phase = .working; $0.headline = "Capture QA" }
+        activity.reopenedAfterBackground()
+        activity.start(deviceName: "Capture QA")
+        XCTAssertFalse(activity.isRunning)
+
+        activity.captureTaskEnded(.chat(taskID))
+        activity.stopRun()
+        try await captureEvidenceWindow("reopen")
+        if recordEvidence { XCTAssertEqual(UIApplication.shared.applicationState, .active) }
+        activity.reopenedAfterBackground()
+        activity.start(deviceName: "Capture QA")
+        XCTAssertTrue(activity.isRunning, activity.lastError ?? "ActivityKit did not restore")
+        try await captureEvidenceWindow("restored")
+        await activity.end(dismissalPolicy: .immediate)?.value
+    }
+
+    /// Optional windows for a physical-device recording of the ActivityKit test.
+    private func captureEvidenceWindow(_ phase: String) async throws {
+        guard ProcessInfo.processInfo.environment["POKI_CAPTURE_QA"] == "1" else { return }
+        NSLog("Capture QA: %@", phase)
+        try await Task.sleep(for: .seconds(4))
+    }
+
     private func withSessionApp(
         _ test: (AppModel, @escaping () -> [Activity<PokiActivityAttributes>]) async throws -> Void
     ) async throws {
-        let defaults = UserDefaults.standard
-        let keys = ["relayAddress", "relayEnabled", "wantsOn"]
-        let saved = keys.map { defaults.object(forKey: $0) }
+        let snapshot = DefaultsSnapshot(keys: ["relayAddress", "relayEnabled", "wantsOn", ActivityController.capturePermissionKey])
         let setup = SetupState.load()
         let existingIDs = Set(Activity<PokiActivityAttributes>.activities.map(\.id))
         let automation = FakeAutomation()
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: automation)
+        let app = TestAppFactory.makeApp(automation: automation)
         defer {
             automation.answer(nil)
             if app.sessionOn { app.stopSession() }
-            for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) }
+            snapshot.restore()
             setup.save()
         }
         app.loopback.simulate(.working(ms: 9))
@@ -500,6 +771,166 @@ final class LiveActivityTests: XCTestCase {
         XCTAssertNotEqual(controller.state.face.event, "Allowed", "Continuing shows no approval confirmation")
     }
 
+    func testFastVoiceFinishFoldsImmediatelyWithoutFifteenSecondTailWaitAndPreservesApprovals() async throws {
+        // 1. Reproduce the 15.7 s tail wait: Fast Voice finishes while phase is `.working` and
+        // `stepCount == 0` (before `.toolFinished` arrives over `core.events` 16 ms later).
+        // `finishVoiceTurn(clearingVoice: true)` must fold immediately to `.idle` with zero `Done`
+        // alert and ignore the late `record(step:)` so `finishTimer` is never armed.
+        let activity = ActivityController()
+        activity.finishAfter = .milliseconds(40)
+        activity.showVoice(.working)
+        activity.update {
+            $0.phase = .working
+            $0.headline = "Open App"
+            $0.app = "com.example.app"
+        }
+        XCTAssertEqual(activity.state.phase, .working)
+        XCTAssertEqual(activity.state.stepCount, 0)
+
+        activity.finishVoiceTurn(clearingVoice: true)
+        activity.showVoice(nil)
+        XCTAssertEqual(activity.state.phase, .idle, "Fast Voice completion must fold `.working` to `.idle` immediately")
+        XCTAssertNil(activity.state.voice)
+        XCTAssertTrue(activity.state.isQuiet)
+
+        // Late `.toolFinished` arriving after the voice session already ended must not resurrect `.done`.
+        activity.record(step: "Open App", ok: true)
+        XCTAssertEqual(activity.state.stepCount, 0, "Late record(step:) after fold to .idle must be ignored")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(activity.state.phase, .idle, "No delayed 15 s finishTimer or .done transition may fire")
+
+        // 2. Sensitive approvals remain strictly protected: `finishVoiceTurn(clearingVoice: true)` must
+        // never clear or fold a pending owner approval card.
+        let guarded = ActivityController()
+        guarded.showVoice(.working)
+        let approval = PendingApproval(
+            id: "appr-fast",
+            app: "Messages",
+            summary: "Tap Send",
+            reason: "sending a message",
+            expires: .now.addingTimeInterval(60)
+        )
+        guarded.update {
+            $0.phase = .approval
+            $0.approval = approval
+            $0.headline = "Allow sending a message?"
+        }
+        guarded.finishVoiceTurn(clearingVoice: true)
+        guarded.showVoice(nil)
+        XCTAssertEqual(guarded.state.phase, .approval, "Pending approval must never be dismissed by Fast Voice wrap-up")
+        XCTAssertEqual(guarded.state.approval?.id, approval.id)
+    }
+
+    func testFastVoiceBackgroundFinalizationDuringLiveInputWaitDoesNotKillAction() async throws {
+        // Reproduces background TalkHereIntent activation from a third-party app when the user
+        // speaks immediately while `waitForLiveInput` is awaiting live PCM: continuous listening
+        // keeps FastVoiceAudio active across Turn 1 and returns to standby until manual stop.
+        @MainActor
+        final class FastBgSession: FastVoiceAudioSessionAdapter {
+            func requestRecordingAccess() async -> Bool { true }
+            var active = false
+            func configureForCapture() throws { active = true }
+            func deactivateNotifyingOthers() { active = false }
+            func currentSessionState() -> VoiceAudioSessionPolicy.SessionAudioState { .idle }
+        }
+        @MainActor
+        final class FastBgEngine: FastVoiceAudioEngineAdapter {
+            var running = false
+            var onStart: (() -> Void)?
+            private(set) var emitPCM: (@MainActor (Data) -> Void)?
+            func start(sampleRate: Double, onFailure: @escaping @MainActor (Error) -> Void, onPCM: @escaping @MainActor (Data) -> Void) throws {
+                running = true
+                emitPCM = onPCM
+                onStart?()
+            }
+            func stop() { running = false }
+        }
+        @MainActor
+        final class FastBgRecognizer: FastVoiceSystemRecognizerTransport {
+            var onResult: (@MainActor (String, Bool) -> Void)?
+            func start(
+                locale: Locale,
+                onResult: @escaping @MainActor (String, Bool) -> Void,
+                onError: @escaping @MainActor (Error) -> Void
+            ) async throws {
+                self.onResult = onResult
+            }
+            func appendPCM16(_ data: Data, sampleRate: Double) {}
+            func endAudio() {}
+            func cancel() {}
+        }
+
+        let storage = try IsolatedTestStorage(prefix: "fast-voice-bg-quick-final")
+        defer { try? storage.tearDown() }
+        FastVoiceSettings.setEnabled(true, in: storage.storage)
+        ModelKeys.choose(.deepseek, model: "deepseek-flash", in: storage.storage)
+        try ModelKeys.save("test-key", for: .deepseek, storage: storage.storage)
+
+        let audioSession = FastBgSession()
+        let audioEngine = FastBgEngine()
+        let recognizer = FastBgRecognizer()
+        var toolExecuted = false
+        var toolGate: CheckedContinuation<Void, Never>?
+
+        let voice = VoiceModel(
+            clearTap: { _, _, _ in .clear },
+            phoneTool: { _, _, _ in ("ok", false, nil) },
+            phoneToolResult: { _, _, _ in
+                toolExecuted = true
+                await withCheckedContinuation { cont in toolGate = cont }
+                return VoicePhoneResult(text: "app: Calculator\ndid: launch", failed: false, screen: nil, readApp: "com.apple.calculator")
+            },
+            holdMicrophone: { _ in },
+            readyCue: {},
+            storage: storage.storage,
+            fastVoiceAudioFactory: {
+                FastVoiceAudio(sessionAdapter: audioSession, engineAdapter: audioEngine, zeroInputWatchEnabled: true)
+            },
+            fastVoiceTranscriberFactory: { key, partial, final, error in
+                FastVoiceTranscriber(apiKey: key, systemRecognizerFactory: { recognizer },
+                                      onPartial: partial, onFinal: final, onError: error)
+            }
+        )
+        audioEngine.onStart = { [weak audioEngine, weak recognizer] in
+            // Live speech arrives immediately while `startFastVoice` enters `waitForLiveInput`.
+            Task { @MainActor in
+                audioEngine?.emitPCM?(Data([0x20, 0x05, 0x20, 0x05]))
+                recognizer?.onResult?("打开计算器", true)
+            }
+        }
+        let grant = voice.makeBackgroundRecordingGrant(token: UUID())
+        let startedSession = await voice.start(
+            captureOpening: true,
+            backgroundRecordingGrant: grant,
+            canStartBackgroundCapture: { true }
+        )
+        let sessionID = try XCTUnwrap(startedSession, "Quick finalization during waitForLiveInput must not cancel the Fast Voice session")
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !toolExecuted, ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        XCTAssertTrue(toolExecuted, "Fast Voice action must run cleanly during background capture")
+        XCTAssertTrue(voice.isOn, "Session must remain active while action is executing")
+        XCTAssertTrue(audioSession.active, "Continuous Fast Voice keeps microphone active during action execution")
+        XCTAssertTrue(audioEngine.running)
+        XCTAssertTrue(voice.needsRecordingActivity)
+        XCTAssertTrue(voice.ensureBackgroundAudioActive(session: sessionID))
+        toolGate?.resume()
+        let standbyDeadline = ContinuousClock.now + .seconds(1)
+        while voice.fastVoiceStatus != .listening, ContinuousClock.now < standbyDeadline {
+            await Task.yield()
+        }
+        XCTAssertTrue(voice.isOn, "Session must stay in continuous listening standby after Turn 1")
+        XCTAssertEqual(voice.fastVoiceStatus, .listening)
+        XCTAssertTrue(audioSession.active)
+        XCTAssertTrue(voice.ensureBackgroundAudioActive(session: sessionID))
+
+        voice.stop()
+        XCTAssertFalse(voice.isOn)
+        XCTAssertFalse(audioSession.active)
+        XCTAssertFalse(audioEngine.running)
+    }
+
     private static var runningSession: RunningSession?
 
     private struct RunningSession {
@@ -541,7 +972,9 @@ final class LiveActivityTests: XCTestCase {
                 let updateID = "nz.zheha.poki.signing.reopen"
                 clearNotice(updateID)
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let signerHome = dir.appendingPathComponent("signer", isDirectory: true)
+                let readyDir = signerHome.appendingPathComponent("ready/update", isDirectory: true)
+                try FileManager.default.createDirectory(at: readyDir, withIntermediateDirectories: true)
                 let ipa = dir.appendingPathComponent("Poki.ipa")
                 try Data("ipa".utf8).write(to: ipa)
                 let pairing = dir.appendingPathComponent("pairing.plist")
@@ -552,13 +985,13 @@ final class LiveActivityTests: XCTestCase {
                 ]
                 try PropertyListSerialization.data(fromPropertyList: pairingPlist, format: .xml, options: 0).write(to: pairing)
 
-                let readyDir = SelfSigner.home.appendingPathComponent("ready/update", isDirectory: true)
-                let existingManifest = try? Data(contentsOf: readyDir.appendingPathComponent("manifest.json"))
-                try FileManager.default.createDirectory(at: readyDir, withIntermediateDirectories: true)
+                let bundleID = Bundle.main.bundleIdentifier ?? "nz.zheha.poki"
+                let teamID = "TESTTEAM01"
                 let manifest: [String: Any] = [
                     "kind": "update",
                     "ipa": ipa.path,
-                    "bundle_id": Bundle.main.bundleIdentifier ?? "nz.zheha.poki",
+                    "bundle_id": bundleID,
+                    "team_id": teamID,
                     "version": "99.0.0",
                     "build": "99999",
                     "tag": "v99.0.0",
@@ -567,38 +1000,55 @@ final class LiveActivityTests: XCTestCase {
                     "profile_expires_at": Int64(Date().addingTimeInterval(7 * 86_400).timeIntervalSince1970),
                     "prepared_at": Int64(Date().timeIntervalSince1970),
                 ]
-                try JSONSerialization.data(withJSONObject: manifest).write(to: readyDir.appendingPathComponent("manifest.json"))
+                try TestJSON.encodeObject(manifest).write(to: readyDir.appendingPathComponent("manifest.json"))
 
-                let hold = try LocalPortHold()
-                poki_set_remote_pairing_port(hold.port)
+                let installGate = AsyncInstallHold()
                 defer {
-                    poki_set_remote_pairing_port(0)
-                    hold.closeAll()
+                    installGate.finish()
                     clearNotice(updateID)
-                    if let existingManifest {
-                        try? existingManifest.write(to: readyDir.appendingPathComponent("manifest.json"))
-                    } else {
-                        try? FileManager.default.removeItem(at: readyDir.appendingPathComponent("manifest.json"))
-                    }
                     try? FileManager.default.removeItem(at: dir)
                 }
 
-                let signer = SelfSigner()
-                signer.start()
-                for _ in 0..<100 where signer.next == nil {
-                    try await Task.sleep(for: .milliseconds(20))
-                }
+                let signer = SelfSigner(
+                    transport: { request, _ in
+                        switch request["op"] as? String ?? "" {
+                        case "status":
+                            return try JSONSerialization.data(withJSONObject: [
+                                "v": [
+                                    "signed_in": true,
+                                    "needs_code": false,
+                                    "apple_id": "tester@example.com",
+                                    "name": "Tester",
+                                    "team_id": teamID,
+                                    "keeps_password": true,
+                                    "anisette": SelfSigner.defaultSignInServer,
+                                    "channel": "beta",
+                                    "channels": [["id": "beta", "title": "Beta"]],
+                                ],
+                            ])
+                        case "install":
+                            try await installGate.waitForRelease()
+                            throw SignerError(message: "cancelled in test", code: "device")
+                        default:
+                            return try JSONSerialization.data(withJSONObject: ["v": [:]])
+                        }
+                    },
+                    homeURL: signerHome,
+                    installedBundleID: bundleID
+                )
+                await signer.reload()
+                signer.loadReady()
                 XCTAssertEqual(signer.next?.kind, "update")
                 signer.isIdle = { true }
                 signer.phone = { ["device_address": "127.0.0.1", "pairing_file": pairing.path, "host_name": "Poki"] }
 
                 let installing = Task { await signer.install() }
-                try await hold.waitForConnection()
+                try await installGate.waitForInstallStart()
                 let pending = await UNUserNotificationCenter.current().pendingNotificationRequests()
                 let reopen = try XCTUnwrap(pending.first { $0.identifier == updateID },
                                            "Update reopen notification must remain scheduled while a Dynamic Island activity runs")
                 XCTAssertEqual(reopen.content.title, "Poki Was Updated")
-                hold.closeAll()
+                installGate.finish()
                 await installing.value
             }
         }
@@ -659,18 +1109,16 @@ final class LiveActivityTests: XCTestCase {
     func testNonDynamicIslandApprovalIntentResolvesBeforeReturningAndSchedulesFallbackNotice() async throws {
         try await withFinishWindow(dynamicIsland: false) {
             InProcessWDA.gate.withLock { $0 = InProcessWDA.OpenGate() }
-            let defaults = UserDefaults.standard
-            let keys = ["relayAddress", "relayEnabled", "wantsOn", ApprovalClassifier.modeKey]
-            let saved = keys.map { defaults.object(forKey: $0) }
+            let snapshot = DefaultsSnapshot(keys: ["relayAddress", "relayEnabled", "wantsOn", ApprovalClassifier.modeKey])
             let setup = SetupState.load()
             let automation = FakeAutomation()
             // Ordinary-page Delete is allowed under ESP-1328; use a payment button so approval always triggers.
             let transport = SessionScreenTransport(session: automation, screenLabel: { "Pay" })
-            let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: automation, transport: transport)
+            let app = TestAppFactory.makeApp(automation: automation, transport: transport)
             defer {
                 automation.answer(nil)
                 if app.sessionOn { app.stopSession() }
-                for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) }
+                snapshot.restore()
                 setup.save()
             }
             UserDefaults.standard.set(ApprovalClassifier.Mode.confirm.rawValue, forKey: ApprovalClassifier.modeKey)
@@ -743,13 +1191,11 @@ final class LiveActivityTests: XCTestCase {
             return session
         }
         Self.runningSession?.stop()
-        let defaults = UserDefaults.standard
-        let keys = ["relayAddress", "relayEnabled", "wantsOn"]
-        let saved = keys.map { defaults.object(forKey: $0) }
+        let snapshot = DefaultsSnapshot(keys: ["relayAddress", "relayEnabled", "wantsOn"])
         let setup = SetupState.load()
         let existingIDs = Set(Activity<PokiActivityAttributes>.activities.map(\.id))
         let automation = FakeAutomation()
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: automation)
+        let app = TestAppFactory.makeApp(automation: automation)
         app.loopback.simulate(.working(ms: 9))
         app.setup.loopback = .proxy
         XCTAssertTrue(app.setRelay("https://relay.invalid"))
@@ -758,7 +1204,7 @@ final class LiveActivityTests: XCTestCase {
         await app.chatTaskBegan()
         let session = RunningSession(app: app, existingIDs: existingIDs) {
             automation.answer(nil)
-            for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) }
+            snapshot.restore()
             setup.save()
         }
         Self.runningSession = session
@@ -869,59 +1315,32 @@ private final class FixedSafeAreaWindow: UIWindow {
     override var safeAreaInsets: UIEdgeInsets { customInsets }
 }
 
-private final class LocalPortHold {
-    private var serverFD: Int32
-    private var clientFD: Int32 = -1
-    let port: UInt16
+@MainActor
+private final class AsyncInstallHold {
+    private var started = false
+    private var finished = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init() throws {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw POSIXError(.EIO) }
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let bound = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        guard bound == 0, listen(fd, 1) == 0 else {
-            close(fd)
-            throw POSIXError(.EADDRINUSE)
-        }
-        var actual = sockaddr_in()
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &actual) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
-        }
-        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
-        serverFD = fd
-        port = UInt16(bigEndian: actual.sin_port)
+    func waitForRelease() async throws {
+        started = true
+        let waiters = startWaiters
+        startWaiters = []
+        for waiter in waiters { waiter.resume() }
+        if finished { return }
+        await withCheckedContinuation { releaseWaiters.append($0) }
     }
 
-    func waitForConnection() async throws {
-        for _ in 0..<150 {
-            let fd = accept(serverFD, nil, nil)
-            if fd >= 0 {
-                clientFD = fd
-                return
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTFail("Timed out waiting for SelfSigner connection")
+    func waitForInstallStart() async throws {
+        if started { return }
+        await withCheckedContinuation { startWaiters.append($0) }
     }
 
-    func closeAll() {
-        if clientFD >= 0 {
-            var buf = [UInt8](repeating: 0, count: 4096)
-            _ = recv(clientFD, &buf, buf.count, MSG_DONTWAIT)
-            let reply = Array("HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
-            _ = send(clientFD, reply, reply.count, 0)
-            shutdown(clientFD, SHUT_WR)
-            close(clientFD)
-            clientFD = -1
-        }
-        if serverFD >= 0 { close(serverFD); serverFD = -1 }
+    func finish() {
+        finished = true
+        let waiters = releaseWaiters
+        releaseWaiters = []
+        for waiter in waiters { waiter.resume() }
     }
 }
 
@@ -930,5 +1349,33 @@ private extension ActivityFace.Compact {
     func says(_ text: String) -> Bool {
         let words = Mirror(reflecting: self).children.first.map { String(describing: $0.value) } ?? ""
         return words.contains(text)
+    }
+}
+
+
+private actor CaptureReturnTransport: HTTPTransport {
+    private let screen: SessionScreenTransport
+    private let returning: @Sendable () async -> Void
+    private var atOrigin = true
+    private(set) var activations = 0
+
+    init(session: FakeAutomation, returning: @escaping @Sendable () async -> Void) {
+        screen = SessionScreenTransport(session: session)
+        self.returning = returning
+    }
+
+    func leaveOrigin() { atOrigin = false }
+
+    func send(method: String, url: URL, body: Data?, timeout: Double) async throws -> (status: Int, body: Data) {
+        if url.path.hasSuffix("/wda/apps/activate") {
+            activations += 1
+            await returning()
+            atOrigin = true
+        }
+        if url.path.hasSuffix("/wda/activeAppInfo"), !atOrigin {
+            let response: JSON = ["value": ["bundleId": "com.apple.calculator", "name": "Calculator"]]
+            return (200, response.data())
+        }
+        return try await screen.send(method: method, url: url, body: body, timeout: timeout)
     }
 }

@@ -536,6 +536,8 @@ struct WhatsNewView: View {
         )
     }
 
+    static let continueFill = [Color(hex: 0x0860C3), Color(hex: 0x0957B7)]
+
     private var continueBar: some View {
         Button(action: onContinue) {
             Text(verbatim: AppLocalization.text(LocalizedStringResource("Continue")))
@@ -545,7 +547,7 @@ struct WhatsNewView: View {
                 .background(
                     Capsule().fill(
                         LinearGradient(
-                            colors: [Color(hex: 0x1E88FF), Tint.blue],
+                            colors: Self.continueFill,
                             startPoint: .top,
                             endPoint: .bottom
                         )

@@ -66,6 +66,16 @@ final class SensesHabitsTests: XCTestCase {
         XCTAssertTrue(habits.contains { $0.kind == .daily && $0.app == "com.reddit.Reddit" })
     }
 
+    func testChineseDictationDoesNotChooseTheUsualMusicApp() {
+        let habit = SensesHabit(kind: .usual(.music), app: "com.spotify.client", uses: 4, days: 4, lastUse: now)
+        for task in ["听我口述并记下来", "聽我口述並記下來"] {
+            XCTAssertNil(SensesHabits.usualApp(for: task, habits: [habit], names: { _, _ in false }), task)
+        }
+        for task in ["我想听歌", "我想聽周杰倫", "我想听听写给黄淮", "我想聽聽寫給黃淮", "听我口述并记下来，再放一首歌"] {
+            XCTAssertEqual(SensesHabits.usualApp(for: task, habits: [habit], names: { _, _ in false })?.app, habit.app, task)
+        }
+    }
+
     func testOwnerWordsComeFirst() {
         let habit = SensesHabit(kind: .usual(.music), app: "com.spotify.client", uses: 4, days: 4, lastUse: now)
         let names: (String, String) -> Bool = { text, app in
@@ -75,6 +85,10 @@ final class SensesHabitsTests: XCTestCase {
         XCTAssertNil(SensesHabits.usualApp(for: "play jazz music in Apple Music", habits: [habit], names: names))
         XCTAssertNil(SensesHabits.usualApp(for: "play jazz music", habits: [habit], names: names, notes: ["Always use Apple Music for songs"]))
         XCTAssertNotNil(SensesHabits.usualApp(for: "play jazz music", habits: [habit], names: names, notes: ["I like jazz music"]))
+        for note in ["Jazz music makes me happy", "I like jazz music because it helps me focus"] {
+            XCTAssertNotNil(SensesHabits.usualApp(for: "play jazz music", habits: [habit], names: names, notes: [note]), note)
+        }
+        XCTAssertNil(SensesHabits.usualApp(for: "play jazz music", habits: [habit], names: names, notes: ["Use my local player for music"]))
         XCTAssertNil(SensesHabits.usualApp(for: "set a timer", habits: [habit], names: names))
     }
 }

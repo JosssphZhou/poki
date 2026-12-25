@@ -1,3 +1,4 @@
+import Foundation
 import RealityKit
 import simd
 
@@ -574,5 +575,47 @@ struct BearIdleJoints {
             joints[joint].translation.z += Self.swap
             joints[joint].scale.y = min(top, BearBlink.flat) + max(top - BearBlink.flat, 0) * BearIdle.ease((amount - 0.5) / 0.5)
         }
+    }
+}
+
+/// The blink, at the pace the bear has always blinked: the lids come down over 0.14 s to a thin line,
+/// stay shut for 0.06 s as a low arc no taller than that line, and go up over 0.2 s, easing in and
+/// out each way: 0.4 s in all. The model's frames still give the shapes (open to half shut, its first
+/// two steps; the closed eye, its middle two; half open to open, its last two), and between the pupil
+/// and the arc the eyes are swapped at a whole frame only, since between two of them neither shows
+/// and the eye pads were blank and white.
+enum BearBlink {
+    static let closing: TimeInterval = 0.14, shut: TimeInterval = 0.06, opening: TimeInterval = 0.2
+    static var length: TimeInterval { closing + shut + opening }
+    static let thin: Float = 0.12
+    static let flat: Float = 0.3
+    /// Seconds of open eyes between one blink and the next, drawn at random. The bear blinks once every
+    /// 5.9 s on average (4 to 7 s of open eyes and the 0.4 s blink), and now and then twice: the
+    /// second blink comes `doubleGap` after the first and is on top of that rate, so the open stretch
+    /// after a pair is lengthened to make up for it, 6.3 s on average:
+    /// (6.3 + 0.4 + 0.15 * (0.13 + 0.4)) / 1.15 = 5.9.
+    static let gap: ClosedRange<TimeInterval> = 4.6...8.0
+    /// Short pause between the first and second blink in an occasional double blink.
+    static let doubleGap: ClosedRange<TimeInterval> = 0.10...0.16
+    /// Probability that a blink is followed immediately by a second blink.
+    static let doubleChance: Double = 0.15
+
+    struct Moment: Equatable {
+        var frame: Double
+        var pupils: Float?
+        var arcs: Float?
+    }
+
+    static func at(_ elapsed: TimeInterval) -> Moment {
+        let x = min(max(elapsed, 0), length)
+        if x < closing {
+            let down = BearIdle.ease(Float(x / closing))
+            return Moment(frame: 2 * Double(down), pupils: 1 - (1 - thin) * down, arcs: nil)
+        }
+        if x < closing + shut {
+            return Moment(frame: (x - closing) / shut < 0.5 ? 3 : 4, pupils: nil, arcs: flat)
+        }
+        let up = BearIdle.ease(Float((x - closing - shut) / opening))
+        return Moment(frame: 5 + 2 * Double(up), pupils: thin + (1 - thin) * up, arcs: nil)
     }
 }

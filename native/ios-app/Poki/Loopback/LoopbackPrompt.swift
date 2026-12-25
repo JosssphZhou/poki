@@ -12,18 +12,29 @@ import SwiftUI
 struct LoopbackPrompt: ViewModifier {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
-    @ObservedObject private var capture = HistoryCapture.shared
     /// False while something else covers the app (Settings, the first-run guide).
     var enabled = true
 
     @State private var shown = false
     @State private var openedAt = Date.distantPast
+    @State private var checkObserverID: UUID?
 
     static let snoozeKey = "loopbackPrompt.snoozedUntil"
     static let snooze: TimeInterval = 3600
 
     func body(content: Content) -> some View {
         content
+            .onAppear {
+                if checkObserverID == nil {
+                    checkObserverID = model.loopback.addCheckObserver { decide() }
+                }
+            }
+            .onDisappear {
+                if let id = checkObserverID {
+                    model.loopback.removeCheckObserver(id)
+                    checkObserverID = nil
+                }
+            }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase == .active {
                     openedAt = Date()
@@ -31,13 +42,12 @@ struct LoopbackPrompt: ViewModifier {
                     shown = false
                 }
             }
-            .onChange(of: model.loopback.checkedAt) { decide() }
             .onChange(of: model.loopback.isWorking) { if model.loopback.isWorking { shown = false } }
             .onChange(of: enabled) { decide() }
             .sheet(isPresented: $shown, onDismiss: dismissed) {
                 LoopbackPromptSheet(
                     action: action,
-                    lastRead: capture.lastReadAt,
+                    lastRead: HistoryCapture.shared.lastReadAt,
                     turnOn: turnOn,
                     notNow: { snoozeAndClose() }
                 )
@@ -72,7 +82,7 @@ struct LoopbackPrompt: ViewModifier {
     /// Shown once per opening, after the first check since Poki came to the front says the loopback
     /// is down. Never during a task, a first run, or while the owner snoozed it.
     private func decide() {
-        guard enabled, scenePhase == .active, !shown, capture.enabled,
+        guard enabled, scenePhase == .active, !shown, HistoryCapture.shared.enabled,
               !model.canAutoRecoverLoopback,
               let checked = model.loopback.checkedAt, checked > openedAt,
               !model.loopback.isWorking, model.loopback.state != .checking,

@@ -30,11 +30,44 @@ final class MemorySourceNavigationUITests: XCTestCase {
         screenshot(app, name: "Memory Recent Updates before opening row")
         row.tap()
 
-        let source = app.buttons["memory.source.conversation"]
-        XCTAssertTrue(source.waitForExistence(timeout: 10), "The actual Memory Source link must appear on the item")
-        for _ in 0..<6 where !source.isHittable { app.swipeUp() }
-        XCTAssertTrue(source.isHittable, "The owner must be able to tap the actual Source link")
-        source.tap()
+        var source = app.descendants(matching: .any)["memory.source.conversation"].firstMatch
+        if !source.waitForExistence(timeout: 6) {
+            // If the first synthesized tap did not navigate, tap the actual
+            // visible note text, not an arbitrary point or a test-only route.
+            let note = app.staticTexts["Synthetic source memory"].firstMatch
+            if note.exists, !note.frame.isEmpty, app.frame.contains(note.frame),
+               app.navigationBars["Recent Updates"].exists {
+                app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: note.frame.midX - app.frame.minX,
+                                         dy: note.frame.midY - app.frame.minY)).tap()
+            }
+        }
+        if !source.waitForExistence(timeout: 4) {
+            // Run #52 exposed the actual About You page and its source button,
+            // but SwiftUI inherited the page's accessibility identifier on
+            // every child. Require the note and source field, then use the
+            // one conversation button with the observed label and page ID.
+            let note = app.staticTexts["Synthetic source memory"]
+            let field = app.staticTexts["Source"]
+            let candidates = app.buttons.matching(NSPredicate(format:
+                "identifier == %@ AND label BEGINSWITH %@", "memory.page.about", "Poki, "))
+            if note.exists, field.exists, candidates.count == 1 {
+                source = candidates.firstMatch
+            }
+        }
+        guard source.waitForExistence(timeout: 12) else {
+            screenshot(app, name: "Memory item missing Source link")
+            XCTFail("The actual Memory Source link must appear on the item: \(app.debugDescription)")
+            return
+        }
+        for _ in 0..<6 where !source.isHittable && !app.frame.contains(source.frame) { app.swipeUp() }
+        guard !source.frame.isEmpty, app.frame.contains(source.frame) else {
+            XCTFail("The owner must be able to reach the actual Source link")
+            return
+        }
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: source.frame.midX - app.frame.minX,
+                                 dy: source.frame.midY - app.frame.minY)).tap()
 
         let target = app.staticTexts[marker]
         XCTAssertTrue(target.waitForExistence(timeout: 12), "Opening Source must reveal the saved message, not merely its title")
@@ -77,7 +110,26 @@ final class MemorySourceNavigationUITests: XCTestCase {
                                 "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         let conversations = app.descendants(matching: .any)["details.searchConversations"]
-        XCTAssertTrue(conversations.waitForExistence(timeout: 20), "Settings must show Conversations")
+        // Settings gained more rows in 0.5.0. SwiftUI's lazy list may not
+        // expose Archived Conversations until the owner scrolls it into view.
+        guard app.navigationBars["Settings"].waitForExistence(timeout: 20) else {
+            screenshot(app, name: "Settings failed to open")
+            XCTFail("Settings must open before searching")
+            return app
+        }
+        for _ in 0..<6 {
+            if conversations.exists && conversations.isHittable { break }
+            // Scroll within the presented Settings content, not the underlying
+            // conversations collection view (which is also in the accessibility tree).
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        screenshot(app, name: "Settings Archived Conversations entry")
+        guard conversations.exists && conversations.isHittable else {
+            XCTFail("Archived Conversations must be reachable by scrolling Settings")
+            return app
+        }
         conversations.tap()
         // On iPhone the native SwiftUI .searchable control can start collapsed.
         // Exercise the owner's pull-to-reveal gesture before treating it as absent.
@@ -106,8 +158,36 @@ final class MemorySourceNavigationUITests: XCTestCase {
         result.tap()
         let target = app.staticTexts[phrase]
         XCTAssertTrue(target.waitForExistence(timeout: 15), "Search must open the matching transcript message")
-        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: target)
-        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 12), .completed,
+        // Run #51 screenshots and accessibility frames show the exact static
+        // text fully visible at y=170, despite isHittable being false. A
+        // noninteractive message is not required to accept a tap.
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard target.exists, target.identifier.hasPrefix("chat.entry."),
+                  app.keyboards.count == 0 else { return false }
+            let frame = target.frame
+            let window = app.frame
+            let composer = app.textViews["capsule.field"]
+            let top = window.minY + 120
+            let bottom = composer.exists ? min(window.maxY - 60, composer.frame.minY - 8) : window.maxY - 90
+            guard bottom > top, !frame.isEmpty else { return false }
+            let viewport = CGRect(x: window.minX, y: top, width: window.width, height: bottom - top)
+            return viewport.contains(frame)
+        }, object: target)
+        let settled = XCTWaiter.wait(for: [visible], timeout: 12)
+        if settled != .completed {
+            let diagnostics = XCTAttachment(string: """
+                target: \(target.debugDescription)
+                target frame: \(target.frame)
+                app frame: \(app.frame)
+                keyboards: \(app.keyboards.count)
+                hierarchy:
+                \(app.debugDescription)
+                """)
+            diagnostics.name = "Exact search target viewport diagnostics"
+            diagnostics.lifetime = .keepAlways
+            add(diagnostics)
+        }
+        XCTAssertEqual(settled, .completed,
                        "The exact matching message must settle within the viewport")
         screenshot(app, name: "Conversation search exact message in viewport")
         return app
@@ -148,4 +228,96 @@ final class MemorySourceNavigationUITests: XCTestCase {
         openSource(app)
         verifyDraftAfterClosing(app, expectRunning: false)
     }
+    /// Adapted from Dreaminmaster/poki commit 62ef6c2 for issue #918.
+    /// Keep the explicitly opened archive after the real Send action.
+    func testArchivedContinuationKeepsSelectedConversation() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-pokiUITestArchivedContinuation918", "YES",
+                                "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        defer { app.terminate() }
+        func touch(_ element: XCUIElement) -> Bool {
+            guard element.exists else { return false }
+            let frame = element.frame, bounds = app.frame
+            guard !frame.isEmpty, bounds.contains(frame) else { return false }
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY)).tap()
+            return true
+        }
+        let archive = app.descendants(matching: .any)["details.searchConversations"]
+        for _ in 0..<8 {
+            if archive.exists && archive.isHittable { break }
+            let list = app.collectionViews.firstMatch
+            if list.exists && list.isHittable { list.swipeUp() } else { app.swipeUp() }
+        }
+        guard archive.waitForExistence(timeout: 15), archive.isHittable else {
+            XCTFail("Archive navigation unavailable: \(app.debugDescription)")
+            return
+        }
+        archive.tap()
+        let row = app.buttons.matching(identifier: "archived.row").firstMatch
+        guard row.waitForExistence(timeout: 15),
+              row.label.contains("Synthetic task A WiFi") || row.staticTexts["Synthetic task A WiFi"].exists else {
+            XCTFail("Expected the synthetic archived A row: \(app.debugDescription)")
+            return
+        }
+        screenshot(app, name: "918 owner explicitly opens archived A")
+        row.tap()
+        let a = app.staticTexts["Synthetic receipt A only"].firstMatch
+        let b = app.staticTexts["Synthetic receipt B only"].firstMatch
+        let reply = app.staticTexts["Synthetic routing probe reply."].firstMatch
+        guard a.waitForExistence(timeout: 15), !b.exists, !reply.exists else {
+            XCTFail("Must start in A, not B, with no model reply: \(app.debugDescription)")
+            return
+        }
+        screenshot(app, name: "918 selected conversation A before send")
+        let composer = app.textViews["capsule.field"]
+        guard composer.waitForExistence(timeout: 15), touch(composer),
+              app.keyboards.firstMatch.waitForExistence(timeout: 15) else {
+            XCTFail("Real editor keyboard unavailable: \(app.debugDescription)")
+            return
+        }
+        func editorText() -> String {
+            let value = composer.value as? String ?? ""
+            return value == "Message Poki" ? "" : value
+        }
+        guard editorText().isEmpty else {
+            XCTFail("Unexpected existing draft")
+            return
+        }
+        var prefix = ""
+        for character in "continue" {
+            let next = prefix + String(character)
+            for _ in 0..<2 {
+                guard editorText() == prefix else { break }
+                app.typeText(String(character))
+                let accepted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", next), object: composer)
+                if XCTWaiter.wait(for: [accepted], timeout: 3) == .completed { break }
+            }
+            guard editorText() == next else {
+                XCTFail("Keyboard input mismatch: \(app.debugDescription)")
+                return
+            }
+            prefix = next
+        }
+        let send = app.buttons["composer.main"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Send"), object: send)
+        guard editorText() == "continue", XCTWaiter.wait(for: [ready], timeout: 10) == .completed else {
+            XCTFail("Exact continuation not ready")
+            return
+        }
+        screenshot(app, name: "918 owner requests continue while viewing A")
+        guard touch(send) else {
+            XCTFail("Actual Send button unavailable")
+            return
+        }
+        let clarification = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Which task would you like to continue?")).firstMatch
+        guard clarification.waitForExistence(timeout: 15), a.exists, !b.exists, !reply.exists else {
+            screenshot(app, name: "918 observed continuation outcome")
+            XCTFail("Archived A must remain selected without executing B: \(app.debugDescription)")
+            return
+        }
+        screenshot(app, name: "918 retained A and requested clarification without B")
+    }
+
 }

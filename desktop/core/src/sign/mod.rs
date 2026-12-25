@@ -37,6 +37,9 @@ pub struct Unpacked {
 
 /// Bundle id for a team: the released id with the team id appended, extensions under it.
 pub fn team_bundle_id(released: &str, team: &str) -> String {
+    if released.ends_with(&format!(".{team}")) {
+        return released.to_string();
+    }
     let base = crate::POKI_BUNDLE_ID;
     // Already this team's (re-signing an installed copy): keep it.
     let teamed = format!("{base}.{team}");
@@ -50,6 +53,14 @@ pub fn team_bundle_id(released: &str, team: &str) -> String {
     } else {
         format!("{released}.{team}")
     }
+}
+
+/// Extensions must remain children of the rewritten parent, including custom app IDs.
+fn extension_bundle_id(extension: &str, parent: &str, signed_parent: &str) -> Result<String> {
+    let suffix = extension.strip_prefix(parent)
+        .filter(|suffix| suffix.starts_with('.') && suffix.len() > 1)
+        .ok_or_else(|| Error::Sign("the extension bundle identifier is not under the app identifier".into()))?;
+    Ok(format!("{signed_parent}{suffix}"))
 }
 
 pub fn team_app_group(team: &str) -> String { format!("{}.{}", crate::POKI_APP_GROUP, team) }
@@ -96,10 +107,18 @@ pub fn unpack(ipa: &Path, team: &str, requested: &std::collections::HashMap<Stri
         ex.sort();
         paths.extend(ex);
     }
+    let parent_info = read_info(&app_dir)?;
+    let parent_id = parent_info.get("CFBundleIdentifier").and_then(|s| s.as_string())
+        .ok_or_else(|| Error::Sign("the app has no bundle identifier".into()))?;
+    let signed_parent_id = team_bundle_id(parent_id, team);
     for p in paths {
         let mut info = read_info(&p)?;
         let old_id = info.get("CFBundleIdentifier").and_then(|s| s.as_string()).unwrap_or("").to_string();
-        let new_id = team_bundle_id(&old_id, team);
+        let new_id = if p == app_dir {
+            signed_parent_id.clone()
+        } else {
+            extension_bundle_id(&old_id, parent_id, &signed_parent_id)?
+        };
         info.insert("CFBundleIdentifier".into(), new_id.clone().into());
         // Background task identifiers follow the bundle id (the app reads its refresh task's name
         // from here; iOS 26's continued run needed the prefix).
@@ -293,6 +312,18 @@ pub fn requested_from_signing_zip(zip_path: &Path, edition: &str) -> Result<std:
 mod tests {
     use super::*;
     #[test]
+    fn custom_extensions_follow_the_parent_across_renewals() {
+        let parent = "com.example.poki";
+        let signed = team_bundle_id(parent, "TEAM1");
+        let widget = extension_bundle_id("com.example.poki.widgets", parent, &signed).unwrap();
+        assert_eq!(widget, "com.example.poki.TEAM1.widgets");
+        let renewed_parent = team_bundle_id(&signed, "TEAM1");
+        assert_eq!(renewed_parent, signed);
+        assert_eq!(extension_bundle_id(&widget, &signed, &renewed_parent).unwrap(), widget);
+        assert!(extension_bundle_id("com.example.pokimore.widgets", parent, &signed).is_err());
+    }
+
+    #[test]
     fn ids() {
         assert_eq!(team_bundle_id("nz.zheha.poki", "ABC123"), "nz.zheha.poki.ABC123");
         assert_eq!(team_bundle_id("nz.zheha.poki.widgets", "ABC123"), "nz.zheha.poki.ABC123.widgets");
@@ -323,6 +354,36 @@ mod tests {
         let u = unpack(&ipa, "ABC123", &Default::default(), &crate::Reporter::silent()).unwrap();
         let ids: Vec<_> = u.bundles.iter().map(|b| b.new_id.as_str()).collect();
         assert_eq!(ids, ["nz.zheha.poki.ABC123", "nz.zheha.poki.ABC123.widgets"]);
+        assert_eq!(u.build, "110");
+        assert!(!u.app_dir.join("embedded.mobileprovision").exists());
+    }
+
+    /// An installed .app packs into an IPA that unpacks with the same ids for the same team.
+    #[test]
+    fn custom_installed_app_preserves_extension_prefix_on_repeated_renewal() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Poki.app");
+        std::fs::create_dir_all(app.join("PlugIns/PokiWidgets.appex")).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleIdentifier".into(), "com.example.poki".into());
+        info.insert("PokiAppGroup".into(), "group.nz.zheha.poki.ABC123".into());
+        info.insert("CFBundleShortVersionString".into(), "0.2.8".into());
+        info.insert("CFBundleVersion".into(), "110".into());
+        plist::to_file_binary(app.join("Info.plist"), &info).unwrap();
+        std::fs::write(app.join("embedded.mobileprovision"), b"old").unwrap();
+        let mut w = plist::Dictionary::new();
+        w.insert("CFBundleIdentifier".into(), "com.example.poki.widgets".into());
+        plist::to_file_xml(app.join("PlugIns/PokiWidgets.appex/Info.plist"), &w).unwrap();
+        let ipa = dir.path().join("Poki.ipa");
+        package_app(&app, &ipa).unwrap();
+        let u = unpack(&ipa, "ABC123", &Default::default(), &crate::Reporter::silent()).unwrap();
+        let ids: Vec<_> = u.bundles.iter().map(|b| b.new_id.as_str()).collect();
+        assert_eq!(ids, ["com.example.poki.ABC123", "com.example.poki.ABC123.widgets"]);
+        let renewed_ipa = dir.path().join("Renewed.ipa");
+        package_app(&u.app_dir, &renewed_ipa).unwrap();
+        let renewed = unpack(&renewed_ipa, "ABC123", &Default::default(), &crate::Reporter::silent()).unwrap();
+        assert_eq!(renewed.bundles[0].new_id, "com.example.poki.ABC123");
+        assert_eq!(renewed.bundles[1].new_id, "com.example.poki.ABC123.widgets");
         assert_eq!(u.build, "110");
         assert!(!u.app_dir.join("embedded.mobileprovision").exists());
     }

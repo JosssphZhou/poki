@@ -21,8 +21,19 @@ final class LoopbackMonitor {
     private(set) var cellularOnly = false
     /// The interfaces the system path lists, for Diagnostics: a proxy app's tunnel can change what the path reports.
     private(set) var pathSummary = ""
-    private(set) var checkedAt: Date?
-    private(set) var probeStartedAt: Date?
+    @ObservationIgnored private(set) var checkedAt: Date?
+    @ObservationIgnored private(set) var probeStartedAt: Date?
+    @ObservationIgnored private var checkObservers: [UUID: () -> Void] = [:]
+
+    func addCheckObserver(_ handler: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        checkObservers[id] = handler
+        return id
+    }
+
+    func removeCheckObserver(_ id: UUID) {
+        checkObservers.removeValue(forKey: id)
+    }
     /// Something answered at 10.7.0.1, and also on ports nothing on this iPhone listens on: a proxy
     /// app (Karing, for one) accepts the connection itself instead of reflecting it to this iPhone, so
     /// the connect proves nothing. Shown as no answer, with the proxy's setting to change.
@@ -132,7 +143,15 @@ final class LoopbackMonitor {
 
     /// Checks every `interval` seconds until `pause` (3 s in front; the app uses a slower one in the
     /// background while an agent works, so a dropped tunnel is noticed and named).
+    private(set) var suspended = false
+
+    func suspend() {
+        suspended = true
+        pause()
+    }
+
     func resume(every interval: TimeInterval = 3) {
+        guard !suspended else { return }
         if let timer, abs(timer.timeInterval - interval) < 0.5 {
             check()
             return
@@ -211,6 +230,7 @@ final class LoopbackMonitor {
     }
 
     func check() {
+        guard !suspended else { return }
         if running {
             checkQueued = true
             return
@@ -272,6 +292,7 @@ final class LoopbackMonitor {
             probeStartedAt = started
             checkedAt = Date()
             publish(next, log: true)
+            for notify in checkObservers.values { notify() }
         }
     }
 

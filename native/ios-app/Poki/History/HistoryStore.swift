@@ -1,6 +1,7 @@
 import Foundation
 import PokiCore
 import SQLite3
+import os
 
 /// One kept read of the screen: when, which app, the screen's title where the tree gave one, and
 /// the screen's text.
@@ -13,6 +14,7 @@ struct HistoryEntry: Identifiable, Hashable {
     /// Who did it. nil: the owner, read off the screen. "": Poki, for its own chat. Otherwise the
     /// outside agent Poki worked for (BacktapeActivity).
     var by: String? = nil
+    var localSample = false
 }
 
 /// One line of the observing record: when reading was on, paused, blocked or left an app out.
@@ -28,19 +30,39 @@ struct HistoryRecord: Identifiable, Hashable {
 /// The file is unreadable while the iPhone is locked (complete file protection) and is left out of
 /// iCloud and device backups. Nothing in it leaves the phone. Every call runs on one serial queue.
 final class HistoryStore: @unchecked Sendable {
-    static let shared = HistoryStore()
+    static let shared: HistoryStore = {
+        #if DEBUG
+        if SensesHomeUITestFixture.active {
+            let store = HistoryStore(folder: SensesHomeUITestFixture.folder)
+            store.add(at: Date(), app: "com.apple.mobilenotes", title: "Old", text: "Old evidence")
+            return store
+        }
+        #endif
+        return HistoryStore()
+    }()
 
-    private let queue = DispatchQueue(label: "nz.zheha.poki.history-store", qos: .utility)
+    private let queue: DispatchQueue
     private var db: OpaquePointer?
     private var generation = UUID()
     private let folder: URL
     private let file: URL
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    private init() {
+    private convenience init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        folder = base.appendingPathComponent("History", isDirectory: true)
+        self.init(folder: base.appendingPathComponent("History", isDirectory: true))
+    }
+
+    init(folder: URL, queue: DispatchQueue = DispatchQueue(label: "nz.zheha.poki.history-store", qos: .utility)) {
+        self.queue = queue
+        self.folder = folder
         file = folder.appendingPathComponent("history.sqlite")
+    }
+
+    deinit {
+        // Enqueued work retains the store until it finishes. Do not sync onto the queue:
+        // the final reference may itself be released there.
+        if let db { sqlite3_close(db) }
     }
 
     // MARK: Opening
@@ -73,6 +95,7 @@ final class HistoryStore: @unchecked Sendable {
         }
         // The screen's tree beside its text (the owner, 2026-11-15). Fails once the column is there.
         sqlite3_exec(handle, "ALTER TABLE entries ADD COLUMN tree BLOB", nil, nil, nil)
+        sqlite3_exec(handle, "ALTER TABLE entries ADD COLUMN localSample INTEGER NOT NULL DEFAULT 0", nil, nil, nil)
         db = handle
         return true
     }
@@ -95,12 +118,13 @@ final class HistoryStore: @unchecked Sendable {
     }
 
     @discardableResult
-    private func run(_ sql: String, _ values: [Bound] = []) -> Bool {
+    private func run(_ sql: String, _ values: [Bound] = [], permit: WritePermit? = nil) -> Bool {
         guard open() else { return false }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return false }
         defer { sqlite3_finalize(statement) }
         bind(statement, values)
+        if let permit { return permit.commit { sqlite3_step(statement) == SQLITE_DONE } }
         return sqlite3_step(statement) == SQLITE_DONE
     }
 
@@ -108,7 +132,7 @@ final class HistoryStore: @unchecked Sendable {
         for (offset, value) in values.enumerated() {
             let index = Int32(offset + 1)
             switch value {
-            case .text(let text): sqlite3_bind_text(statement, index, text, -1, Self.transient)
+            case .text(let text): sqlite3_bind_text64(statement, index, text, UInt64(text.utf8.count), Self.transient, UInt8(SQLITE_UTF8))
             case .real(let number): sqlite3_bind_double(statement, index, number)
             case .integer(let number): sqlite3_bind_int64(statement, index, number)
             case .blob(let data):
@@ -133,22 +157,46 @@ final class HistoryStore: @unchecked Sendable {
     }
 
     private static func string(_ statement: OpaquePointer, _ column: Int32) -> String {
-        sqlite3_column_text(statement, column).map { String(cString: $0) } ?? ""
+        guard let bytes = sqlite3_column_text(statement, column) else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, column))), as: UTF8.self)
     }
 
     private static func entry(_ statement: OpaquePointer) -> HistoryEntry {
         HistoryEntry(id: sqlite3_column_int64(statement, 0), at: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
-                     app: string(statement, 2), title: string(statement, 3), text: string(statement, 4))
+                     app: string(statement, 2), title: string(statement, 3), text: string(statement, 4),
+                     localSample: sqlite3_column_int(statement, 5) != 0)
     }
 
     // MARK: Writing
 
+    final class WritePermit: Sendable {
+        private let valid = OSAllocatedUnfairLock(initialState: true)
+        private let deadline: ContinuousClock.Instant
+        private let revision: UInt64
+
+        init(deadline: ContinuousClock.Instant, revision: UInt64) {
+            self.deadline = deadline
+            self.revision = revision
+        }
+
+        func revoke() { valid.withLock { $0 = false } }
+
+        fileprivate func commit(_ insert: () -> Bool) -> Bool {
+            valid.withLock { allowed in
+                allowed && ContinuousClock.now < deadline && revision == HistoryCapture.accessRevision && insert()
+            }
+        }
+    }
+
     /// `tree` is the launcher's compact tree as JSON; it is kept compressed.
-    func add(at: Date, app: String, title: String, text: String, tree: Data? = nil) {
+    func add(at: Date, app: String, title: String, text: String, tree: Data? = nil, localSample: Bool = false,
+             permit: WritePermit? = nil, completion: (@Sendable (Bool) -> Void)? = nil) {
         queue.async {
             let packed = tree.flatMap { try? ($0 as NSData).compressed(using: .zlib) as Data }
-            self.run("INSERT INTO entries (at, app, title, text, tree) VALUES (?, ?, ?, ?, ?)",
-                     [.real(at.timeIntervalSince1970), .text(app), .text(title), .text(text), .blob(packed)])
+            let written = self.run("INSERT INTO entries (at, app, title, text, tree, localSample) VALUES (?, ?, ?, ?, ?, ?)",
+                     [.real(at.timeIntervalSince1970), .text(app), .text(title), .text(text), .blob(packed), .integer(localSample ? 1 : 0)],
+                     permit: permit)
+            completion?(written)
         }
     }
 
@@ -186,16 +234,24 @@ final class HistoryStore: @unchecked Sendable {
     /// summaries stay. Past `summaryDays` (never less than `days`) everything goes. Over
     /// `megabytes`: the oldest trees go, then the oldest screen text with its 10 minute notes, then
     /// the oldest reads and summaries whole.
-    func prune(days: Int, summaryDays: Int = 0, megabytes: Int = 200) {
+    func prune(days: Int, summaryDays: Int = 0, megabytes: Int = 200, onChange: (@Sendable () -> Void)? = nil) {
         queue.async {
+            guard self.open(), let db = self.db else { return }
             let now = Date().timeIntervalSince1970
             let cut = now - Double(days) * 86_400
             let end = now - Double(max(days, summaryDays)) * 86_400
+            self.run("DELETE FROM record WHERE at < ?", [.real(now - 30 * 86_400)])
+            let before = sqlite3_total_changes64(db)
+            defer {
+                if sqlite3_total_changes64(db) != before {
+                    self.generation = UUID()
+                    onChange?()
+                }
+            }
             self.run("UPDATE entries SET tree = NULL, text = '' WHERE at < ? AND (tree IS NOT NULL OR text != '')", [.real(cut)])
             self.run("DELETE FROM notes WHERE start < ? AND start = CAST(start AS INTEGER)", [.real(cut)])
             self.run("DELETE FROM entries WHERE at < ?", [.real(end)])
             self.run("DELETE FROM notes WHERE start < ?", [.real(end)])
-            self.run("DELETE FROM record WHERE at < ?", [.real(now - 30 * 86_400)])
             let limit = Int64(megabytes) * 1_048_576
             var rounds = 0
             while self.bytesNow() > limit, rounds < 40 {
@@ -294,14 +350,14 @@ final class HistoryStore: @unchecked Sendable {
     /// The newest entries with only the start of their text, for the list of blocks.
     func recent(limit: Int = 60_000) async -> [HistoryEntry] {
         await fetch {
-            self.rows("SELECT id, at, app, title, substr(text, 1, 240) FROM entries ORDER BY at DESC LIMIT ?", [.integer(Int64(limit))], Self.entry)
+            self.rows("SELECT id, at, app, title, substr(text, 1, 240), localSample FROM entries ORDER BY at DESC LIMIT ?", [.integer(Int64(limit))], Self.entry)
         }
     }
 
     /// Whole entries of one span, oldest first, for an opened block.
     func entries(from start: Date, to end: Date) async -> [HistoryEntry] {
         await fetch {
-            self.rows("SELECT id, at, app, title, text FROM entries WHERE at >= ? AND at < ? ORDER BY at", [.real(start.timeIntervalSince1970), .real(end.timeIntervalSince1970)], Self.entry)
+            self.rows("SELECT id, at, app, title, text, localSample FROM entries WHERE at >= ? AND at < ? ORDER BY at", [.real(start.timeIntervalSince1970), .real(end.timeIntervalSince1970)], Self.entry)
         }
     }
 
@@ -330,11 +386,12 @@ final class HistoryStore: @unchecked Sendable {
         }
     }
 
-    /// Entries kept and the file's size in bytes.
-    func size() async -> (entries: Int, bytes: Int64) {
+    /// Reads kept, file size, and whether clearing can remove reads, summaries or the observing record.
+    func size() async -> (entries: Int, bytes: Int64, hasContent: Bool) {
         await fetch {
             let count = self.rows("SELECT COUNT(*) FROM entries") { Int(sqlite3_column_int64($0, 0)) }.first ?? 0
-            return (count, self.bytesNow())
+            let hasContent = count > 0 || self.any("SELECT 1 FROM notes UNION ALL SELECT 1 FROM record LIMIT 1")
+            return (count, self.bytesNow(), hasContent)
         }
     }
 

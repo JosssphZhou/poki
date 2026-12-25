@@ -25,6 +25,7 @@ public final class LocalRunner: HTTPTransport, @unchecked Sendable {
         public var session: String?
         public var element: String?
         public var body: JSON?
+        public internal(set) var isStopped: @Sendable () -> Bool = { false }
         /// An earlier request is held: a screenshot then takes the picture and nothing more (no
         /// lookup of the app in front, which would wait behind the held request).
         public var whileHeld = false
@@ -41,6 +42,8 @@ public final class LocalRunner: HTTPTransport, @unchecked Sendable {
         var inFlight: (key: String, since: Double)?
         /// A request whose caller gave up while it was still running, on each lane.
         var held: (key: String, since: Double)?
+        /// An escape action that bypassed a read-only hold and did not finish within `escapeTimeout`.
+        var heldEscape: (key: String, since: Double)?
         var heldPicture: (key: String, since: Double)?
     }
     private let state = LockedBox(Lanes())
@@ -52,14 +55,48 @@ public final class LocalRunner: HTTPTransport, @unchecked Sendable {
     /// reaches `Runner`'s watchdog through /status, which restarts the runner past this time, and the
     /// new session (POST /session) then lets requests through again.
     var heldFor: Double = 60
+    /// Short timeout applied when a whitelisted escape action bypasses a held read-only screen query,
+    /// so a genuinely blocked system fails fast instead of waiting the caller's full action timeout.
+    var escapeTimeout: Double = 3
     /// A request on the queue is held. Answers given meanwhile (refusals, and what this process answers
     /// alone, such as the lock state every look asks) are not the queue being through with it, as an
     /// answer from WDA's one queue would be: `Runner` keeps its stall, and with it its watchdog.
-    public var holdsARequest: Bool { state.value.held != nil }
+    public var holdsARequest: Bool { state.value.held != nil || state.value.heldEscape != nil }
+    /// True when the active hold comes solely from a read-only screen/accessibility query within
+    /// `heldFor` and no escape action is already stuck, so whitelisted escape actions may bypass.
+    public var canEscapeReadOnlyHold: Bool {
+        let t = now()
+        let s = state.value
+        return holding(s, at: t) != nil && isReadOnlyHold(s, at: t)
+    }
+    /// Clears held requests after the runner restarts so an earlier `held` or `heldEscape` slot
+    /// cannot outlive the restart and permanently refuse requests without watchdog supervision.
+    func resetAfterRestart() {
+        state.update { s in
+            s.held = nil
+            s.heldEscape = nil
+            s.heldPicture = nil
+        }
+    }
     /// Requests answered in this process alone, never through testmanagerd: served while a request is held.
     static let local: Set<String> = ["GET /wda/screen", "GET /wda/locked", "POST /appium/settings", "POST /session", "DELETE /session",
                                      "POST /wda/getPasteboard", "POST /wda/setPasteboard",
                                      "GET /element/attribute/value", "GET /element/attribute/placeholderValue", "GET /element/rect"]
+    /// Controlled escape actions that switch away from an unresponsive foreground app without asking
+    /// its main thread. Allowed to bypass a held read-only screen query with `escapeTimeout`.
+    static let escapeActions: Set<String> = [
+        "POST /wda/apps/activate",
+        "POST /wda/apps/launch",
+        "POST /wda/homescreen",
+    ]
+    /// Read-only screen and accessibility queries whose hang reflects an unresponsive foreground app
+    /// rather than a stuck input or wedged runner.
+    static let readOnlyQueries: Set<String> = [
+        "GET /source",
+        "GET /wda/activeAppInfo",
+        "GET /element/active",
+        "POST /poki/hit-check",
+    ]
 
     public init(serve: @escaping Serve, unanswered: @escaping Unanswered = { nil }) {
         self.serve = serve
@@ -76,13 +113,24 @@ public final class LocalRunner: HTTPTransport, @unchecked Sendable {
         return Request(key: "\(method) \(short)", session: session, element: element, body: body.flatMap { try? JSON.parse($0) })
     }
 
-    /// What holds testmanagerd for this process, the longest first: a request held on the queue, or
-    /// the phone side's own unanswered one (until `heldFor`).
+    /// What holds testmanagerd for this process, the longest first: a request held on the queue,
+    /// a timed-out escape bypass, or the phone side's own unanswered one (until `heldFor`).
     private func holding(_ s: Lanes, at t: Double) -> (what: String, seconds: Double)? {
         var found: [(what: String, seconds: Double)] = []
         if let h = s.held { found.append((h.key, t - h.since)) }
+        if let e = s.heldEscape { found.append((e.key, t - e.since)) }
         if let u = unanswered(), u.seconds < heldFor { found.append((u.what, u.seconds)) }
         return found.max { $0.seconds < $1.seconds }
+    }
+
+    /// True when the active hold comes only from a read-only screen/accessibility query still within
+    /// `heldFor` (either held on the queue or reported via `unanswered()`), with no stuck escape action.
+    private func isReadOnlyHold(_ s: Lanes, at t: Double) -> Bool {
+        guard s.heldEscape == nil else { return false }
+        if let h = s.held {
+            return Self.readOnlyQueries.contains(h.key) && (t - h.since) < heldFor
+        }
+        return true
     }
 
     /// GET /status, answered at once beside the queue (WDA answers it apart too), with what the queue is
@@ -109,13 +157,42 @@ public final class LocalRunner: HTTPTransport, @unchecked Sendable {
         var request = Self.request(method: method, path: url.path, body: body)
         let key = request.key
         if key == "GET /status" { return status() }
+        let stopped = PhoneOperationCancellation.stopCheck()
+        request.isStopped = stopped
+        // Pure in-process lock state query never touches testmanagerd; answer directly without
+        // queuing behind a slow accessibility snapshot.
+        if key == "GET /wda/locked" {
+            guard !stopped() else { throw CancellationError() }
+            return serve(request)
+        }
         let picture = key == "GET /screenshot"
+        let snapshot = request
+        return try await execute(key: key, picture: picture, timeout: timeout) { whileHeld in
+            var req = snapshot
+            req.whileHeld = whileHeld
+            return self.serve(req)
+        } onRefused: { message in
+            Self.refused(message)
+        }
+    }
+
+    /// Runs an arbitrary in-process operation on the exact same serialization, held-request, and
+    /// timeout lanes as HTTP `send(...)`. Used by `DirectAutomationTransport` implementations.
+    public func execute<T: Sendable>(
+        key: String,
+        picture: Bool = false,
+        timeout: Double,
+        work: @escaping @Sendable (_ whileHeld: Bool) throws -> T,
+        onRefused: @escaping @Sendable (_ message: String) throws -> T
+    ) async throws -> T {
         let lane = picture ? pictures : queue
+        let stopped = PhoneOperationCancellation.stopCheck()
         let asked = now()
         // The moment the caller gives up (Runner waits for its timeout and half a second).
         let givesUp = asked + timeout + 0.5
         return try await withCheckedThrowingContinuation { continuation in
             lane.async { [self] in
+                guard !stopped() else { continuation.resume(throwing: CancellationError()); return }
                 let began = now()
                 // Its caller gave up while it waited its turn: nobody would read the answer, and an
                 // action would land after the agent was told it failed.
@@ -128,37 +205,72 @@ public final class LocalRunner: HTTPTransport, @unchecked Sendable {
                             NSLog("%@", "PokiInProcess: a new session; \(h.key), unanswered for \(Int(began - h.since)) s, is no longer waited for")
                             s.held = nil
                         }
+                        if let e = s.heldEscape, began - e.since >= heldFor {
+                            NSLog("%@", "PokiInProcess: a new session; \(e.key), unanswered for \(Int(began - e.since)) s, is no longer waited for")
+                            s.heldEscape = nil
+                        }
                     }
                 }
                 let s = state.value
                 if picture, let h = s.heldPicture, began - h.since < heldFor {
-                    continuation.resume(returning: Self.refused("no screenshot: an earlier one has been under way for \(Int((began - h.since).rounded())) s"))
+                    do {
+                        continuation.resume(returning: try onRefused("no screenshot: an earlier one has been under way for \(Int((began - h.since).rounded())) s"))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
                     return
                 }
                 let holder = holding(s, at: began)
-                if !picture, !Self.local.contains(key), let holder {
-                    continuation.resume(returning: Self.refused("not sent: the app in front has not answered \(holder.what) for \(Int(holder.seconds.rounded())) s (its main thread is busy), and the phone serves one such request at a time; nothing is read or touched until it answers, so nothing lands late"))
+                let escapeBypass = !picture && holder != nil && Self.escapeActions.contains(key) && isReadOnlyHold(s, at: began)
+                if !picture, !Self.local.contains(key), !escapeBypass, let holder {
+                    do {
+                        continuation.resume(returning: try onRefused("not sent: the app in front has not answered \(holder.what) for \(Int(holder.seconds.rounded())) s (its main thread is busy), and the phone serves one such request at a time; nothing is read or touched until it answers, so nothing lands late"))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
                     return
                 }
-                request.whileHeld = holder != nil
+                let whileHeld = holder != nil
+                let waitUntil = escapeBypass ? min(givesUp, began + escapeTimeout) : givesUp
                 if !picture { state.update { $0.inFlight = (key, began) } }
                 let done = DispatchSemaphore(value: 0)
-                let out = LockedBox<(status: Int, body: Data)?>(nil)
-                DispatchQueue.global(qos: .userInitiated).async { [request] in
-                    let answer = self.serve(request)
+                let out = LockedBox<Result<T, Error>?>(nil)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let answer: Result<T, Error>
+                    do {
+                        if stopped() {
+                            answer = .success(try onRefused("Task stopped. Nothing was sent."))
+                        } else {
+                            answer = .success(try work(whileHeld))
+                        }
+                    } catch {
+                        answer = .failure(error)
+                    }
                     out.value = answer
                     // Through after its caller gave up: no longer held.
                     self.state.update { s in
-                        if picture { if s.heldPicture?.since == began { s.heldPicture = nil } } else if s.held?.since == began { s.held = nil }
+                        if picture {
+                            if s.heldPicture?.since == began { s.heldPicture = nil }
+                        } else if escapeBypass {
+                            if s.heldEscape?.since == began { s.heldEscape = nil }
+                        } else if s.held?.since == began {
+                            s.held = nil
+                        }
                     }
-                    if now() > givesUp { NSLog("%@", "PokiInProcess: \(key) answered after \(Int(((now() - began) * 1000).rounded())) ms, after its caller gave up") }
+                    if now() > waitUntil { NSLog("%@", "PokiInProcess: \(key) answered after \(Int(((now() - began) * 1000).rounded())) ms, after its caller gave up") }
                     done.signal()
                 }
-                let inTime = done.wait(timeout: .now() + max(0, givesUp - now())) == .success
+                let inTime = done.wait(timeout: .now() + max(0, waitUntil - now())) == .success
                 let held: Bool = state.update { s in
                     if !picture, s.inFlight?.since == began { s.inFlight = nil }
                     guard !inTime, out.value == nil else { return false }
-                    if picture { s.heldPicture = (key, began) } else { s.held = (key, began) }
+                    if picture {
+                        s.heldPicture = (key, began)
+                    } else if escapeBypass {
+                        s.heldEscape = (key, began)
+                    } else {
+                        s.held = (key, began)
+                    }
                     return true
                 }
                 // One line per request in the system log (PokiInProcess), with its wait in the queue and
@@ -170,7 +282,15 @@ public final class LocalRunner: HTTPTransport, @unchecked Sendable {
                     return
                 }
                 if waited > 5 || took > 5 { NSLog("%@", "PokiInProcess timing: \(key) \(took) ms\(waited > 5 ? " (queued \(waited) ms)" : "")") }
-                continuation.resume(returning: out.value ?? Self.refused("no answer"))
+                if let answer = out.value {
+                    continuation.resume(with: answer)
+                } else {
+                    do {
+                        continuation.resume(returning: try onRefused("no answer"))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
             }
         }
     }

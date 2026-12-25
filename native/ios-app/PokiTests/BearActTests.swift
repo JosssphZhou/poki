@@ -4,6 +4,36 @@ import RealityKit
 
 /// The bear's acts for Poki's states: every state was a flat picture over the bear but ready and at work.
 final class BearActTests: XCTestCase {
+    @MainActor
+    func testRemovingPartiallyFadedHeadwearDoesNotIncreaseOpacity() async throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "BearOutfit-beanie", withExtension: "usdz"))
+        let template = try await Entity(contentsOf: url)
+        func jointNames(in entity: Entity) -> [String]? {
+            if let model = entity as? ModelEntity, !model.jointNames.isEmpty {
+                return model.jointNames
+            }
+            return entity.children.lazy.compactMap { jointNames(in: $0) }.first
+        }
+        let names = try XCTUnwrap(jointNames(in: template))
+        let dressing = BearDressing(names: names, light: nil)
+        let joints = Array(repeating: Transform(), count: names.count)
+        var selection = BearOutfitSelection.bare
+        selection.headwear = .winterKnit
+        XCTAssertTrue(dressing.wear(.init(selection: selection, headwear: template),
+                                    colors: .init(), motion: .fade, now: 1))
+        _ = dressing.update(joints, at: 1.05)
+        let piece = try XCTUnwrap(dressing.root.children.first)
+        let before = try XCTUnwrap(piece.components[OpacityComponent.self]).opacity
+        XCTAssertEqual(before, 1.0 / 3.0, accuracy: 0.001)
+
+        XCTAssertTrue(dressing.wear(.init(), colors: .init(), motion: .fade, now: 1.05))
+        _ = dressing.update(joints, at: 1.05)
+        let after = try XCTUnwrap(piece.components[OpacityComponent.self]).opacity
+        XCTAssertEqual(after, before, accuracy: 0.001)
+        _ = dressing.update(joints, at: 1.25)
+        XCTAssertTrue(dressing.root.children.isEmpty)
+    }
+
     /// Every state is played by the bear itself, each with its own stance.
     func testEveryStateIsPlayedByTheBear() {
         for mood in PokiMood.allCases { XCTAssertTrue(mood.modelled, "\(mood)") }

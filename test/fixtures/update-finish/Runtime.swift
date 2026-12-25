@@ -69,6 +69,8 @@ final class AppLog {
 }
 enum AppFiles { static let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
 enum LoopbackMonitor { static let needsWiFi = "Connect to Wi-Fi." }
+// The standalone update test does not perform local-connection recovery.
+enum LoopbackRecovery { static let retryHelp = "Retry the local connection." }
 enum SignerBridge {
     nonisolated(unsafe) static var fails = false
     @MainActor static var holdsInstall = false

@@ -127,6 +127,7 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
     /// Silent audio could not hold Poki up (it would be suspended): location stands in until it can.
     private(set) var audioLost = false
     private var interruption: NSObjectProtocol?
+    private var audioRecovery: Task<Void, Never>?
 
     private func startAudio() {
         do { try audio.start(); setAudioLost(false) } catch { setAudioLost(true) }
@@ -158,29 +159,75 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
             Task { @MainActor in
                 guard let self, self.isOn, !self.audioPaused else { return }
                 switch type {
-                case .began: self.setAudioLost(true)
+                case .began:
+                    self.audioRecovery?.cancel()
+                    self.setAudioLost(true)
                 case .ended:
                     // KeepAlive restarts its engine on its own; check a moment later.
-                    try? await Task.sleep(for: .seconds(1))
-                    if self.audio.isOn { self.setAudioLost(false) } else { self.audio.stop(); self.startAudio() }
+                    self.scheduleAudioRecovery { [weak self] in
+                        guard let self else { return }
+                        if self.audio.isOn { self.setAudioLost(false) } else { self.audio.stop(); self.startAudio() }
+                    }
                 @unknown default: break
                 }
             }
         }
     }
 
-    /// A voice conversation needs the audio session for the microphone; the voice-chat session keeps
-    /// Poki running meanwhile. The silent audio comes back when it ends, if Poki is still on.
-    /// While a voice conversation holds the audio session (it keeps Poki running itself).
-    private var audioPaused = false
-    func pauseAudio() { audioPaused = true; audio.stop() }
+    @discardableResult
+    func scheduleAudioRecovery(
+        wait: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .seconds(1)) },
+        recover: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never> {
+        audioRecovery?.cancel()
+        let task = Task { @MainActor [weak self] in
+            await wait()
+            guard !Task.isCancelled, let self, !self.audioPaused else { return }
+            recover()
+        }
+        audioRecovery = task
+        return task
+    }
+
+    // AppIntents checks the shared audio session when an AudioRecordingIntent returns. Releasing
+    // the microphone must not reactivate silent playback while that intent is still unwinding.
+    private var recordingIntents = 0
+    private var microphoneHeld = false
+    private var audioPaused: Bool {
+        microphoneHeld || recordingIntents > 0 || PokiEntry.shared.awaitingTalkRecovery
+    }
+
+    func beginRecordingIntent() {
+        recordingIntents += 1
+        suspendPlayback()
+    }
+
+    func endRecordingIntent() {
+        recordingIntents -= 1
+        // If the talk ended, the next session/history ensure() can restore playback.
+        // A continuing recording releases its own hold through resumeAudio().
+    }
+
+    func pauseAudio() {
+        microphoneHeld = true
+        suspendPlayback()
+    }
+
+    private func suspendPlayback() {
+        audioRecovery?.cancel()
+        audioRecovery = nil
+        audio.stop()
+    }
+
     func resumeAudio() {
-        audioPaused = false
-        guard isOn else { return }
+        microphoneHeld = false
+        guard isOn, !audioPaused else { return }
         startAudio()
     }
 
     private func finish() {
+        audioRecovery?.cancel()
+        audioRecovery = nil
         guard isOn else { return }
         isOn = false
         watchMoves(false)

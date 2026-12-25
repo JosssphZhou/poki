@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// What the user has done in setup, kept across launches.
 struct SetupState: Codable, Equatable {
@@ -49,6 +50,15 @@ struct SetupState: Codable, Equatable {
 enum SetupVault {
     private static let pairingAccount = "setup.pairing"
     private static let setupAccount = "setup.state"
+    private static let ioQueue = DispatchQueue(label: "nz.zheha.poki.setup-vault", qos: .utility)
+
+    private struct MirrorStamp: Equatable {
+        let service: String
+        let path: String
+        let size: UInt64
+        let modified: Date?
+    }
+    private static let lastMirrored = OSAllocatedUnfairLock<MirrorStamp?>(initialState: nil)
 
     static func storeSetup(_ data: Data, storage: PokiStorage = .live) { try? Keychain.write(data, account: setupAccount, storage: storage) }
     static func readSetup(storage: PokiStorage = .live) -> Data? { try? Keychain.read(setupAccount, storage: storage) }
@@ -67,14 +77,46 @@ enum SetupVault {
         } catch { return false }
     }
 
-    /// A pairing file put in the container from outside (Poki Setup on a computer writes it there
-    /// over house_arrest) is mirrored too, so it survives a reinstall like one Poki took itself.
-    static func mirrorPairingFromContainer(storage: PokiStorage = .live) {
-        guard let data = try? Data(contentsOf: storage.pairingFileURL), !data.isEmpty else { return }
-        if (try? Keychain.read(pairingAccount, storage: storage)) != data { storePairing(data, storage: storage) }
+    /// Background variant used at app launch so Keychain and disk I/O never block the main thread.
+    static func restorePairingIfMissingInBackground(storage: PokiStorage = .live, onRestored: @escaping @MainActor () -> Void) {
+        ioQueue.async {
+            guard restorePairingIfMissing(storage: storage) else { return }
+            Task { @MainActor in onRestored() }
+        }
     }
 
-    static func forget(storage: PokiStorage = .live) { Keychain.delete(pairingAccount, storage: storage); Keychain.delete(setupAccount, storage: storage) }
+    /// A pairing file put in the container from outside (Poki Setup on a computer writes it there
+    /// over house_arrest) is mirrored too, so it survives a reinstall like one Poki took itself.
+    @discardableResult
+    static func mirrorPairingFromContainer(storage: PokiStorage = .live) -> Bool {
+        guard let data = try? Data(contentsOf: storage.pairingFileURL), !data.isEmpty else { return false }
+        if (try? Keychain.read(pairingAccount, storage: storage)) != data {
+            do { try Keychain.write(data, account: pairingAccount, storage: storage) }
+            catch { return false }
+        }
+        return true
+    }
+
+    /// Off-main mirroring that skips Keychain I/O when the pairing file's metadata is unchanged.
+    static func mirrorPairingFromContainerInBackground(storage: PokiStorage = .live) {
+        ioQueue.async {
+            let file = storage.pairingFileURL
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+                  let size = (attrs[.size] as? NSNumber)?.uint64Value, size > 0 else { return }
+            let stamp = MirrorStamp(service: storage.keychainService, path: file.path, size: size,
+                                    modified: attrs[.modificationDate] as? Date)
+            if lastMirrored.withLock({ $0 == stamp }) { return }
+            if mirrorPairingFromContainer(storage: storage) {
+                lastMirrored.withLock { $0 = stamp }
+            }
+        }
+    }
+
+    static func forget(storage: PokiStorage = .live) {
+        lastMirrored.withLock { $0 = nil }
+        Keychain.delete(pairingAccount, storage: storage)
+        Keychain.delete(setupAccount, storage: storage)
+    }
 }
 
 enum AppFiles {
@@ -105,9 +147,13 @@ enum SetupStep: String, CaseIterable, Identifiable {
 
     /// The steps this launch shows: the in-process path has no Poki Runner to install.
     /// Poki automates the phone itself (ESP-152): step text names Poki, not Poki Runner.
-    static var inProcess: Bool { AutomationPath.current == .inProcess }
+    static var inProcess: Bool { ComputerPreparation.enabled || AutomationPath.current == .inProcess }
 
-    static var shown: [SetupStep] { AutomationPath.current == .inProcess ? allCases.filter { $0 != .runner } : Array(allCases) }
+    static let prepared: [SetupStep] = [.developerMode, .automation, .background]
+
+    static var shown: [SetupStep] {
+        AutomationPath.current == .inProcess ? allCases.filter { $0 != .runner } : Array(allCases)
+    }
 
     /// Pairing on the phone itself (Settings > Privacy & Security > Developer Mode > Pair) exists from
     /// iOS 27. Earlier versions get their pairing file from a computer (Poki Setup), by AirDrop, a

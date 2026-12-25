@@ -65,15 +65,16 @@ final class ModelSessionMetadataTests: XCTestCase {
         let backupBase = "http://127.0.0.1:\(backup.port)/v1"
         let client = CustomEndpointClient(primary: originalBase, backups: [backupBase],
                                           conversationSessionID: "own-saved-chat")
-        var request = URLRequest(url: try XCTUnwrap(URL(string: originalBase + "/chat/completions")))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        request.setValue("stale-other-chat", forHTTPHeaderField: "x-opencode-session")
-        request.setValue("Poki", forHTTPHeaderField: "x-opencode-client")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": "fixture", "messages": [["role": "user", "content": "Hello"]], "stream": true
-        ])
+        let request = try TestJSON.makePOSTRequest(
+            originalBase + "/chat/completions",
+            headers: [
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+                "x-opencode-session": "stale-other-chat",
+                "x-opencode-client": "Poki",
+            ],
+            json: ["model": "fixture", "messages": [["role": "user", "content": "Hello"]], "stream": true]
+        )
 
         let response = try await client.send(request)
         XCTAssertEqual(response.statusCode, 200)
@@ -88,36 +89,30 @@ final class ModelSessionMetadataTests: XCTestCase {
     /// Actual URLSession retry: a generic primary does not attach OpenCode
     /// metadata, but the OpenCode backup must receive this chat's own ID.
     func testActualGenericPrimaryToOpenCodeBackupReceivesOwnerHeader() async throws {
-        ModelServerStub.clear()
-        URLProtocol.registerClass(ModelServerStub.self)
-        defer {
-            URLProtocol.unregisterClass(ModelServerStub.self)
-            ModelServerStub.clear()
-        }
-        ModelServerStub.responder = { request, _ in
+        try await ModelServerStub.withStub(responder: { request, _ in
             if request.url?.host() == "model-server.test" {
                 return (503, "application/json", #"{"error":"unavailable"}"#)
             }
             return (200, "text/event-stream", FakeCompletions.text("Backup OK"))
+        }) {
+            let client = CustomEndpointClient(
+                primary: "https://model-server.test/v1",
+                backups: ["https://opencode.ai/v1"],
+                conversationSessionID: "saved-owner-4242"
+            )
+            let request = try TestJSON.makePOSTRequest(
+                "https://model-server.test/v1/chat/completions",
+                headers: ["Content-Type": "application/json"],
+                json: ["model": "fixture", "messages": [["role": "user", "content": "Hello"]], "stream": true]
+            )
+            let response = try await client.send(request)
+            XCTAssertEqual(response.statusCode, 200)
+            let requests = ModelServerStub.requests
+            XCTAssertEqual(requests.map { $0.url?.host() }, ["model-server.test", "opencode.ai"])
+            XCTAssertNil(requests.first?.headers["x-opencode-session"])
+            XCTAssertEqual(requests.last?.headers["x-opencode-session"], "saved-owner-4242")
+            XCTAssertEqual(requests.last?.headers["x-opencode-client"], "Poki")
         }
-        let client = CustomEndpointClient(
-            primary: "https://model-server.test/v1",
-            backups: ["https://opencode.ai/v1"],
-            conversationSessionID: "saved-owner-4242"
-        )
-        var request = URLRequest(url: try XCTUnwrap(URL(string: "https://model-server.test/v1/chat/completions")))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": "fixture", "messages": [["role": "user", "content": "Hello"]], "stream": true
-        ])
-        let response = try await client.send(request)
-        XCTAssertEqual(response.statusCode, 200)
-        let requests = ModelServerStub.requests
-        XCTAssertEqual(requests.map { $0.url?.host() }, ["model-server.test", "opencode.ai"])
-        XCTAssertNil(requests.first?.headers["x-opencode-session"])
-        XCTAssertEqual(requests.last?.headers["x-opencode-session"], "saved-owner-4242")
-        XCTAssertEqual(requests.last?.headers["x-opencode-client"], "Poki")
     }
 
     func testRequestIdentityUsesTheRealPokiProductName() {
@@ -231,19 +226,11 @@ final class ModelSessionMetadataTests: XCTestCase {
         let keys = ["chat.provider", "chat.customURL", "chat.customModel", "pokiChat",
                     CustomProviders.storeKey, CustomProviders.selectedKey, "chat.model.custom", "models.enabled.custom",
                     ApprovalClassifier.modeKey, ApprovalClassifier.levelKey]
-        let original = keys.map { ($0, UserDefaults.standard.object(forKey: $0)) }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let suite = "ModelSessionMetadataTests-" + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        ModelServerStub.clear()
-        URLProtocol.registerClass(ModelServerStub.self)
+        let snapshot = DefaultsSnapshot(keys: keys)
+        let env = try IsolatedDefaultsSuite(prefix: "ModelSessionMetadataTests", withFolder: true)
         defer {
-            URLProtocol.unregisterClass(ModelServerStub.self)
-            ModelServerStub.clear()
-            for (key, value) in original { UserDefaults.standard.set(value, forKey: key) }
-            try? FileManager.default.removeItem(at: folder)
-            defaults.removePersistentDomain(forName: suite)
+            snapshot.restore()
+            env.tearDown()
         }
         UserDefaults.standard.removeObject(forKey: "pokiChat")
         UserDefaults.standard.set(ApprovalClassifier.Mode.confirm.rawValue, forKey: ApprovalClassifier.modeKey)
@@ -256,12 +243,13 @@ final class ModelSessionMetadataTests: XCTestCase {
         ModelKeys.selectedModel = CustomProviders.choiceID(provider.id, provider.model)
         // Exactly the configured custom model is sent through URLSession. This host is
         // intercepted in-process; no external OpenCode request or real credential is used.
-        ModelServerStub.responder = { _, _ in
+        try await ModelServerStub.withStub(responder: { _, _ in
             (200, "text/event-stream", FakeCompletions.text("Fixture answer."))
+        }) {
+            let app = TestAppFactory.makeApp()
+            app.inProcessReadyForProbe()
+            try await body(app, SessionStore(folder: try XCTUnwrap(env.folder), defaults: env.defaults))
         }
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
-        app.inProcessReadyForProbe()
-        try await body(app, SessionStore(folder: folder, defaults: defaults))
     }
 
     private func actualChatRequests(containing marker: String) -> [ModelServerStub.Sent] {
@@ -290,7 +278,7 @@ final class ModelSessionMetadataTests: XCTestCase {
             XCTAssertEqual(self.actualChatRequests(containing: "First synthetic request.").last?.headers["x-opencode-session"], firstID)
 
             let persisted = try XCTUnwrap(store.session(firstID))
-            let roundTrip = try JSONDecoder().decode(SavedSession.self, from: JSONEncoder().encode(persisted))
+            let roundTrip = try TestJSON.roundTrip(persisted)
             chat.newConversation()
             XCTAssertNotEqual(chat.sessionID, firstID)
             chat.restore(roundTrip)

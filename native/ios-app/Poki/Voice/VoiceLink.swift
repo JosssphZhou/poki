@@ -9,7 +9,14 @@ protocol VoiceConnection: AnyObject, Sendable {
     @MainActor func startOpeningCapture(session: Int) throws -> OpeningVoiceCapture?
     @MainActor func useOpeningCapture(_ capture: OpeningVoiceCapture?)
     @MainActor func ensureOpeningCaptureRunning(_ capture: OpeningVoiceCapture) -> Bool
+    @MainActor func startSocketOpeningCapture(session: Int) throws -> SocketOpeningAudio?
+    @MainActor func useSocketOpeningCapture(_ capture: SocketOpeningAudio?)
+    @MainActor func ensureSocketOpeningCaptureRunning(_ capture: SocketOpeningAudio) -> Bool
     func hasRemoteSpeech() async -> Bool
+    func remoteSpeechSample() async -> RemoteSpeechSample
+    @MainActor func releaseAudioCapture()
+    var maxDataChannelMessageBytes: Int? { get }
+    var screenImageBase64Limit: Int { get }
     @discardableResult func send(_ event: [String: Any]) -> Bool
     func setRemoteVolume(_ value: Double)
     @MainActor func diagnose(_ write: @escaping @MainActor (String) -> Void)
@@ -21,7 +28,16 @@ extension VoiceConnection {
     func startOpeningCapture(session: Int) throws -> OpeningVoiceCapture? { nil }
     func useOpeningCapture(_ capture: OpeningVoiceCapture?) {}
     @MainActor func ensureOpeningCaptureRunning(_ capture: OpeningVoiceCapture) -> Bool { capture.audio.ensureRunning() }
+    func startSocketOpeningCapture(session: Int) throws -> SocketOpeningAudio? { nil }
+    func useSocketOpeningCapture(_ capture: SocketOpeningAudio?) {}
+    @MainActor func ensureSocketOpeningCaptureRunning(_ capture: SocketOpeningAudio) -> Bool { capture.ensureRunning() }
     func hasRemoteSpeech() async -> Bool { false }
+    func remoteSpeechSample() async -> RemoteSpeechSample {
+        await hasRemoteSpeech() ? .active(freshMedia: true) : .quiet
+    }
+    @MainActor func releaseAudioCapture() {}
+    var maxDataChannelMessageBytes: Int? { nil }
+    var screenImageBase64Limit: Int { VoiceScreen.base64Limit(forMaxMessageBytes: maxDataChannelMessageBytes) }
 }
 
 /// The microphone and speaker are WebRTC tracks. The `oai-events` data channel carries JSON events.
@@ -42,13 +58,17 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     }()
     /// The second try: the same, but WebRTC leaves VPN interfaces out. A loopback VPN or a proxy app
     /// that drops UDP otherwise takes the voice packets, and the connection never opens.
-    private static let directFactory: RTCPeerConnectionFactory = {
-        _ = factory // the audio session configuration above, set once
-        let direct = RTCPeerConnectionFactory()
+    private static func directFactoryOptions() -> RTCPeerConnectionFactoryOptions {
         let options = RTCPeerConnectionFactoryOptions()
         options.ignoreVPNNetworkAdapter = true
         options.ignoreLoopbackNetworkAdapter = true
-        direct.setOptions(options)
+        return options
+    }
+
+    private static let directFactory: RTCPeerConnectionFactory = {
+        _ = factory // the audio session configuration above, set once
+        let direct = RTCPeerConnectionFactory()
+        direct.setOptions(directFactoryOptions())
         return direct
     }()
     #if DEBUG
@@ -61,17 +81,39 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     private let onClosed: @MainActor (String) -> Void
     private var peer: RTCPeerConnection?
     private var channel: RTCDataChannel?
+    @MainActor private var localAudioTrack: RTCAudioTrack?
+    @MainActor private var localAudioSender: RTCRtpSender?
     @MainActor private var holdsAudioSession = false
     @MainActor private var openingCapture: OpeningVoiceCapture?
     @MainActor private var diagnostics: (@MainActor (String) -> Void)?
     /// WebRTC calls the delegate methods on its own threads and the app calls in from the main actor,
-    /// so these three are only touched under `lock`.
+    /// so these fields are only touched under `lock`.
+    static let defaultMaxMessageBytes = 65_536
+    private static let statsTimeout: Duration = .seconds(1)
+
     private let lock = NSLock()
     private var remoteAudio: RTCAudioTrack?
+    private var remoteAudioTracker = RemoteAudioPlaybackTracker()
+    private var statsGeneration: UInt64 = 0
+    private var pendingStatsContinuations: [UUID: CheckedContinuation<RemoteSpeechSample, Never>] = [:]
     private var volume = 1.0
     private var closing = false
+    private var audioReleased = false
     /// Until the connection is open, a failure is connect's to report (it may try again), not a loss.
     private var opened = false
+    private var negotiatedMaxMessageBytes: Int?
+
+    var maxDataChannelMessageBytes: Int? {
+        lock.withLock { negotiatedMaxMessageBytes }
+    }
+
+    static func parseMaxMessageSize(in sdp: String) -> Int? {
+        guard let range = sdp.range(of: #"a=max-message-size:\d+"#, options: .regularExpression),
+              let value = Int(sdp[range].dropFirst(19)), value > 0 else {
+            return nil
+        }
+        return value
+    }
 
     init(onEvent: @escaping @MainActor ([String: Any]) -> Void, onClosed: @escaping @MainActor (String) -> Void) {
         self.onEvent = onEvent
@@ -91,23 +133,45 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
                 AppLog.shared.add("voice", "RTCAudioSession configuration fallback: \(error.localizedDescription)")
                 try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
             }
-            try session.setActive(true)
-            try? session.setPreferredInputNumberOfChannels(1)
-            return
         }
         try session.setActive(true)
+        if configure { try? session.setPreferredInputNumberOfChannels(1) }
+    }
+
+    @MainActor
+    static func deactivateAudioSessionIfActive() throws {
+        let session = RTCAudioSession.sharedInstance()
+        guard session.isActive else { return }
+        AppLog.shared.add("voice", "releasing lingering WebRTC audio session before switching audio capture")
+        var failed = false
+        deactivateAudioSession { failed = true }
+        guard !failed, !session.isActive else { throw VoiceSocketFailure.microphone }
     }
 
     @MainActor
     static func deactivateAudioSession(onFailure: (() -> Void)? = nil) {
         let session = RTCAudioSession.sharedInstance()
+        var rtcFailed = false
+        var rtcStillActive = false
         session.lockForConfiguration()
-        defer { session.unlockForConfiguration() }
         do {
             try session.setActive(false)
         } catch {
+            rtcFailed = true
             onFailure?()
             AppLog.shared.add("voice", "could not deactivate the realtime audio session: \(error.localizedDescription)")
+        }
+        rtcStillActive = session.isActive
+        session.unlockForConfiguration()
+
+        // When RTCAudioSession is no longer active (or its balanced deactivation failed/was skipped
+        // after an external interruption), explicitly notify other audio apps to resume playback.
+        guard !rtcStillActive || rtcFailed else { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            VoiceAudioSessionLog.logSessionDeactivated(source: "voice-link", notifyOthers: true)
+        } catch {
+            VoiceAudioSessionLog.logSessionDeactivated(source: "voice-link", notifyOthers: true, error: error)
         }
     }
 
@@ -147,15 +211,17 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
 
     @MainActor
     func connectLive(microphone: Bool, direct: Bool, exchange: (String) async throws -> String) async throws {
+        func ensureNotYieldedOrClosed() throws {
+            let blocked = lock.withLock { closing || audioReleased }
+            guard !blocked, openingCapture?.audio.isYieldedToExternalAudio != true else {
+                throw CancellationError()
+            }
+        }
+        try ensureNotYieldedOrClosed()
         let factory: RTCPeerConnectionFactory
         if let openingCapture {
             factory = openingCapture.factory
-            if direct {
-                let options = RTCPeerConnectionFactoryOptions()
-                options.ignoreVPNNetworkAdapter = true
-                options.ignoreLoopbackNetworkAdapter = true
-                factory.setOptions(options)
-            }
+            if direct { factory.setOptions(Self.directFactoryOptions()) }
         } else {
         #if DEBUG
             factory = !microphone ? Self.silentFactory : direct ? Self.directFactory : Self.factory
@@ -173,11 +239,15 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         guard let peer = factory.peerConnection(with: config, constraints: constraints, delegate: self) else { throw VoiceError.noWebRTC }
         self.peer = peer
         if microphone {
-            let needsConfiguration = openingCapture == nil || !RTCAudioSession.sharedInstance().isActive
-            try Self.activateAudioSession(configure: needsConfiguration)
-            holdsAudioSession = true
+            try ensureNotYieldedOrClosed()
+            // The opening audio unit keeps the session active across connection attempts.
+            if openingCapture?.audio.activeAudioUnitGeneration == nil || !RTCAudioSession.sharedInstance().isActive {
+                try Self.activateAudioSession(configure: true)
+                holdsAudioSession = true
+            }
             let mic = factory.audioTrack(with: factory.audioSource(with: constraints), trackId: "poki-mic")
-            peer.add(mic, streamIds: ["poki-voice"])
+            localAudioTrack = mic
+            localAudioSender = peer.add(mic, streamIds: ["poki-voice"])
             diagnostics?("microphone track enabled; \(Self.audioSession())")
         } else {
             let receiveOnly = RTCRtpTransceiverInit()
@@ -188,40 +258,110 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         channel?.delegate = self
         self.channel = channel
 
+        func runPeerStep(_ start: (@escaping @Sendable (Error?) -> Void) -> Void) async throws {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                start { error in if let error { done.resume(throwing: error) } else { done.resume() } }
+            }
+        }
         let offer: RTCSessionDescription = try await withCheckedThrowingContinuation { done in
             peer.offer(for: constraints) { sdp, error in
                 if let sdp { done.resume(returning: sdp) } else { done.resume(throwing: error ?? VoiceError.noOffer) }
             }
         }
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            peer.setLocalDescription(offer) { error in if let error { done.resume(throwing: error) } else { done.resume() } }
-        }
+        try ensureNotYieldedOrClosed()
+        try await runPeerStep { peer.setLocalDescription(offer, completionHandler: $0) }
         let answer = try await exchange(offer.sdp)
+        try ensureNotYieldedOrClosed()
         // The largest event the data channel takes (64 KiB when the answer names none): a screenshot must fit.
-        let size = answer.range(of: #"a=max-message-size:\d+"#, options: .regularExpression).map { answer[$0].dropFirst(19) } ?? "none named"
+        let parsedSize = Self.parseMaxMessageSize(in: answer)
+        lock.withLock { negotiatedMaxMessageBytes = parsedSize }
+        let size = parsedSize.map(String.init) ?? "none named"
         await MainActor.run { AppLog.shared.add("voice", "data channel max-message-size: \(size)") }
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer)) { error in if let error { done.resume(throwing: error) } else { done.resume() } }
-        }
+        try await runPeerStep { peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer), completionHandler: $0) }
         let deadline = Date().addingTimeInterval(12)
         while channel?.readyState != .open {
+            try ensureNotYieldedOrClosed()
             if Date() > deadline || peer.connectionState == .failed { throw VoiceError.noPath(Self.describe(peer.iceConnectionState)) }
             try await Task.sleep(for: .milliseconds(20))
         }
+        try ensureNotYieldedOrClosed()
         lock.withLock { opened = true }
         if microphone { diagnoseCapture() }
     }
 
     func hasRemoteSpeech() async -> Bool {
-        guard let peer else { return false }
-        return await withCheckedContinuation { done in
-            peer.statistics { report in
-                done.resume(returning: report.statistics.values.contains { stat in
-                    stat.type == "inbound-rtp" && (stat.values["kind"] as? String) == "audio"
-                        && (stat.values["audioLevel"] as? Double ?? 0) > 0.005
-                })
-            }
+        if case .active = await remoteSpeechSample() { return true }
+        return false
+    }
+
+    func remoteSpeechSample() async -> RemoteSpeechSample {
+        let activePeerAndGeneration: (peer: RTCPeerConnection, generation: UInt64)? = lock.withLock {
+            guard !closing, let peer else { return nil }
+            return (peer, statsGeneration)
         }
+        guard let (activePeer, expectedGeneration) = activePeerAndGeneration else { return .quiet }
+        return await remoteSpeechSample(generation: expectedGeneration, timeout: Self.statsTimeout) { receive in
+            activePeer.statistics { receive(RemoteAudioStatsSample.from(report: $0)) }
+        }
+    }
+
+    func remoteSpeechSample(
+        generation: UInt64,
+        timeout: Duration,
+        collect: (@escaping (RemoteAudioStatsSample?) -> Void) -> Void
+    ) async -> RemoteSpeechSample {
+        let requestID = UUID()
+        let deadline = ContinuousClock.now + timeout
+        let timeoutTask = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            self?.resolvePendingStats(id: requestID, sample: .quiet)
+        }
+        defer { timeoutTask.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (done: CheckedContinuation<RemoteSpeechSample, Never>) in
+                let registered: Bool = lock.withLock {
+                    guard !closing, statsGeneration == generation,
+                          !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+                    pendingStatsContinuations[requestID] = done
+                    return true
+                }
+                guard registered else {
+                    done.resume(returning: .quiet)
+                    return
+                }
+                collect { [weak self] sample in
+                    guard let self else { return }
+                    let completion: (CheckedContinuation<RemoteSpeechSample, Never>, RemoteSpeechSample)? = self.lock.withLock {
+                        guard !self.closing, self.statsGeneration == generation,
+                              let pending = self.pendingStatsContinuations.removeValue(forKey: requestID) else {
+                            return nil
+                        }
+                        let result: RemoteSpeechSample = ContinuousClock.now < deadline
+                            ? self.remoteAudioTracker.evaluate(sample, at: ProcessInfo.processInfo.systemUptime)
+                            : .quiet
+                        return (pending, result)
+                    }
+                    if let (pending, result) = completion {
+                        pending.resume(returning: result)
+                    }
+                }
+            }
+        } onCancel: { [weak self] in
+            self?.resolvePendingStats(id: requestID, sample: .quiet)
+        }
+    }
+
+    private func resolvePendingStats(id: UUID, sample: RemoteSpeechSample) {
+        let continuation = lock.withLock { pendingStatsContinuations.removeValue(forKey: id) }
+        continuation?.resume(returning: sample)
+    }
+
+    private func cancelPendingStatsLocked() -> [CheckedContinuation<RemoteSpeechSample, Never>] {
+        statsGeneration += 1
+        remoteAudioTracker.reset()
+        let pending = Array(pendingStatsContinuations.values)
+        pendingStatsContinuations.removeAll()
+        return pending
     }
 
     private static func describe(_ state: RTCIceConnectionState) -> String {
@@ -274,6 +414,13 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     @discardableResult
     func send(_ event: [String: Any]) -> Bool {
         guard let channel, channel.readyState == .open, let data = try? JSONSerialization.data(withJSONObject: event) else { return false }
+        let limit = lock.withLock { negotiatedMaxMessageBytes } ?? Self.defaultMaxMessageBytes
+        if data.count > limit {
+            let type = event["type"] as? String ?? "event"
+            let size = data.count
+            Task { @MainActor in AppLog.shared.add("voice", "data channel refused \(type): \(size) bytes exceeds limit \(limit)") }
+            return false
+        }
         return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
     }
 
@@ -287,12 +434,55 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     }
 
     @MainActor
+    func releaseAudioCapture() {
+        localAudioTrack?.isEnabled = false
+        if let peer, let sender = localAudioSender {
+            _ = peer.removeTrack(sender)
+        }
+        localAudioSender = nil
+        localAudioTrack = nil
+        let pendingStats: [CheckedContinuation<RemoteSpeechSample, Never>] = lock.withLock {
+            audioReleased = true
+            remoteAudio?.isEnabled = false
+            remoteAudio?.source.volume = 0
+            return cancelPendingStatsLocked()
+        }
+        for continuation in pendingStats {
+            continuation.resume(returning: .quiet)
+        }
+        guard holdsAudioSession else { return }
+        holdsAudioSession = false
+        diagnostics?("microphone track closed")
+        Self.deactivateAudioSession { [weak self] in
+            self?.diagnostics?("audio session release failed")
+        }
+    }
+
+    @MainActor
     func close() {
-        lock.withLock { closing = true }
+        let pendingStats: [CheckedContinuation<RemoteSpeechSample, Never>] = lock.withLock {
+            closing = true
+            audioReleased = true
+            negotiatedMaxMessageBytes = nil
+            remoteAudio?.isEnabled = false
+            remoteAudio?.source.volume = 0
+            remoteAudio = nil
+            return cancelPendingStatsLocked()
+        }
+        for continuation in pendingStats {
+            continuation.resume(returning: .quiet)
+        }
+        localAudioTrack?.isEnabled = false
+        if let peer, let sender = localAudioSender {
+            _ = peer.removeTrack(sender)
+        }
+        localAudioSender = nil
+        localAudioTrack = nil
         channel?.close()
         peer?.close()
         channel = nil
         peer = nil
+        openingCapture = nil
         // An interruption can make the session inactive before we give up our activation.
         guard holdsAudioSession else { return }
         holdsAudioSession = false

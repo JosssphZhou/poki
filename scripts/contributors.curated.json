@@ -481,14 +481,8 @@
     ]
   },
   "lunar-me": {
-    "status": "community",
-    "categories": [
-      "community"
-    ],
-    "summary": "Opened #141 to fix a repeated word in the keyboard doc; open and not merged.",
-    "basis": [
-      "#141"
-    ]
+    "status": "excluded",
+    "note": "The account and unmerged pull request #141 are no longer available."
   },
   "zerocodefast": {
     "status": "excluded",
