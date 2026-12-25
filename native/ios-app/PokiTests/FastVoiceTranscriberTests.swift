@@ -124,6 +124,34 @@ private final class MockFastVoiceSystemRecognizer: FastVoiceSystemRecognizerTran
     }
 }
 
+// A cancelled timer may still be fired explicitly to exercise late callbacks.
+// Drain every other sleeper at teardown, including on an early test failure.
+@MainActor
+private final class VoiceTestTimers {
+    private var timers: [(duration: Duration, continuation: CheckedContinuation<Void, Error>?)] = []
+    private var closed = false
+
+    var count: Int { timers.count }
+    subscript(index: Int) -> Duration { timers[index].duration }
+
+    func sleep(_ duration: Duration) async throws {
+        guard !closed else { throw CancellationError() }
+        try await withCheckedThrowingContinuation { timers.append((duration, $0)) }
+    }
+
+    func fire(_ index: Int) {
+        let continuation = timers[index].continuation
+        timers[index].continuation = nil
+        continuation?.resume()
+    }
+
+    func close() {
+        closed = true
+        for timer in timers { timer.continuation?.resume(throwing: CancellationError()) }
+        timers.removeAll()
+    }
+}
+
 final class FastVoiceTranscriberTests: XCTestCase {
     @MainActor
     func testSonioxNeverCarriesAnUnconfirmedPrefixAcrossAnEndpointOrStreamEnd() async throws {
@@ -629,26 +657,53 @@ final class FastVoiceTranscriberTests: XCTestCase {
     }
 
     @MainActor
+    func testTimerTeardownReleasesCancelledSleepAndRejectsLateRegistration() async throws {
+        let timers = VoiceTestTimers()
+        defer { timers.close() }
+        let released = expectation(description: "Cancelled timer released")
+        let sleeper = Task {
+            do {
+                try await timers.sleep(.seconds(3))
+                XCTFail("Unexpected timer fire")
+            } catch is CancellationError {
+                released.fulfill()
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+        try await waitUntilCondition { timers.count == 1 }
+        sleeper.cancel()
+        timers.close()
+        let rejected = expectation(description: "Late registration rejected")
+        Task {
+            do {
+                try await timers.sleep(.seconds(1))
+                XCTFail("A closed timer queue must reject new sleeps")
+            } catch is CancellationError {
+                rejected.fulfill()
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+        await fulfillment(of: [released, rejected], timeout: 2)
+    }
+
+    @MainActor
     func testSystemFallbackForwardsPCMResetsAutoEndpointOnSpeechAndWaitsForFinalUtterance() async throws {
         let recognizer = MockFastVoiceSystemRecognizer()
         var partials: [String] = []
         var finals: [String] = []
         var errors: [Error] = []
 
-        var scheduledSleeps: [(duration: Duration, continuation: CheckedContinuation<Void, Error>)] = []
+        let scheduledSleeps = VoiceTestTimers()
+        defer { scheduledSleeps.close() }
         let transcriber = FastVoiceTranscriber(
             apiKey: "   ",
             locale: Locale(identifier: "zh_CN"),
             systemSilenceDebounce: .milliseconds(650),
             systemFinalResultTimeout: .seconds(3),
             systemRecognizerFactory: { recognizer },
-            sleep: { duration in
-                try await withCheckedThrowingContinuation { continuation in
-                    Task { @MainActor in
-                        scheduledSleeps.append((duration, continuation))
-                    }
-                }
-            },
+            sleep: { try await scheduledSleeps.sleep($0) },
             onPartial: { partials.append($0) },
             onFinal: { finals.append($0) },
             onError: { errors.append($0) }
@@ -669,15 +724,15 @@ final class FastVoiceTranscriberTests: XCTestCase {
         // Partial "打开" arms silence debounce #1.
         recognizer.emitResult("打开", isFinal: false)
         try await waitUntilCondition { scheduledSleeps.count == 1 }
-        XCTAssertEqual(scheduledSleeps[0].duration, .milliseconds(650))
+        XCTAssertEqual(scheduledSleeps[0], .milliseconds(650))
 
         // Continued active speech audio MUST reset the auto-endpoint timer even without a new partial.
         transcriber.append(speechPCM)
         try await waitUntilCondition { scheduledSleeps.count == 2 }
-        XCTAssertEqual(scheduledSleeps[1].duration, .milliseconds(650))
+        XCTAssertEqual(scheduledSleeps[1], .milliseconds(650))
 
         // Firing the cancelled timer #1 must NOT stop audio or commit a partial.
-        scheduledSleeps[0].continuation.resume()
+        scheduledSleeps.fire(0)
         await Task.yield()
         XCTAssertEqual(recognizer.endAudioCount, 0)
         XCTAssertTrue(finals.isEmpty)
@@ -689,9 +744,9 @@ final class FastVoiceTranscriberTests: XCTestCase {
 
         // When active silence debounce #2 fires, auto-endpoint stops audio capture (endAudio)
         // and arms the final-result timeout, WITHOUT committing partial "打开" as final.
-        scheduledSleeps[1].continuation.resume()
+        scheduledSleeps.fire(1)
         try await waitUntilCondition { recognizer.endAudioCount == 1 && scheduledSleeps.count == 3 }
-        XCTAssertEqual(scheduledSleeps[2].duration, .seconds(3))
+        XCTAssertEqual(scheduledSleeps[2], .seconds(3))
         XCTAssertTrue(finals.isEmpty, "Auto-endpoint must wait for authoritative isFinal rather than committing a partial")
 
         // Authoritative final utterance arrives and commits exactly once.
@@ -712,20 +767,15 @@ final class FastVoiceTranscriberTests: XCTestCase {
         var finals: [String] = []
         var errors: [Error] = []
 
-        var scheduledSleeps: [(duration: Duration, continuation: CheckedContinuation<Void, Error>)] = []
+        let scheduledSleeps = VoiceTestTimers()
+        defer { scheduledSleeps.close() }
         let transcriber = FastVoiceTranscriber(
             apiKey: nil,
             locale: Locale(identifier: "zh_CN"),
             systemSilenceDebounce: .milliseconds(650),
             systemFinalResultTimeout: .seconds(3),
             systemRecognizerFactory: { recognizer },
-            sleep: { duration in
-                try await withCheckedThrowingContinuation { continuation in
-                    Task { @MainActor in
-                        scheduledSleeps.append((duration, continuation))
-                    }
-                }
-            },
+            sleep: { try await scheduledSleeps.sleep($0) },
             onPartial: { partials.append($0) },
             onFinal: { finals.append($0) },
             onError: { errors.append($0) }
@@ -742,7 +792,7 @@ final class FastVoiceTranscriberTests: XCTestCase {
         // Step 2: user manually stops listening. Must call endAudio() and wait, NEVER commit "打开".
         transcriber.finish()
         try await waitUntilCondition { recognizer.endAudioCount == 1 && scheduledSleeps.count == 2 }
-        XCTAssertEqual(scheduledSleeps[1].duration, .seconds(3))
+        XCTAssertEqual(scheduledSleeps[1], .seconds(3))
         XCTAssertTrue(finals.isEmpty, "Manual finish must not commit provisional partial '打开'")
 
         // Step 3: another non-final update after finish() updates preview only, still does not commit.
@@ -758,7 +808,7 @@ final class FastVoiceTranscriberTests: XCTestCase {
         // Step 5: late callbacks and late errors after final are discarded.
         recognizer.emitResult("迟到文本", isFinal: true)
         recognizer.emitError(NSError(domain: "test", code: 99))
-        scheduledSleeps[1].continuation.resume()
+        scheduledSleeps.fire(1)
         await Task.yield()
         XCTAssertEqual(finals, ["打开设置"])
         XCTAssertTrue(errors.isEmpty)
@@ -770,7 +820,8 @@ final class FastVoiceTranscriberTests: XCTestCase {
         let timeoutRecognizer = MockFastVoiceSystemRecognizer()
         var timeoutFinals: [String] = []
         var timeoutErrors: [Error] = []
-        var timeoutSleeps: [(duration: Duration, continuation: CheckedContinuation<Void, Error>)] = []
+        let timeoutSleeps = VoiceTestTimers()
+        defer { timeoutSleeps.close() }
 
         let timeoutTranscriber = FastVoiceTranscriber(
             apiKey: nil,
@@ -778,13 +829,7 @@ final class FastVoiceTranscriberTests: XCTestCase {
             systemSilenceDebounce: .milliseconds(650),
             systemFinalResultTimeout: .seconds(3),
             systemRecognizerFactory: { timeoutRecognizer },
-            sleep: { duration in
-                try await withCheckedThrowingContinuation { continuation in
-                    Task { @MainActor in
-                        timeoutSleeps.append((duration, continuation))
-                    }
-                }
-            },
+            sleep: { try await timeoutSleeps.sleep($0) },
             onPartial: { _ in },
             onFinal: { timeoutFinals.append($0) },
             onError: { timeoutErrors.append($0) }
@@ -797,7 +842,7 @@ final class FastVoiceTranscriberTests: XCTestCase {
         try await waitUntilCondition { timeoutSleeps.count == 2 && timeoutRecognizer.endAudioCount == 1 }
 
         // Final-result timeout expires without an authoritative isFinal.
-        timeoutSleeps[1].continuation.resume()
+        timeoutSleeps.fire(1)
         try await waitUntilCondition { timeoutErrors.count == 1 }
         XCTAssertTrue(timeoutFinals.isEmpty, "Timeout must never execute provisional partial transcript")
         XCTAssertEqual(timeoutErrors.first as? FastVoiceTranscriberError, .finalResultTimedOut)
@@ -1125,7 +1170,7 @@ final class FastVoiceTranscriberTests: XCTestCase {
         while !condition() {
             if ContinuousClock.now >= deadline {
                 XCTFail("Timed out waiting for test condition")
-                return
+                throw CancellationError()
             }
             await Task.yield()
         }
