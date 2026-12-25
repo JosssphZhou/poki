@@ -72,6 +72,23 @@ final class MentionSearchTests: XCTestCase {
         XCTAssertNil(MentionSearch.query(before: "mail@No", pendingStart: nil))
     }
 
+    func testEmailDomainsStayPlainWhileTyping() {
+        let saved = ConnectorCapsules.current
+        defer { ConnectorCapsules.set(saved) }
+        ConnectorCapsules.set([AppCapsule(id: ConnectorCapsules.prefix + "notion", names: ["@Notion"])])
+        XCTAssertNil(MentionSearch.query(before: "person@Sla", pendingStart: nil))
+        XCTAssertNil(MentionSearch.query(before: "person@tao", pendingStart: 7))
+        XCTAssertNil(MentionSearch.query(before: "person@sub.Sla", pendingStart: nil))
+        let address = "📩 person+work@Notion.so, person@Slack.com, Slack@example.org"
+        XCTAssertEqual(CapsuleText.segments(address), [.text(address)])
+        XCTAssertEqual(MentionSearch.query(before: "ask @tao", pendingStart: 5)?.start, 4)
+        XCTAssertEqual(MentionSearch.query(before: "person@Slack.com Sla", pendingStart: nil)?.text, "Sla")
+        XCTAssertTrue(CapsuleText.segments("ask @Notion").contains {
+            if case .app(let app, "@Notion") = $0 { return app.isConnector }
+            return false
+        })
+    }
+
     func testConnectorCapsuleReadsBackAsWritten() {
         ConnectorCapsules.set([AppCapsule(id: ConnectorCapsules.prefix + "notion", names: ["@Notion"], symbol: "doc.text")])
         defer { ConnectorCapsules.set([]) }

@@ -73,6 +73,17 @@ enum CapsuleText {
         case app(AppCapsule, String)
     }
 
+    // Include partially typed domains. An address can contain both an app name
+    // and a connector name, neither of which should become a replacement target.
+    private static let address = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*"#
+    )
+
+    static func addressRanges(in text: String) -> [NSRange] {
+        guard text.contains("@") else { return [] }
+        return address.matches(in: text, range: NSRange(text.startIndex..., in: text)).map(\.range)
+    }
+
     /// The longest name wins where one name starts another. A Latin name counts only as a whole word,
     /// so "Slacker" stays text; an everyday word must also start with its capital ("Messages", not
     /// "messages"); a Chinese name counts anywhere, except an everyday one (`everydayChinese`),
@@ -80,11 +91,18 @@ enum CapsuleText {
     static func segments(_ plain: String) -> [Segment] {
         let text = plain as NSString
         var out: [Segment] = []
+        var addresses = addressRanges(in: plain).makeIterator()
+        var address = addresses.next()
         var run = 0
         var i = 0
         while i < text.length {
+            if let current = address, i >= current.location {
+                i = max(i, NSMaxRange(current))
+                address = addresses.next()
+                continue
+            }
             let hit = Names.starting(with: text.character(at: i)).first { name in
-                i + name.text.length <= text.length
+                i + name.text.length <= (address?.location ?? text.length)
                     && text.compare(name.text as String, options: name.options, range: NSRange(location: i, length: name.text.length)) == .orderedSame
                     && wholeWord(name.text, at: i, in: text)
                     && KnownApps.allowsNameMatch(name.text as String, appID: name.app.id,

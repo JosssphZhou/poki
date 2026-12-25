@@ -41,6 +41,9 @@ enum MentionSearch {
         let text = before as NSString
         let end = text.length
         guard end > 0 else { return nil }
+        if let address = CapsuleText.addressRanges(in: before).last, NSMaxRange(address) == end {
+            return nil
+        }
         // Pending text: what the keyboard composes, as one query.
         if let pendingStart, pendingStart < end {
             let pending = text.substring(from: pendingStart)
