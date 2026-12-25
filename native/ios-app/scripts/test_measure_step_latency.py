@@ -231,6 +231,13 @@ class MeasureStepLatencyIsolationTests(unittest.TestCase):
             self.assertIn("r01_split_settings", summary)
             self.assertIn("about page never observed in Settings", summary)
 
+    def test_latency_photos_foreground(self):
+        for name in ("Notes", "Photos Pro", "unknown"):
+            screen = f'app: {name}   read: now\n 1 StaticText "com.apple.mobileslideshow Library"'
+            self.assertFalse(MOD.is_photos_library_page(screen), name)
+        for name in ("Photos", "照片", "com.apple.mobileslideshow"):
+            self.assertTrue(MOD.is_photos_library_page(f"app: {name}   read: now\nLibrary"))
+
     def test_photos_dismisses_onboarding_and_notification_alert_before_finishing(self):
         splash_screen = (
             'app: 照片   read: 2026-11-21T18:57:51Z (351 ms)\n'

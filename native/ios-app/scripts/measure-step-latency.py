@@ -453,9 +453,11 @@ def find_alert_dismiss_ref(screen_text: str) -> int | None:
 def is_photos_foreground(screen_text: str) -> bool:
     if is_tool_error(screen_text) or is_system_alert(screen_text) or is_photos_onboarding_splash(screen_text):
         return False
-    if re.search(r'(?m)^app:\s*(?:Photos|照片)\b', screen_text) is not None:
-        return True
-    return "com.apple.mobileslideshow" in screen_text and "app: Home screen" not in screen_text and "app: unknown" not in screen_text
+    # Match the foreground in the read header, never a bundle ID mentioned by an element.
+    return re.match(
+        r"app:[ \t]*(?:Photos|照片|com\.apple\.mobileslideshow)(?=[ \t]+read:|[ \t]*(?:\r?\n|$))",
+        screen_text.lstrip(),
+    ) is not None
 
 
 def is_photos_library_page(screen_text: str) -> bool:
