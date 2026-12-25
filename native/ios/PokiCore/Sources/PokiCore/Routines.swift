@@ -1116,7 +1116,7 @@ public final class SkillStore: @unchecked Sendable {
         try withFile { current in
             var f = current
             let existingAreas = f.pages.map(\.app)
-            for var r in incoming.skills where !r.name.isEmpty {
+            for var r in incoming.skills where !r.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 if agent { r.locked = nil; if Self.isReserved(r.savedBy) { r.savedBy = by } }
                 if let i = f.skills.firstIndex(where: { $0.name.caseInsensitiveCompare(r.name) == .orderedSame }) {
                     // The owner locked ours: a newer copy from elsewhere does not replace it.
