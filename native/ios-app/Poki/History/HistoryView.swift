@@ -327,7 +327,7 @@ struct ScreenHistorySettingsView: View {
         .navigationTitle(AppLocalization.text("Screen History"))
         .navigationBarTitleDisplayMode(.inline)
         .sensoryFeedback(.success, trigger: cleared)
-        .task(id: capture.changes) { size = await store.size() }
+        .task(id: [capture.changes, capture.recordPrunes]) { size = await store.size() }
         .alert(isPresented: $warnsRisk) {
             Alert(title: HistoryRiskText.title, message: HistoryRiskText.body,
                   primaryButton: .destructive(Text("Turn On Anyway")) {
