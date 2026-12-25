@@ -1962,6 +1962,8 @@ def select_samples(
     all_samples = manifest["samples"]
     if sample_ids:
         wanted = [s.strip() for s in sample_ids.split(",") if s.strip()]
+        if len(set(wanted)) != len(wanted):
+            raise ValueError("duplicate sample IDs in --sample-ids")
         by_id = {s["id"]: s for s in all_samples}
         missing = [w for w in wanted if w not in by_id]
         if missing:
