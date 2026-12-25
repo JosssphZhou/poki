@@ -187,7 +187,9 @@ extension SkillStore {
             page.lines.isEmpty && page.summary == nil ? nil : page
         }
         guard i.map({ f.pages[$0] }) == expected else { return false }
-        if let before = change.pageBefore {
+        if var before = change.pageBefore {
+            // Rejecting an agent edit protects the restored page from the same write again.
+            if change.by != Self.owner { before.locked = true }
             if let i { f.pages[i] = before } else if before.app == nil { f.pages.insert(before, at: 0) } else { f.pages.append(before) }
         } else {
             guard let i else { return false }
