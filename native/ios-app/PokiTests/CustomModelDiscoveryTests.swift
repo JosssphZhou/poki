@@ -276,6 +276,7 @@ final class CustomModelDiscoveryTests: XCTestCase {
         let draft = CustomProvider(endpoints: [endpoint], model: "")
         let probe = await CustomProviders.testConnection(to: endpoint, key: "", draft: draft)
         XCTAssertEqual(probe.result.words, AppLocalization.text("No chat models were returned. You can enter a model ID manually."))
+        XCTAssertNil(probe.result.detail)
         XCTAssertNil(CustomProviders.provider(draft.id))
     }
 

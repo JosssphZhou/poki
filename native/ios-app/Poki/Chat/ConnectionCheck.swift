@@ -45,8 +45,7 @@ enum ConnectionCheck {
         var detail: String? {
             switch self {
             case .badKey(let reason), .unreachable(let reason), .noModel(_, let reason), .notAllowed(let reason), .failed(_, let reason): reason
-            case .modelDiscovery(let message): message
-            case .works, .noEndpoint, .timedOut, .customTransport: nil
+            case .works, .noEndpoint, .timedOut, .customTransport, .modelDiscovery: nil
             }
         }
     }
