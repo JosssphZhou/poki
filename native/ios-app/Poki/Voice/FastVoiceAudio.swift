@@ -487,20 +487,19 @@ final class FastVoiceAudio {
         pcmHandler = onPCM
         failureHandler = onFailure
 
-        var configured = false
         do {
             if backgroundGrant != nil {
                 try sessionAdapter.configureForBackgroundCapture()
             } else {
                 try sessionAdapter.configureForCapture()
             }
-            configured = true
+            hasActiveAudioSession = true
             try startEngine()
         } catch {
             failureSnapshot = .current()
             pcmHandler = nil
             failureHandler = nil
-            if configured { sessionAdapter.deactivateNotifyingOthers() }
+            deactivateSessionIfActive()
             throw error
         }
 
@@ -557,11 +556,18 @@ final class FastVoiceAudio {
         }
     }
 
+    private var hasActiveAudioSession = false
+
+    private func deactivateSessionIfActive() {
+        guard hasActiveAudioSession else { return }
+        hasActiveAudioSession = false
+        sessionAdapter.deactivateNotifyingOthers()
+    }
+
     func stop() {
         if Self.activeCapture === self { Self.activeCapture = nil }
         recoveryTask?.cancel()
         recoveryTask = nil
-        let wasRunning = isRunning
         isRunning = false
         isSuspendedForInterruption = false
         generation &+= 1
@@ -570,14 +576,8 @@ final class FastVoiceAudio {
         failureHandler = nil
         removeObservers()
         engineAdapter.stop()
-        if wasRunning {
-            sessionAdapter.deactivateNotifyingOthers()
-        }
+        deactivateSessionIfActive()
         finishAllLiveInputWaiters(with: .stopped)
-    }
-
-    func currentSessionState() -> VoiceAudioSessionPolicy.SessionAudioState {
-        sessionAdapter.currentSessionState()
     }
 
     @discardableResult
@@ -591,6 +591,7 @@ final class FastVoiceAudio {
             } else {
                 try sessionAdapter.configureForCapture()
             }
+            hasActiveAudioSession = true
             try startEngine()
             policy.reset()
             isSuspendedForInterruption = false
@@ -609,7 +610,6 @@ final class FastVoiceAudio {
     private func suspendForInterruption() {
         recoveryTask?.cancel()
         recoveryTask = nil
-        let wasRunning = isRunning
         isRunning = false
         isSuspendedForInterruption = true
         generation &+= 1
@@ -617,10 +617,7 @@ final class FastVoiceAudio {
         if let engineObserver { notificationCenter.removeObserver(engineObserver) }
         engineObserver = nil
         engineAdapter.stop()
-        if wasRunning {
-            sessionAdapter.deactivateNotifyingOthers()
-        }
-        finishAllLiveInputWaiters(with: .stopped)
+        deactivateSessionIfActive()
     }
 
     func waitForLiveInput(
@@ -630,7 +627,7 @@ final class FastVoiceAudio {
         if !zeroInputWatchEnabled { return .skippedDisabled }
         if isInputMuted() { return .skippedMuted }
         if hasObservedNonZeroInput { return .live }
-        if !isRunning { return .stopped }
+        if !isRunning && !isSuspendedForInterruption { return .stopped }
 
         let waiterID = UUID()
         let (stream, continuation) = AsyncStream<LiveInputWaitResult>.makeStream()

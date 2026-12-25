@@ -174,17 +174,42 @@ final class SocketOpeningAudio: NSObject, OpeningAudioController, @unchecked Sen
                 return .seconds(Double(queued.count - readIndex) / Self.sampleRate)
             case .sending:
                 let remainingQueued = queued.count - readIndex
-                guard !openingConfirmed, !remoteReplied, !phoneActionStarted,
-                      lastNonZeroOpeningFrame > 0, confirmedFrames < lastNonZeroOpeningFrame else {
+                guard !openingConfirmed else {
                     return .seconds(Double(remainingQueued) / Self.sampleRate)
                 }
-                let unconfirmedDelivered = max(0, min(deliveredFrames, openingEndFrame) - confirmedFrames)
+                if (remoteReplied || phoneActionStarted) && confirmedFrames == 0 && deliveredFrames >= openingEndFrame {
+                    return .seconds(Double(remainingQueued) / Self.sampleRate)
+                }
+                guard lastNonZeroOpeningFrame > 0, confirmedFrames < lastNonZeroOpeningFrame else {
+                    return .seconds(Double(remainingQueued) / Self.sampleRate)
+                }
+                let unconfirmedEnd = max(openingEndFrame, lastNonZeroOpeningFrame)
+                let unconfirmedDelivered = max(0, min(deliveredFrames, unconfirmedEnd) - confirmedFrames)
                 return .seconds(Double(remainingQueued + unconfirmedDelivered) / Self.sampleRate)
             case .waitingForOwner, .readyForDictation, .stopped:
                 return .zero
             }
         }
     }
+
+    var hasUnconfirmedOpeningSpeech: Bool {
+        lock.withLock {
+            switch state {
+            case .buffering:
+                return lastNonZeroOpeningFrame > 0
+            case .sending:
+                guard !openingConfirmed else { return false }
+                if (remoteReplied || phoneActionStarted) && confirmedFrames == 0 && deliveredFrames >= openingEndFrame {
+                    return false
+                }
+                return lastNonZeroOpeningFrame > 0 && confirmedFrames < lastNonZeroOpeningFrame
+            case .waitingForOwner, .readyForDictation, .stopped:
+                return false
+            }
+        }
+    }
+
+    @MainActor func setExternalInterruptionCoordinatorEnabled(_ enabled: Bool) {}
 
     var bufferedFrameCount: Int {
         lock.withLock { queued.count - readIndex }
@@ -718,11 +743,16 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
     private var audioGeneration: UInt64 = 0
     private var interruptedByAudioSession = false
     private(set) var yieldedToExternalMedia = false
+    @MainActor private var externalInterruptionCoordinatorEnabled = false
+    @MainActor private var hasActiveAudioSession = false
     private var playbackWatchdog: Task<Void, Never>?
     private var playbackExpectedEndUptime: TimeInterval = 0
     private let notificationCenter: NotificationCenter
     private let isInBackground: @MainActor () -> Bool
     private let isExternalAudioActive: @MainActor () -> Bool
+    private let activateAudioSessionHook: (@MainActor (_ microphone: Bool, _ deactivateFirst: Bool) throws -> Void)?
+    private let deactivateAudioSessionHook: (@MainActor () -> Void)?
+    private let startAudioEngineHook: (@MainActor () throws -> Void)?
     private let playbackWatchdogGrace: TimeInterval
     private var secret = ""
     private var resume: Task<Void, Never>?
@@ -747,6 +777,9 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
              let av = AVAudioSession.sharedInstance()
              return av.isOtherAudioPlaying || av.secondaryAudioShouldBeSilencedHint
          },
+         activateAudioSession: (@MainActor (_ microphone: Bool, _ deactivateFirst: Bool) throws -> Void)? = nil,
+         deactivateAudioSession: (@MainActor () -> Void)? = nil,
+         startAudioEngine: (@MainActor () throws -> Void)? = nil,
          playbackWatchdogGrace: TimeInterval = 1.5,
          onEvent: @escaping @MainActor ([String: Any]) -> Void,
          onClosed: @escaping @MainActor (String) -> Void) {
@@ -755,6 +788,9 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
         self.notificationCenter = notificationCenter
         self.isInBackground = isInBackground
         self.isExternalAudioActive = isExternalAudioActive
+        self.activateAudioSessionHook = activateAudioSession
+        self.deactivateAudioSessionHook = deactivateAudioSession
+        self.startAudioEngineHook = startAudioEngine
         self.playbackWatchdogGrace = playbackWatchdogGrace
         self.onEvent = onEvent
         self.onClosed = onClosed
@@ -767,6 +803,11 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
                     completionHandler: @escaping (URLRequest?) -> Void) {
         // Credentials ride on the handshake request; never follow a redirect to another host.
         completionHandler(nil)
+    }
+
+    @MainActor
+    func setExternalInterruptionCoordinatorEnabled(_ enabled: Bool) {
+        externalInterruptionCoordinatorEnabled = enabled
     }
 
     @MainActor
@@ -818,7 +859,8 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
 
     @MainActor
     func connect(secret: String, base _: URL? = nil, microphone: Bool, direct _: Bool) async throws {
-        guard !closed, !yieldedToExternalMedia, !interruptedByAudioSession else { throw CancellationError() }
+        let blockedByInterruption = !externalInterruptionCoordinatorEnabled && interruptedByAudioSession
+        guard !closed, !yieldedToExternalMedia, !blockedByInterruption else { throw CancellationError() }
         self.secret = secret
         let request = try adapter.makeRequest(secret: secret)
         let socket = network.webSocketTask(with: request)
@@ -837,7 +879,8 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
                 receive: { try await self.receive(socket) }
             )
         } catch {
-            if closed || yieldedToExternalMedia || interruptedByAudioSession || Task.isCancelled {
+            let aborted = closed || yieldedToExternalMedia || (!externalInterruptionCoordinatorEnabled && interruptedByAudioSession) || Task.isCancelled
+            if aborted {
                 socket.cancel(with: .goingAway, reason: nil)
                 if self.socket === socket { self.socket = nil }
                 throw CancellationError()
@@ -847,13 +890,23 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
             self.socket = nil
             throw failure
         }
-        guard !closed, !yieldedToExternalMedia, !interruptedByAudioSession, self.socket === socket else {
+        let postHandshakeAborted = closed || yieldedToExternalMedia || (!externalInterruptionCoordinatorEnabled && interruptedByAudioSession) || self.socket !== socket
+        guard !postHandshakeAborted else {
             socket.cancel(with: .goingAway, reason: nil)
             if self.socket === socket { self.socket = nil }
             throw CancellationError()
         }
         if !audioStarted {
-            try startAudio(microphone: microphone)
+            if interruptedByAudioSession {
+                microphoneOn = microphone
+                if !playerAttached {
+                    engine.attach(player)
+                    engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+                    playerAttached = true
+                }
+            } else {
+                try startAudio(microphone: microphone)
+            }
         } else {
             player.volume = remoteVolume
             if !player.isPlaying, engine.isRunning { player.play() }
@@ -873,6 +926,38 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
     }
 
     @MainActor
+    private func activateAudioSessionIfNeeded(microphone: Bool, deactivateFirst: Bool) throws {
+        if let activateAudioSessionHook {
+            try activateAudioSessionHook(microphone, deactivateFirst)
+        } else {
+            let audio = AVAudioSession.sharedInstance()
+            if microphone {
+                try Self.configureMicrophoneAudioSession(audio, deactivateFirst: deactivateFirst)
+            } else {
+                try audio.setCategory(.playback, mode: .default)
+                try audio.setActive(true)
+            }
+        }
+        hasActiveAudioSession = true
+    }
+
+    @MainActor
+    private func deactivateAudioSessionIfNeeded() {
+        guard hasActiveAudioSession else { return }
+        hasActiveAudioSession = false
+        if let deactivateAudioSessionHook {
+            deactivateAudioSessionHook()
+            return
+        }
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            VoiceAudioSessionLog.logSessionDeactivated(source: "voice-socket", notifyOthers: true)
+        } catch {
+            VoiceAudioSessionLog.logSessionDeactivated(source: "voice-socket", notifyOthers: true, error: error)
+        }
+    }
+
+    @MainActor
     func suspendAudioCapture() {
         releaseAudioForInterruption(yieldToExternalMedia: false)
     }
@@ -880,30 +965,42 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
     @MainActor
     func resumeAudioCapture() -> Bool {
         guard !closed, !yieldedToExternalMedia, !isExternalAudioActive() else { return false }
-        if audioStarted, !interruptedByAudioSession, engine.isRunning {
+        let engineHealthy = startAudioEngineHook != nil || engine.isRunning
+        if audioStarted, !interruptedByAudioSession, engineHealthy {
             return true
         }
         interruptedByAudioSession = false
-        audioStarted = true
         do {
-            let audio = AVAudioSession.sharedInstance()
-            if microphoneOn {
-                try Self.configureMicrophoneAudioSession(audio, deactivateFirst: false)
-                if !engine.inputNode.isVoiceProcessingEnabled {
-                    #if targetEnvironment(simulator)
-                    try? engine.inputNode.setVoiceProcessingEnabled(true)
-                    #else
-                    try engine.inputNode.setVoiceProcessingEnabled(true)
-                    #endif
-                }
-            } else {
-                try audio.setCategory(.playback, mode: .default)
-                try audio.setActive(true)
+            try activateAudioSessionIfNeeded(microphone: microphoneOn, deactivateFirst: false)
+            if microphoneOn, startAudioEngineHook == nil, !engine.inputNode.isVoiceProcessingEnabled {
+                #if targetEnvironment(simulator)
+                try? engine.inputNode.setVoiceProcessingEnabled(true)
+                #else
+                try engine.inputNode.setVoiceProcessingEnabled(true)
+                #endif
+            }
+            if !playerAttached {
+                engine.attach(player)
+                engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+                playerAttached = true
             }
             try runEngine()
+            audioStarted = true
+            if observers.isEmpty {
+                audioGeneration &+= 1
+                watchAudio(generation: audioGeneration)
+            }
             player.volume = remoteVolume
+            drain()
             return true
         } catch {
+            if tapInstalled {
+                engine.inputNode.removeTap(onBus: 0)
+                tapInstalled = false
+            }
+            player.stop()
+            engine.stop()
+            deactivateAudioSessionIfNeeded()
             interruptedByAudioSession = true
             audioStarted = false
             AppLog.shared.add("voice", "voice-socket audio resume failed after transient interruption: \(error.localizedDescription)")
@@ -913,9 +1010,7 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
 
     @MainActor
     func releaseAudioCapture() {
-        yieldedToExternalMedia = true
-        interruptedByAudioSession = true
-        dropPlayback()
+        releaseAudioForInterruption(yieldToExternalMedia: true)
         stopAudioEngine()
     }
 
@@ -1187,31 +1282,38 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
         let activeGeneration = audioGeneration
         observers.forEach { notificationCenter.removeObserver($0) }
         observers.removeAll()
-        let audio = AVAudioSession.sharedInstance()
-        if microphone {
-            try Self.configureMicrophoneAudioSession(audio, deactivateFirst: true)
-            let input = engine.inputNode
-            // Enable hardware acoustic echo cancellation before wiring nodes, because voice processing
-            // reconfigures the audio engine's I/O unit graph.
-            #if targetEnvironment(simulator)
-            try? input.setVoiceProcessingEnabled(true)
-            #else
-            try input.setVoiceProcessingEnabled(true)
-            #endif
-        } else {
-            try audio.setCategory(.playback, mode: .default)
-            try audio.setActive(true)
+        microphoneOn = microphone
+        do {
+            try activateAudioSessionIfNeeded(microphone: microphone, deactivateFirst: true)
+            if microphone, startAudioEngineHook == nil {
+                let input = engine.inputNode
+                // Enable hardware acoustic echo cancellation before wiring nodes, because voice processing
+                // reconfigures the audio engine's I/O unit graph.
+                #if targetEnvironment(simulator)
+                try? input.setVoiceProcessingEnabled(true)
+                #else
+                try input.setVoiceProcessingEnabled(true)
+                #endif
+            }
+            if !playerAttached {
+                engine.attach(player)
+                engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+                playerAttached = true
+            }
+            player.volume = remoteVolume
+            try runEngine()
+        } catch {
+            if tapInstalled {
+                engine.inputNode.removeTap(onBus: 0)
+                tapInstalled = false
+            }
+            player.stop()
+            engine.stop()
+            audioStarted = false
+            deactivateAudioSessionIfNeeded()
+            throw error
         }
         audioStarted = true
-        microphoneOn = microphone
-
-        if !playerAttached {
-            engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
-            playerAttached = true
-        }
-        player.volume = remoteVolume
-        try runEngine()
         watchAudio(generation: activeGeneration)
         scheduleDiagnosticsIfReady()
     }
@@ -1220,6 +1322,10 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
     /// a route change, since headphones or a car change the microphone's sample rate.
     @MainActor
     private func runEngine() throws {
+        if let startAudioEngineHook {
+            try startAudioEngineHook()
+            return
+        }
         if microphoneOn {
             let input = engine.inputNode
             if tapInstalled {
@@ -1330,6 +1436,7 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
 
     @MainActor
     private func handleAudioInterruption(_ note: Notification, generation: UInt64) {
+        guard !externalInterruptionCoordinatorEnabled else { return }
         guard (!closed || socketOpeningCapture?.isActiveForDictation == true),
               audioStarted || interruptedByAudioSession || yieldedToExternalMedia else { return }
         guard let rawType = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -1394,6 +1501,7 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
 
     @MainActor
     private func handleSecondaryAudioHint(_ note: Notification) {
+        guard !externalInterruptionCoordinatorEnabled else { return }
         guard (!closed || socketOpeningCapture?.isActiveForDictation == true),
               audioStarted || interruptedByAudioSession || yieldedToExternalMedia else { return }
         guard let raw = note.userInfo?[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? UInt,
@@ -1418,7 +1526,9 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
         restart?.cancel()
         restart = nil
         dropPlayback()
-        socketOpeningCapture?.wakeLiveInputWaiters(with: .stopped)
+        if yieldToExternalMedia {
+            socketOpeningCapture?.wakeLiveInputWaiters(with: .stopped)
+        }
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
@@ -1427,13 +1537,8 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
             player.stop()
             engine.stop()
             audioStarted = false
-            do {
-                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-                VoiceAudioSessionLog.logSessionDeactivated(source: "voice-socket", notifyOthers: true)
-            } catch {
-                VoiceAudioSessionLog.logSessionDeactivated(source: "voice-socket", notifyOthers: true, error: error)
-            }
         }
+        deactivateAudioSessionIfNeeded()
     }
 
     /// Several notifications arrive for one change, so the restart waits a moment and runs once.
@@ -1453,15 +1558,9 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
             self.engine.stop()
             do {
                 if reactivate {
-                    let audio = AVAudioSession.sharedInstance()
-                    if self.microphoneOn {
-                        try Self.configureMicrophoneAudioSession(audio, deactivateFirst: false)
-                    } else {
-                        try audio.setCategory(.playback, mode: .default)
-                        try audio.setActive(true)
-                    }
+                    try self.activateAudioSessionIfNeeded(microphone: self.microphoneOn, deactivateFirst: false)
                 }
-                if self.microphoneOn, !self.engine.inputNode.isVoiceProcessingEnabled {
+                if self.microphoneOn, self.startAudioEngineHook == nil, !self.engine.inputNode.isVoiceProcessingEnabled {
                     #if targetEnvironment(simulator)
                     try? self.engine.inputNode.setVoiceProcessingEnabled(true)
                     #else
@@ -1470,6 +1569,14 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
                 }
                 try self.runEngine()
             } catch {
+                if self.tapInstalled {
+                    self.engine.inputNode.removeTap(onBus: 0)
+                    self.tapInstalled = false
+                }
+                self.player.stop()
+                self.engine.stop()
+                self.audioStarted = false
+                self.deactivateAudioSessionIfNeeded()
                 guard let socket = self.socket else { return }
                 self.reportFailure(socket, reason: "voice audio did not start again: \(error.localizedDescription)")
             }
@@ -1660,13 +1767,8 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
         if audioStarted {
             player.stop()
             engine.stop()
-            do {
-                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-                VoiceAudioSessionLog.logSessionDeactivated(source: "voice-socket", notifyOthers: true)
-            } catch {
-                VoiceAudioSessionLog.logSessionDeactivated(source: "voice-socket", notifyOthers: true, error: error)
-            }
             audioStarted = false
         }
+        deactivateAudioSessionIfNeeded()
     }
 }

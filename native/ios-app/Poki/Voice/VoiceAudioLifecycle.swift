@@ -187,24 +187,35 @@ struct RemoteAudioPlaybackTracker: Sendable {
     }
 }
 
+/// Outcome of attempting to resume suspended standard voice audio capture.
+enum AudioResumeAttemptResult: Equatable, Sendable {
+    case resumed
+    case retryPending(reason: String)
+    case permanentlyFailed(reason: String)
+}
+
 /// Pure decision policy for background voice idle shutdown.
-/// Preserves foreground sessions, active turns, and a unified background follow-up grace window
-/// so multi-turn conversations survive app switches while still releasing the microphone after
-/// sustained idle time.
+/// Preserves foreground sessions, active turns, bounded opening handoff confirmation, and a unified
+/// background follow-up grace window so multi-turn conversations survive app switches while still
+/// releasing the microphone after sustained idle time.
 enum VoiceBackgroundIdleAction: Equatable, Sendable {
     case keepOpen
     case closeImmediately(reason: String)
     case closeAfter(delay: Duration, reason: String)
+    case expireOpeningHandoffAfter(delay: Duration, reason: String)
 }
 
 struct VoiceBackgroundIdlePolicy: Sendable {
     static let followUpWindow: Duration = .seconds(60)
+    static let openingHandoffGrace: Duration = .seconds(20)
+    static let maxOpeningHandoffGrace: Duration = .seconds(60)
 
     enum State: Equatable, Sendable {
         case foreground
         case active
         case audioPermanentlyYielded
-        case idle(openingProtectionDuration: Duration)
+        case openingHandoffPending(unconfirmedDuration: Duration)
+        case idle
     }
 
     static func evaluate(_ state: State) -> VoiceBackgroundIdleAction {
@@ -213,9 +224,14 @@ struct VoiceBackgroundIdlePolicy: Sendable {
             return .keepOpen
         case .audioPermanentlyYielded:
             return .closeImmediately(reason: "running task completed after yielding audio")
-        case .idle(let openingProtectionDuration):
-            let delay = followUpWindow + max(.zero, openingProtectionDuration)
-            return .closeAfter(delay: delay, reason: "nobody spoke in the background while idle")
+        case .openingHandoffPending(let unconfirmedDuration):
+            let delay = min(maxOpeningHandoffGrace, openingHandoffGrace + max(.zero, unconfirmedDuration))
+            return .expireOpeningHandoffAfter(
+                delay: delay,
+                reason: "opening audio was not confirmed before background handoff deadline"
+            )
+        case .idle:
+            return .closeAfter(delay: followUpWindow, reason: "nobody spoke in the background while idle")
         }
     }
 }
@@ -225,6 +241,7 @@ struct VoiceBackgroundIdlePolicy: Sendable {
 /// when a playback-end signal never arrives, without cutting off normal active speech.
 struct VoicePlaybackCompletionPolicy: Sendable {
     static let backendNoSpeechDrainGrace: TimeInterval = 2.0
+    static let postInterruptionMissingSpeechGrace: TimeInterval = 5.0
     static let stalePreBackendLevelGraceBackground: TimeInterval = 6.0
     static let stalePreBackendLevelGraceForeground: TimeInterval = 10.0
     static let nonFreshMediaGrace: TimeInterval = 3.0
@@ -242,6 +259,7 @@ struct VoicePlaybackCompletionPolicy: Sendable {
         let completedAt: Date
         let hasSpeech: Bool
         let wasAudibleAtCompletion: Bool
+        var resumedFromInterruption = false
         var sawQuietSinceCompletion = false
         var sawFreshStartSinceCompletion = false
         var transcriptReceivedAt: Date?
@@ -266,6 +284,12 @@ struct VoicePlaybackCompletionPolicy: Sendable {
                 return "backend completed with no final speech"
             }
             return nil
+        }
+
+        if window.resumedFromInterruption && !window.sawFreshStartSinceCompletion && window.transcriptReceivedAt == nil {
+            if elapsedSinceCompletion >= postInterruptionMissingSpeechGrace {
+                return "no reply audio arrived after interruption recovery"
+            }
         }
 
         if !freshMedia, let nonFreshSince, now.timeIntervalSince(nonFreshSince) >= nonFreshMediaGrace {

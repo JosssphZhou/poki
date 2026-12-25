@@ -2735,6 +2735,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
             try ModelKeys.save("test-deepseek-key", for: .deepseek, storage: storage.storage)
 
             let center = NotificationCenter()
+            let time = FakeTime()
             let sessionAdapter = E2EAudioSessionAdapter()
             let engineAdapter = E2EAudioEngineAdapter()
             let recognizer = E2ESystemRecognizer()
@@ -2753,6 +2754,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
                 },
                 holdMicrophone: { micHoldTransitions.append($0) },
                 readyCue: {},
+                time: time.clock,
                 storage: storage.storage,
                 fastVoiceAudioFactory: {
                     FastVoiceAudio(
@@ -2828,10 +2830,14 @@ final class FastVoiceEndToEndTests: XCTestCase {
             XCTAssertFalse(opCancel.isCancelled, "Mid-action audio yield must never cancel the running action")
             XCTAssertEqual(micHoldTransitions, [true, false])
 
-            // Finishing the in-flight action ends the session cleanly and posting interruption.ended(.shouldResume)
-            // must NEVER reclaim the mic.
+            // Finishing the in-flight action while external media remains active preserves the session
+            // only through the remaining interruption grace window, then ends cleanly without reclaiming.
             heldDoGate = nil
             gate.resume(returning: VoicePhoneResult(text: "app: Calculator\ndid: launch", failed: false, screen: nil, readApp: "com.apple.calculator"))
+            if !switchMode {
+                await waitForCondition { voice.fastVoiceStatus == .listening }
+                await time.advance(12)
+            }
             await waitForCondition { !voice.isOn }
             sessionAdapter.sessionState = .idle
             center.post(
@@ -2848,6 +2854,112 @@ final class FastVoiceEndToEndTests: XCTestCase {
             XCTAssertFalse(sessionAdapter.active)
             XCTAssertEqual(sessionAdapter.configureCount, 1, "Yielding audio must never reclaim the microphone")
         }
+    }
+
+    @MainActor
+    func testFastVoiceTaskCompletingDuringShortChimeRecoversWhenChimeEnds() async throws {
+        let storage = try IsolatedTestStorage(prefix: "fast-voice-chime-overlap")
+        defer { try? storage.tearDown() }
+        FastVoiceSettings.setEnabled(true, in: storage.storage)
+        ModelKeys.choose(.deepseek, model: "deepseek-flash", in: storage.storage)
+        try ModelKeys.save("test-deepseek-key", for: .deepseek, storage: storage.storage)
+
+        let center = NotificationCenter()
+        let time = FakeTime()
+        let sessionAdapter = E2EAudioSessionAdapter()
+        let engineAdapter = E2EAudioEngineAdapter()
+        var recognizers: [E2ESystemRecognizer] = []
+        var micHoldTransitions: [Bool] = []
+        var heldDoGate: CheckedContinuation<VoicePhoneResult, Never>?
+        var toolRuns = 0
+
+        let voice = VoiceModel(
+            clearTap: { _, _, _ in .clear },
+            phoneTool: { _, _, _ in ("ok", false, nil) },
+            fastVoicePhoneToolResult: { _, _, _ in
+                toolRuns += 1
+                if toolRuns == 1 {
+                    return await withCheckedContinuation { cont in heldDoGate = cont }
+                }
+                return VoicePhoneResult(
+                    text: "app: Calculator\ndid: launch",
+                    failed: false,
+                    screen: nil,
+                    readApp: "com.apple.calculator",
+                    actionFinishedAt: Date(),
+                    actionFinishedUptime: 10.2
+                )
+            },
+            holdMicrophone: { micHoldTransitions.append($0) },
+            readyCue: {},
+            time: time.clock,
+            storage: storage.storage,
+            fastVoiceAudioFactory: {
+                FastVoiceAudio(
+                    sessionAdapter: sessionAdapter,
+                    engineAdapter: engineAdapter,
+                    notificationCenter: center,
+                    zeroInputWatchEnabled: false
+                )
+            },
+            fastVoiceTranscriberFactory: { apiKey, onPartial, onFinal, onError in
+                let recognizer = E2ESystemRecognizer()
+                recognizers.append(recognizer)
+                return FastVoiceTranscriber(
+                    apiKey: apiKey,
+                    systemRecognizerFactory: { recognizer },
+                    onPartial: onPartial,
+                    onFinal: onFinal,
+                    onError: onError
+                )
+            }
+        )
+        defer { voice.stop() }
+
+        _ = await voice.start(microphone: true)
+        recognizers[0].emit("Open Calculator", isFinal: true)
+        await waitForCondition { heldDoGate != nil && voice.fastVoiceStatus == .working }
+        let gate = try XCTUnwrap(heldDoGate)
+
+        // A 2s external chime begins while the task is running.
+        sessionAdapter.sessionState = .init(isOtherAudioPlaying: true, secondaryAudioShouldBeSilencedHint: true)
+        center.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue,
+                AVAudioSessionInterruptionReasonKey: AVAudioSession.InterruptionReason.default.rawValue,
+            ]
+        )
+        await waitForCondition { !sessionAdapter.active && !engineAdapter.running }
+        XCTAssertTrue(voice.isOn)
+
+        // 200ms later the task finishes while the chime is STILL playing: must NOT disconnect at 0ms.
+        await time.advance(0.2)
+        heldDoGate = nil
+        gate.resume(returning: VoicePhoneResult(text: "app: Calculator\ndid: launch", failed: false, screen: nil, readApp: "com.apple.calculator"))
+        await waitForCondition { voice.fastVoiceStatus == .listening }
+        XCTAssertTrue(voice.isOn, "Fast Voice task finishing mid-chime must wait inside interruption grace instead of disconnecting")
+        XCTAssertFalse(sessionAdapter.active)
+
+        // 1800ms later (2.0s total) the chime ends: capture resumes and handles Turn 2 cleanly.
+        await time.advance(1.8)
+        sessionAdapter.sessionState = .idle
+        center.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                AVAudioSessionInterruptionOptionKey: UInt(0),
+            ]
+        )
+        await waitForCondition { sessionAdapter.active && engineAdapter.running && recognizers.count == 3 }
+        XCTAssertTrue(voice.isOn)
+        XCTAssertEqual(micHoldTransitions, [true, false, true])
+
+        recognizers[2].emit("Open Calculator", isFinal: true)
+        await waitForCondition { toolRuns == 2 }
+        XCTAssertEqual(toolRuns, 2)
     }
 
     @MainActor
@@ -3139,6 +3251,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
             try ModelKeys.save("test-deepseek-key", for: .deepseek, storage: storage.storage)
 
             let center = NotificationCenter()
+            let time = FakeTime()
             let sessionAdapter = E2EAudioSessionAdapter()
             let engineAdapter = E2EAudioEngineAdapter()
             let recognizer = E2ESystemRecognizer()
@@ -3196,6 +3309,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
                 },
                 holdMicrophone: { micHoldTransitions.append($0) },
                 readyCue: {},
+                time: time.clock,
                 storage: storage.storage,
                 fastVoiceAudioFactory: {
                     FastVoiceAudio(
@@ -3264,6 +3378,8 @@ final class FastVoiceEndToEndTests: XCTestCase {
                 actionFinishedAt: Date(),
                 actionFinishedUptime: 19.5
             ))
+            await waitForCondition { voice.fastVoiceStatus == .listening && recordedDoArgs.count == 3 }
+            await time.advance(12)
             await waitForCondition { !voice.isOn }
 
             XCTAssertEqual(modelCalls, 1)

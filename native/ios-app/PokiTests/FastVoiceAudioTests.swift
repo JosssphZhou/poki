@@ -33,6 +33,7 @@ private final class StubFastVoiceAudioEngineAdapter: FastVoiceAudioEngineAdapter
     private(set) var fail: (@MainActor (Error) -> Void)?
     var startCount = 0
     var stopCount = 0
+    var startError: Error?
     var requestedSampleRates: [Double] = []
     private(set) var emitPCM: (@MainActor (Data) -> Void)?
 
@@ -40,6 +41,7 @@ private final class StubFastVoiceAudioEngineAdapter: FastVoiceAudioEngineAdapter
         fail = onFailure
         startCount += 1
         requestedSampleRates.append(sampleRate)
+        if let startError { throw startError }
         emitPCM = onPCM
     }
 
@@ -705,6 +707,56 @@ final class FastVoiceAudioTests: XCTestCase {
         XCTAssertEqual(engine.startCount, 2)
         XCTAssertTrue(events.contains {
             if case .interruptionRecovered = $0 { return true }
+            return false
+        })
+    }
+
+    @MainActor
+    func testFastVoiceAudioResumeFailureDeactivatesNewlyActivatedSessionWithoutLeak() async throws {
+        let center = NotificationCenter()
+        let session = StubFastVoiceAudioSessionAdapter()
+        let engine = StubFastVoiceAudioEngineAdapter()
+        let audio = FastVoiceAudio(
+            sessionAdapter: session,
+            engineAdapter: engine,
+            notificationCenter: center,
+            zeroInputWatchEnabled: false,
+            isInputMuted: { false }
+        )
+
+        var events: [FastVoiceAudio.AudioLifecycleEvent] = []
+        audio.onAudioLifecycleEvent = { events.append($0) }
+        try audio.start { _ in }
+        defer { audio.stop() }
+        XCTAssertEqual(session.configureCount, 1)
+        XCTAssertEqual(session.deactivateNotifyingOthersCount, 0)
+
+        // Suspend on interruption began: deactivates initial activation once.
+        session.sessionState = .init(isOtherAudioPlaying: true, secondaryAudioShouldBeSilencedHint: true)
+        center.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+        )
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(audio.isSuspendedForInterruption)
+        XCTAssertEqual(session.deactivateNotifyingOthersCount, 1)
+
+        // External audio stops and audio session activation succeeds, but engine restart throws.
+        session.sessionState = .idle
+        engine.startError = NSError(domain: "TestFastVoice", code: 42, userInfo: [NSLocalizedDescriptionKey: "route settle failure"])
+        XCTAssertFalse(audio.tryResumeAfterInterruption())
+
+        XCTAssertFalse(audio.isRunning)
+        XCTAssertFalse(audio.isSuspendedForInterruption)
+        XCTAssertEqual(session.configureCount, 2, "Resume must have activated the session before engine start failed")
+        XCTAssertEqual(
+            session.deactivateNotifyingOthersCount,
+            2,
+            "Failed engine restart after session activation must deactivate the newly acquired audio session without leaking"
+        )
+        XCTAssertTrue(events.contains {
+            if case .interruptionRecoveryFailed = $0 { return true }
             return false
         })
     }

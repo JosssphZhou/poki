@@ -216,7 +216,10 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
     @MainActor var remoteSpeechSampleOverride: RemoteSpeechSample?
     @MainActor private(set) var suspendedAudioCapture = false
     @MainActor private(set) var resumeAudioCaptureCount = 0
+    @MainActor private(set) var resumeAudioCaptureAttemptCount = 0
+    @MainActor private(set) var externalInterruptionCoordinatorEnabled = false
     @MainActor var failResumeAudioCapture = false
+    @MainActor var failNextResumeAudioCaptureAttempts = 0
     @MainActor private(set) var releasedAudioCapture = false
     @MainActor var failNetworkPath = false
     var failSend = false
@@ -237,7 +240,15 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
         return capture
     }
 
-    @MainActor func useOpeningCapture(_ capture: OpeningVoiceCapture?) { attachedOpeningCapture = capture }
+    @MainActor func setExternalInterruptionCoordinatorEnabled(_ enabled: Bool) {
+        externalInterruptionCoordinatorEnabled = enabled
+        attachedOpeningCapture?.audio.setExternalInterruptionCoordinatorEnabled(enabled)
+    }
+
+    @MainActor func useOpeningCapture(_ capture: OpeningVoiceCapture?) {
+        attachedOpeningCapture = capture
+        capture?.audio.setExternalInterruptionCoordinatorEnabled(externalInterruptionCoordinatorEnabled)
+    }
 
     @MainActor func ensureOpeningCaptureRunning(_ capture: OpeningVoiceCapture) -> Bool {
         openingCaptureRunning ?? capture.audio.ensureRunning()
@@ -291,7 +302,12 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
         attachedOpeningCapture?.audio.suspendForInterruption()
     }
     @MainActor func resumeAudioCapture() -> Bool {
+        resumeAudioCaptureAttemptCount += 1
         guard !closed, !releasedAudioCapture, !failResumeAudioCapture else { return false }
+        if failNextResumeAudioCaptureAttempts > 0 {
+            failNextResumeAudioCaptureAttempts -= 1
+            return false
+        }
         if let capture = attachedOpeningCapture, !capture.audio.resumeFromInterruption() {
             return false
         }
@@ -302,6 +318,7 @@ final class FakeConnection: VoiceConnection, @unchecked Sendable {
     @MainActor func releaseAudioCapture() {
         suspendedAudioCapture = false
         releasedAudioCapture = true
+        attachedOpeningCapture?.audio.releaseForPermanentYield()
     }
     func diagnose(_ write: @escaping @MainActor (String) -> Void) {}
 
@@ -472,6 +489,7 @@ final class OpeningAudioProbe: NSObject, RTCAudioDeviceDelegate, @unchecked Send
     var zeroInputRecoveryEnabled: Bool?
     var notificationCenter = NotificationCenter()
     var isInBackground = false
+    var isExternalAudioActive: @MainActor () -> Bool = { false }
     var startRealCapture = false
     var uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -488,6 +506,7 @@ final class OpeningAudioProbe: NSObject, RTCAudioDeviceDelegate, @unchecked Send
             sleep: sleep,
             isInputMuted: { false },
             isInBackground: { self.isInBackground },
+            isExternalAudioActive: { self.isExternalAudioActive() },
             queryAudioUnitRunState: { self.queryAudioUnitRunState($0) },
             onLifecycleHandled: { self.onLifecycleHandled?($0) }
         )
