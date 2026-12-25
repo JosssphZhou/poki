@@ -145,11 +145,53 @@ final class ConnectorTests: XCTestCase {
             XCTAssertTrue(hit.accounts.isEmpty, text)
         }
 
-        // Emails, longer name prefixes, and non-deferred connectors must not match.
+        // Emails, URLs, dotted domains, longer name prefixes, and non-deferred connectors must not match.
         XCTAssertTrue(ConnectorTools.mentioned(in: "Reply to user@acme.example for details", store: store).deferredConnectors.isEmpty)
         XCTAssertTrue(ConnectorTools.mentioned(in: "Check @acme.example status", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Visit https://example.com/@acme/post", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Visit https://[2001:db8::1]/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Visit https://user@[2001:db8::1]/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Visit https://user;tag@localhost/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Visit https://user;tag@[2001:db8::1]/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Visit https://user(foo)@localhost/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Visit https://user(foo)@[2001:db8::1]/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Visit https://例子.中国/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Visit https://abc例子.cn/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "url=https://example.com/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "URL:https://example.com/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "link=https://例子.中国/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Check 例子.中国/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Check 目录/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Check folder/(@Acme)", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Check @Acme/file", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Check @Acme/目录", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Check @Acme/目录/携程", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Check www.trip.com/@acme/hotels", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Send to foo.bar@acme.com", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Send to \"hello\"@Acme", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Send to \"@Acme\"@example.com", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Send to \"hello @Acme\"@example.com", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Check @Acme.中国 status", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Send to user!@acme", store: store).deferredConnectors.isEmpty)
+        XCTAssertTrue(ConnectorTools.mentioned(in: "Send to user's@acme", store: store).deferredConnectors.isEmpty)
+        XCTAssertEqual(
+            ConnectorTools.mentioned(in: "Type \"@Acme\" to connect", store: store).deferredConnectors,
+            [acme.id]
+        )
+        XCTAssertEqual(
+            ConnectorTools.mentioned(in: "Compare \"a\" @Acme \"b\"@example.com", store: store).deferredConnectors,
+            [acme.id]
+        )
+        XCTAssertEqual(
+            ConnectorTools.mentioned(in: "Ask @Acme/@AcmeCloud", store: store).deferredConnectors,
+            [acme.id, acmeCloud.id]
+        )
         XCTAssertTrue(ConnectorTools.mentioned(in: "please ask @Eager about tasks", store: store).deferredConnectors.isEmpty)
         XCTAssertTrue(ConnectorTools.mentioned(in: "summarize my inbox", store: store).deferredConnectors.isEmpty)
+        XCTAssertEqual(
+            ConnectorTools.mentioned(in: "Send to user@example.com via @Acme", store: store).deferredConnectors,
+            [acme.id]
+        )
 
         // Mentioning @AcmeCloud must trigger only AcmeCloud, never the shorter prefix Acme.
         let cloudOnly = ConnectorTools.mentioned(in: "Check @AcmeCloud status", store: store)
