@@ -76,6 +76,33 @@ impl Callback {
     }
 }
 
+pub type ReleaseCallback = extern "C" fn(context: *mut c_void);
+
+/// The closure belongs to the worker, which can outlive the caller's handle.
+struct OwnedCallback {
+    callback: Callback,
+    release: Option<ReleaseCallback>,
+}
+
+impl OwnedCallback {
+    fn into_emitter(self) -> impl Fn(Value) + Send + Sync {
+        // Capture the owner, not just its Copy callback field.
+        move |event| self.emit(event)
+    }
+
+    fn emit(&self, event: Value) {
+        self.callback.call(&event);
+    }
+}
+
+impl Drop for OwnedCallback {
+    fn drop(&mut self) {
+        if let Some(release) = self.release {
+            release(self.callback.context);
+        }
+    }
+}
+
 unsafe fn read_str(text: *const c_char) -> Option<String> {
     if text.is_null() {
         return None;
@@ -90,12 +117,18 @@ pub struct PokiLauncher {
 /// Makes a launcher from its JSON config; null when the config is unreadable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn poki_launcher_new(config_json: *const c_char, cb: EventCallback, context: *mut c_void) -> *mut PokiLauncher {
+    unsafe { poki_launcher_new_owned(config_json, cb, context, None) }
+}
+
+/// On success, release the context once the last possible callback has returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn poki_launcher_new_owned(config_json: *const c_char, cb: EventCallback, context: *mut c_void, release: Option<ReleaseCallback>) -> *mut PokiLauncher {
     pin_crypto_provider();
     let Some(text) = (unsafe { read_str(config_json) }) else { return std::ptr::null_mut() };
     let Ok(config) = serde_json::from_str::<Config>(&text) else { return std::ptr::null_mut() };
     if !config.valid() { return std::ptr::null_mut(); }
-    let callback = Callback { function: cb, context };
-    let launcher = Launcher::new(config, Box::new(move |event| callback.call(&event)));
+    let callback = OwnedCallback { callback: Callback { function: cb, context }, release };
+    let launcher = Launcher::new(config, Box::new(callback.into_emitter()));
     Box::into_raw(Box::new(PokiLauncher { inner: Arc::new(launcher) }))
 }
 
@@ -168,6 +201,12 @@ pub struct PokiPairing {
 /// paired {path}, failed {detail}. Null when the config is unreadable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn poki_pair_start(config_json: *const c_char, cb: EventCallback, context: *mut c_void) -> *mut PokiPairing {
+    unsafe { poki_pair_start_owned(config_json, cb, context, None) }
+}
+
+/// On success, release the context once the last possible callback has returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn poki_pair_start_owned(config_json: *const c_char, cb: EventCallback, context: *mut c_void, release: Option<ReleaseCallback>) -> *mut PokiPairing {
     pin_crypto_provider();
     let Some(text) = (unsafe { read_str(config_json) }) else { return std::ptr::null_mut() };
     let Ok(value) = serde_json::from_str::<Value>(&text) else { return std::ptr::null_mut() };
@@ -177,10 +216,10 @@ pub unsafe extern "C" fn poki_pair_start(config_json: *const c_char, cb: EventCa
         out_path: out_path.into(),
         identity_path: value["identity_path"].as_str().map(Into::into),
     };
-    let callback = Callback { function: cb, context };
+    let callback = OwnedCallback { callback: Callback { function: cb, context }, release };
     // Its own runtime: the signer (downloads, re-signing) and the launcher share the main one, and a
     // pairing must answer Settings at once, whatever else is running.
-    let task = pair_runtime().spawn(pair::run(config, move |event| callback.call(&event)));
+    let task = pair_runtime().spawn(pair::run(config, callback.into_emitter()));
     Box::into_raw(Box::new(PokiPairing { task }))
 }
 
