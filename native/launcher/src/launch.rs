@@ -112,9 +112,10 @@ pub async fn status(wda: SocketAddr, timeout: Duration) -> bool {
     let attempt = async {
         let mut stream = TcpStream::connect(wda).await.ok()?;
         stream.write_all(b"GET /status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.ok()?;
-        let mut head = [0u8; 16];
-        let n = stream.read(&mut head).await.ok()?;
-        Some(head[..n].starts_with(b"HTTP/1.1 200") || head[..n].starts_with(b"HTTP/1.0 200"))
+        // TCP can split the status code. Include its separator so 2000 cannot match.
+        let mut head = [0u8; 13];
+        stream.read_exact(&mut head).await.ok()?;
+        Some(&head == b"HTTP/1.1 200 " || &head == b"HTTP/1.0 200 ")
     };
     matches!(tokio::time::timeout(timeout, attempt).await, Ok(Some(true)))
 }
