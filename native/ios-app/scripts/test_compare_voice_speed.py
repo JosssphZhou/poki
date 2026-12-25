@@ -417,12 +417,25 @@ class VoiceSpeedCompareTests(unittest.TestCase):
         self.assertTrue(any("unrecognized_voice_host" in r for r in unknown_eval["overall_reasons"]))
 
     def test_voice_explicit_roundtrips(self):
-        record = MOD.record_from_bridge_report(
-            {"ok": True, "model_roundtrips": 0, "ms": {"spoken": 120}},
-            side="baseline", build_label="a", commit_sha="abc", changed_variable="model",
-            round_num=1, order_index=0, sample=MOD.load_samples_manifest(SAMPLES_PATH)["samples"][0],
-        )
-        self.assertEqual(record["model_roundtrips"], 0)
+        sample = MOD.load_samples_manifest(SAMPLES_PATH)["samples"][0]
+
+        def count(log, **report):
+            parsed = MOD.parse_poki_log(log, entry_mode="bridge_replay", sample=sample)
+            record = MOD.record_from_bridge_report(
+                {"ok": True, "calls": ["do"], "ms": {"spoken": 120}, **report},
+                side="baseline", build_label="a", commit_sha="abc", changed_variable="model",
+                round_num=1, order_index=0, sample=sample, log_parsed=parsed,
+            )
+            return record["model_roundtrips"]
+
+        for log in ("", "12:00:01.000 [other] unrelated"):
+            with self.subTest(log=log):
+                self.assertEqual(count(log), 2)
+        said = "12:00:02.000 [voice-timing] turn=1 t_ms=2000 event=turn_said"
+        action = "12:00:02.200 [voice-timing] turn=1 event=action_start action=1 tool=do since_said_ms=200"
+        self.assertEqual(count(said), 0)
+        self.assertEqual(count(said + "\n" + action), 1)
+        self.assertEqual(count(said + "\n" + action, model_roundtrips=0), 0)
 
     def test_log_parser_handles_pr799_legacy_truncation_redacted_typing_and_errors(self):
         sample = {"voice_host": "phone_direct", "expected_action_host": "phone_local", "locale": "en", "utterance_class": "short_command"}

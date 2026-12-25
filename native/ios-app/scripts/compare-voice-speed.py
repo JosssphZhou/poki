@@ -751,7 +751,7 @@ def record_from_bridge_report(
         log_parsed and log_parsed.get("premature_truncation")
     )
     model_roundtrips = _parse_int_or_none(report.get("model_roundtrips"))
-    if model_roundtrips is None and log_parsed:
+    if model_roundtrips is None and log_parsed and log_parsed.get("timing_source") in ("voice-timing", "legacy-voice-log"):
         model_roundtrips = _parse_int_or_none(log_parsed.get("model_roundtrips"))
     if model_roundtrips is None:
         model_roundtrips = len(calls) + (1 if milestones["spoken_ms"] is not None else 0)
