@@ -269,9 +269,12 @@ final class GeminiVoiceAdapter: VoiceSocketAdapter {
 
     private func noteResumption(_ message: [String: Any]) {
         guard let update = message["sessionResumptionUpdate"] as? [String: Any] else { return }
-        if update["resumable"] as? Bool == true, let handle = update["newHandle"] as? String, !handle.isEmpty {
-            resumeHandle = handle
+        guard update["resumable"] as? Bool == true,
+              let handle = update["newHandle"] as? String, !handle.isEmpty else {
+            resumeHandle = nil
+            return
         }
+        resumeHandle = handle
     }
 
     func encodeMicrophonePCM(_ pcm16LE: Data) -> [String: Any]? {
