@@ -79,6 +79,34 @@ final class VoiceAppsTests: XCTestCase {
         XCTAssertEqual(afterRestart, tapCount, "References from before the new automation session must not be sent")
     }
 
+    func testPageHintsOnlyDescribeSuccessfulLaunches() async {
+        for (app, hint) in [("Settings", "Settings is open"), ("WeChat", "WeChat is open")] {
+            let arguments = #"{"app":"\#(app)","page":"bluetooth"}"#
+            let failed = await VoiceApps.openResult(arguments, tool: { _, request in
+                XCTAssertTrue(request.contains("launch"))
+                return VoicePhoneResult(text: "not_sent: approval_required", failed: true,
+                                        screen: Data([7]), waitingForOwner: true)
+            }, openLink: { _ in false })
+            XCTAssertTrue(failed.failed)
+            XCTAssertEqual(failed.text, "not_sent: approval_required")
+            XCTAssertTrue(failed.waitingForOwner)
+            XCTAssertEqual(failed.screen, Data([7]))
+
+            let waiting = await VoiceApps.open(arguments, tool: { _, _ in
+                ("handoff: waiting for owner", false, nil)
+            }, openLink: { _ in false })
+            XCTAssertEqual(waiting.text, "handoff: waiting for owner")
+            XCTAssertFalse(waiting.failed)
+
+            let success = await VoiceApps.open(arguments, tool: { _, _ in
+                ("app: in front", false, nil)
+            }, openLink: { _ in false })
+            XCTAssertFalse(success.failed)
+            XCTAssertTrue(success.text.contains(hint))
+            XCTAssertTrue(success.text.hasSuffix("app: in front"))
+        }
+    }
+
     /// What open_app sends to PokiCore for what the user said, and whether it answers a failure.
     func testOpenAppGoesStraightToTheAppTheUserNamed() async {
         let installed: Set<String> = ["com.tencent.xin", "com.bilibili.inter", "com.apple.Preferences"]
