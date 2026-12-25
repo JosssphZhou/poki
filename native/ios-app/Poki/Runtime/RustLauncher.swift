@@ -65,6 +65,7 @@ final class RustPairing: NSObject, DevicePairing, NetServiceDelegate {
         let config: [String: String] = ["host_name": hostName, "out_path": saveTo.path, "identity_path": AppFiles.support.appendingPathComponent("pairing-host.key").path]
         let json = String(decoding: try JSONSerialization.data(withJSONObject: config), as: UTF8.self)
         let enqueue = beginPublication()
+        defer { if self.handle == nil { publicationID = nil } }
         let box = Unmanaged.passRetained(RustLauncher.PairBox { [weak self] value in
             guard let event = value["event"] as? String else { return }
             switch event {
@@ -89,7 +90,7 @@ final class RustPairing: NSObject, DevicePairing, NetServiceDelegate {
             let box = Unmanaged<RustLauncher.PairBox>.fromOpaque(context).takeUnretainedValue()
             if let value = (try? JSONSerialization.jsonObject(with: Data(String(cString: text).utf8))) as? [String: Any] { box.onEvent(value) }
         }, box.toOpaque()) }
-        guard let handle else { publicationID = nil; box.release(); throw NSError(domain: "Poki", code: 12, userInfo: [NSLocalizedDescriptionKey: "pairing did not start"]) }
+        guard let handle else { box.release(); throw NSError(domain: "Poki", code: 12, userInfo: [NSLocalizedDescriptionKey: "pairing did not start"]) }
         self.handle = handle; self.box = box
     }
 
