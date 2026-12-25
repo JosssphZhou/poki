@@ -199,9 +199,14 @@ final class MacForwardRuntime {
         }
 
         let result = MacForwardProbeResult(endpoint: config.endpoint, checkedAt: now(), outcome: outcome)
-        guard !Task.isCancelled,
-              probeGeneration == generation,
-              MacForwardStore.load(in: storage) == config else {
+        guard probeGeneration == generation else { return nil }
+        guard MacForwardStore.load(in: storage) == config else {
+            probeState = .idle
+            return nil
+        }
+        // Leaving Settings cancels its task. A later visit must be able to probe again.
+        guard !Task.isCancelled else {
+            probeState = previous.map(MacForwardProbeState.finished) ?? .idle
             return nil
         }
         probeState = .finished(result)
