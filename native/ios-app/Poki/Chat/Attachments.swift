@@ -1,3 +1,4 @@
+import CryptoKit
 import ImageIO
 import PDFKit
 import SwiftUI
@@ -236,7 +237,7 @@ struct AttachmentThumb: View {
     @Environment(\.displayScale) private var displayScale
     @State private var decoded: UIImage?
 
-    private var cacheKey: String {
+    private var cacheKey: AttachmentThumbCache.Key {
         let maxPixel = Int((side * max(displayScale, 1)).rounded(.up))
         return AttachmentThumbCache.key(for: data, maxPixel: maxPixel)
     }
@@ -282,28 +283,45 @@ struct AttachmentThumb: View {
 }
 
 private enum AttachmentThumbCache {
-    nonisolated(unsafe) private static let cache: NSCache<NSString, UIImage> = {
-        let c = NSCache<NSString, UIImage>()
+    nonisolated(unsafe) private static let cache: NSCache<Key, UIImage> = {
+        let c = NSCache<Key, UIImage>()
         c.countLimit = 128
         return c
     }()
 
-    static func key(for data: Data, maxPixel: Int) -> String {
-        var hasher = Hasher()
-        hasher.combine(data.count)
-        let head = data.prefix(32)
-        let tail = data.suffix(32)
-        hasher.combine(head)
-        hasher.combine(tail)
-        return "\(data.count)-\(hasher.finalize())-\(maxPixel)"
+    /// Keep a fixed-size digest so a cache key never retains the original attachment.
+    final class Key: NSObject, @unchecked Sendable {
+        private let digest: SHA256.Digest
+        let maxPixel: Int
+
+        init(data: Data, maxPixel: Int) {
+            digest = SHA256.hash(data: data)
+            self.maxPixel = maxPixel
+        }
+
+        override var hash: Int {
+            var hasher = Hasher()
+            hasher.combine(digest)
+            hasher.combine(maxPixel)
+            return hasher.finalize()
+        }
+
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? Key else { return false }
+            return maxPixel == other.maxPixel && digest == other.digest
+        }
     }
 
-    static func cached(forKey key: String) -> UIImage? {
-        cache.object(forKey: key as NSString)
+    static func key(for data: Data, maxPixel: Int) -> Key {
+        Key(data: data, maxPixel: maxPixel)
     }
 
-    static func decode(_ data: Data, maxPixel: Int, key: String) -> UIImage? {
-        if let hit = cache.object(forKey: key as NSString) { return hit }
+    static func cached(forKey key: Key) -> UIImage? {
+        cache.object(forKey: key)
+    }
+
+    static func decode(_ data: Data, maxPixel: Int, key: Key) -> UIImage? {
+        if let hit = cache.object(forKey: key) { return hit }
         let image: UIImage?
         if let source = CGImageSourceCreateWithData(data as CFData, nil) {
             let options: [CFString: Any] = [
@@ -321,7 +339,7 @@ private enum AttachmentThumbCache {
             image = UIImage(data: data)
         }
         if let image {
-            cache.setObject(image, forKey: key as NSString)
+            cache.setObject(image, forKey: key)
         }
         return image
     }
