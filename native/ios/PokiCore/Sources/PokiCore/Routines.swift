@@ -897,6 +897,7 @@ public final class SkillStore: @unchecked Sendable {
     /// The owner's change to a note: its text and app. It locks, and no longer links to where it was
     /// heard, since the words are now the owner's.
     public func editNote(_ id: String, text: String, app: String?? = .none) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         withFile(true) { f in
             guard let i = f.notes.firstIndex(where: { $0.id == id }) else { return }
             let old = f.notes[i]
