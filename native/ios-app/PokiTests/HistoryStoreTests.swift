@@ -89,6 +89,18 @@ final class HistoryStoreTests: XCTestCase {
         }
     }
 
+    func testRecordOnlyPruningRefreshesSizeWithoutInvalidatingSummaries() async {
+        store.note("fixture", at: Date().addingTimeInterval(-31 * 86_400))
+        let before = await store.summaryGeneration()
+        let changed = expectation(description: "record pruning notifies storage size")
+        store.prune(days: 30, onRecordsOnly: { changed.fulfill() }, onChange: { XCTFail("Unexpected timeline refresh") })
+        let records = await store.records()
+        XCTAssertTrue(records.isEmpty)
+        let after = await store.summaryGeneration()
+        XCTAssertEqual(before, after)
+        await fulfillment(of: [changed], timeout: 1)
+    }
+
     func testEmptyStoreAndReadCount() async {
         let empty = await store.size()
         XCTAssertEqual(empty.entries, 0)

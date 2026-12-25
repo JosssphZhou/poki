@@ -149,13 +149,16 @@ final class HistoryCapture: ObservableObject {
 
     private func prune() {
         guard !loading else { return }
-        HistoryStore.shared.prune(days: retentionDays, summaryDays: summaryDays, megabytes: storageMegabytes) { [weak self] in
+        HistoryStore.shared.prune(days: retentionDays, summaryDays: summaryDays, megabytes: storageMegabytes,
+                                  onRecordsOnly: { [weak self] in
+            Task { @MainActor in self?.recordPrunes += 1 }
+        }, onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
                 BacktapeNotes.shared.refreshVisible()
                 self.changes += 1
             }
-        }
+        })
     }
 
     // MARK: State
@@ -165,6 +168,7 @@ final class HistoryCapture: ObservableObject {
     @Published private(set) var ends: Date?
     /// Bumped when a read is kept or history is deleted, so an open panel reloads.
     @Published private(set) var changes = 0
+    @Published private(set) var recordPrunes = 0
     @Published private(set) var lastKept: Date?
     /// When the launcher last made a read, kept or not: the sign that the connection is open.
     private(set) var lastReadAt: Date?
