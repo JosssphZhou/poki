@@ -207,7 +207,7 @@ final class ModelShortNameTests: XCTestCase {
         try withLiveModelSnapshot {
             try configureChatGPT(in: .live)
             try ModelKeys.save("sk-live-openai", for: .openai)
-            let window = try host.show(NavigationStack { ModelSettingsView() })
+            let window = try host.show(NavigationStack { ModelSettingsView() }.environment(\.locale, AppLocalization.locale))
             for (provider, model, expected) in [
                 (ModelProvider.openai, "gpt-6.1-terra", "6.1 Terra (OpenAI)"),
                 (.chatgpt, "gpt-6.1-terra", "6.1 Terra (ChatGPT)"),
@@ -517,7 +517,6 @@ final class ModelShortNameTests: XCTestCase {
         let detailsWindow = try host.show(
             PokiDetailsView(openSetup: {}, path: .constant(NavigationPath()))
                 .environment(app)
-            .environment(\.locale, AppLocalization.locale)
                 .environment(chat)
                 .environment(\.locale, AppLocalization.locale)
         )
@@ -577,7 +576,8 @@ final class ModelShortNameTests: XCTestCase {
             XCTAssertEqual(decisionGroups["OpenAI"], ["6 Luna", "6.1 Terra"])
 
             let voiceGroups = Dictionary(uniqueKeysWithValues: ModelPicks.groups(.voice).map { ($0.name, $0.items.map(\.name)) })
-            XCTAssertEqual(voiceGroups["OpenAI"], ["GPT-Live 1.1"])
+            let defaultVoice = try XCTUnwrap(ModelCatalog.voiceChoices(for: .openai).first { $0.id == ModelCatalog.voiceDefault })
+            XCTAssertEqual(voiceGroups["OpenAI"], [defaultVoice.name])
 
             ModelPicks.pick(.account(.custom, liveCustomID), for: .chat)
             XCTAssertEqual(ProviderUseValue.text(.chat, for: .custom(liveWorkbuddy.id)), "v4.1-flash")
@@ -640,7 +640,6 @@ final class ModelShortNameTests: XCTestCase {
                     }
                 }
                 .environment(app)
-            .environment(\.locale, AppLocalization.locale)
                 .environment(\.locale, AppLocalization.locale)
             )
             TestWindowHost.settle { TestAccessibility.element(identifier: "firstRun.models", in: setupWindow) != nil }
