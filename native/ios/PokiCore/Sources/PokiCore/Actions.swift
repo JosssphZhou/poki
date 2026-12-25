@@ -1252,13 +1252,16 @@ extension Computer {
                     cancelPreparedCapture()
                     return notYet("the read after the last swipe did not come; nothing is swiped again until it has")
                 }
+                let hasBundleID = seen.foreground.bundleID.map { !$0.isEmpty } ?? false
+                let observedForeground: Foreground? = hasBundleID ? seen.foreground : nil
+                let screenChange = swipeChangedTheScreen(from: all, to: seen.elements, in: region, now: observedForeground)
                 lastSeen = (seen.elements, seen.foreground)
                 lastSeenAt = now()
                 lastAll = seen.elements
-                lastForeground = seen.foreground
+                if hasBundleID { lastForeground = seen.foreground }
                 lastTreeAt = lastSeenAt
                 swipeUnread = false
-                if let what = swipeChangedTheScreen(from: all, to: seen.elements, in: region, now: seen.foreground) {
+                if let what = screenChange {
                     all = seen.elements
                     return "\(swipes) swipes, \(wanted) not found: the last swipe changed the screen (\(what)): the list is gone, so the scroll stopped; what is on screen now is listed below"
                 }

@@ -89,22 +89,22 @@ final class MentionSearchTests: XCTestCase {
 
     func testNamedConnectorMentionDoesNotEnableOtherAccounts() throws {
         try withNamedConnectorAccounts { store, work, personal in
-            XCTAssertEqual(ConnectorTools.mentioned(in: "Search @NotionWork please", store: store), [work.id])
-            XCTAssertEqual(ConnectorTools.mentioned(in: "Search @notionpersonal please", store: store), [personal.id])
+            XCTAssertEqual(ConnectorTools.mentioned(in: "Search @NotionWork please", store: store).accounts, [work.id])
+            XCTAssertEqual(ConnectorTools.mentioned(in: "Search @notionpersonal please", store: store).accounts, [personal.id])
         }
     }
 
     func testConnectorMentionDoesNotMatchAnUnknownHandlePrefix() throws {
         try withNamedConnectorAccounts { store, _, _ in
-            XCTAssertTrue(ConnectorTools.mentioned(in: "Search @NotionUnknown please", store: store).isEmpty)
+            XCTAssertTrue(ConnectorTools.mentioned(in: "Search @NotionUnknown please", store: store).accounts.isEmpty)
         }
     }
 
     func testGeneralAndSeparateNamedConnectorMentionsKeepAllRequestedAccounts() throws {
         try withNamedConnectorAccounts { store, work, personal in
             let both: Set<UUID> = [work.id, personal.id]
-            XCTAssertEqual(ConnectorTools.mentioned(in: "Search @Notion please", store: store), both)
-            XCTAssertEqual(ConnectorTools.mentioned(in: "Search @NotionWork and @NotionPersonal", store: store), both)
+            XCTAssertEqual(ConnectorTools.mentioned(in: "Search @Notion please", store: store).accounts, both)
+            XCTAssertEqual(ConnectorTools.mentioned(in: "Search @NotionWork and @NotionPersonal", store: store).accounts, both)
         }
     }
 
