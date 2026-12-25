@@ -15,6 +15,17 @@ MOD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MOD)
 
 
+class LatencyGateTests(unittest.TestCase):
+    def test_latency_finite_gates(self):
+        args = ["--target", "base=abc=a.app", "--out", "unused", "--max-step-ms"]
+        parser = MOD.build_parser()
+        with mock.patch.object(sys, "stderr"):
+            for value in ("nan", "inf", "-1"):
+                with self.assertRaises(SystemExit):
+                    parser.parse_args(args + [value])
+        self.assertEqual(parser.parse_args(args + ["0.5"]).max_step_ms, 0.5)
+
+
 class MeasureStepLatencyIsolationTests(unittest.TestCase):
     def test_cli_rejects_external_udid_flag(self):
         proc = subprocess.run(
