@@ -1011,7 +1011,8 @@ public final class SkillStore: @unchecked Sendable {
                     if let locks { f.notes[i].locked = locks }
                 }
             case (MemoryChangeRecord.edited, nil, var routine?):
-                guard let i = routineIndex(change.routineName) else { return false }
+                guard let i = routineIndex(change.routineName),
+                      !f.skills.indices.contains(where: { $0 != i && f.skills[$0].name.caseInsensitiveCompare(routine.name) == .orderedSame }) else { return false }
                 routine.locked = locks ?? f.skills[i].locked
                 f.skills[i] = routine.migrated()
             default:
