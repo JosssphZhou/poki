@@ -476,6 +476,7 @@ final class FastVoiceSafetyGuardTests: XCTestCase {
             let tap = try XCTUnwrap(calls.firstIndex(of: "POST /wda/tap"))
             let keys = try XCTUnwrap(calls.firstIndex(of: "POST /wda/keys"))
             XCTAssertLessThan(tap, keys)
+            guard tap < keys else { continue }
             XCTAssertTrue(calls[(tap + 1)..<keys].allSatisfy { $0 == "GET /wda/locked" }, calls.description)
         }
     }
