@@ -815,24 +815,41 @@ def record_from_bridge_report(
     }
 
 
+def _latency_ms(value: Any, metric: str) -> float | None:
+    if value is None:
+        return None
+    message = f"{metric} must be a finite non-negative number"
+    if isinstance(value, bool):
+        raise ValueError(message)
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+    if not math.isfinite(number) or number < 0:
+        raise ValueError(message)
+    return number
+
+
 def extract_metric_value(record: dict[str, Any], metric: str) -> float | None:
     milestones = record.get("milestones_ms") or {}
     derived = record.get("derived_ms") or {}
     host_ms = record.get("host_ms") or {}
     if metric in milestones:
         val = milestones[metric]
-        return float(val) if val is not None else None
+        return _latency_ms(val, metric)
     if metric in derived:
         val = derived[metric]
-        return float(val) if val is not None else None
+        return _latency_ms(val, metric)
     if metric in host_ms:
         val = host_ms[metric]
-        return float(val) if val is not None else None
+        return _latency_ms(val, metric)
     if metric == "action_to_confirmed_ms":
         first = milestones.get("first_effective_action_ms")
         confirmed = milestones.get("target_confirmed_ms")
         if first is not None and confirmed is not None:
-            return float(max(0, confirmed - first))
+            first_ms = _latency_ms(first, "first_effective_action_ms")
+            confirmed_ms = _latency_ms(confirmed, "target_confirmed_ms")
+            return max(0.0, confirmed_ms - first_ms)
     return None
 
 
