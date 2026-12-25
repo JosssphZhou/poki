@@ -170,6 +170,17 @@ class MeasureStepLatencyIsolationTests(unittest.TestCase):
         )
         self.assertIsNotNone(err, "Run whose finish_task returned an error must be marked failed")
 
+    def test_latency_summary_by_commit(self):
+        row = dict(label="dev", profile="empty", task="web", ok=True, wire_bytes_median=3, tokens_median=4)
+        summary = MOD.format_run_summary([
+            dict(row, commit_sha="abc", step_interval_median_ms=100),
+            dict(row, commit_sha="def", step_interval_median_ms=300),
+        ])
+        self.assertIn("abc", summary)
+        self.assertIn("def", summary)
+        self.assertIn("step_p50=100.0ms", summary)
+        self.assertIn("step_p50=300.0ms", summary)
+
     def test_failed_samples_are_retained_and_listed_separately(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "results.sqlite"
