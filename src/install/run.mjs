@@ -91,6 +91,7 @@ function classify(step, error) {
   const code = (() => {
     if (signingRefused(text)) return 'ddi_refused';
     if (kind === 'bridge_start_failed') return 'bridge_start_failed';
+    if (kind === 'apple_sign_in_refused') return 'apple_sign_in_refused';
     if (kind === 'usbmuxd' || /usbmuxd/i.test(text)) return 'usbmuxd_unreachable';
     if (/more than one iPhone/i.test(text)) return 'several_phones';
     if (/Trust|remote pairing in time/i.test(text) && kind !== 'apple') return 'trust_not_answered';

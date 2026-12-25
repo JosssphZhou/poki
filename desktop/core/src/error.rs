@@ -72,6 +72,7 @@ impl Error {
             Error::UpdateCheck(_) => "update_preflight",
             Error::Device(_) => "device",
             Error::DeviceService(_) => "usbmuxd",
+            Error::Apple { code: -20970 | -29004, .. } => "apple_sign_in_refused",
             Error::Apple { .. } => "apple",
             Error::NeedsPerson(_) => "needs_person",
             Error::Keychain(_) => "keychain",

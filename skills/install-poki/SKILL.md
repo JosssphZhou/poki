@@ -200,6 +200,7 @@ The installer exits with code 2. The last `error` event has `code`, `reason` and
 | `developer_mode_off` | Developer Mode is still off. | Ask the user to turn it on. Retried by itself. |
 | `apple_credentials_missing` | Nothing to reuse, and the user closed the Poki Setup window. | Ask whether to sign in now, then run again. |
 | `apple_sign_in_rejected` | Apple refused the email or password. | The window opens again by itself. |
+| `apple_sign_in_refused` | Apple refused the sign-in without confirming that the password was wrong. | Stop, show the error, and leave saved credentials unchanged. |
 | `apple_code_wrong` | Apple refused the code. | The window asks again; without windows, the user runs the `code` command again with the newest code. |
 | `apple_server_busy` | Apple or the anisette server answered with an error. | Retried by itself on another server. |
 | `apple_account_limit` | An Apple Account limit: too many sign-in attempts or verification codes, or a free-account limit (10 App IDs a week, 3 apps, or one certificate already held by AltStore, SideStore, Xcode or another computer). | Stop. Do not retry sign-in automatically; wait when Apple rate-limited the account, or tell the user which limit Apple named so they can decide. |

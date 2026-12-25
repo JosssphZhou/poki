@@ -8116,6 +8116,40 @@
         }
       }
     },
+    "Apple refused the sign-in. Your password may be correct. Check the Apple Account email address before trying again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 拒绝了此次登录，但密码可能是正确的。请确认 Apple 账户的电子邮件地址后再试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 拒絕了這次登入，但密碼可能是正確的。請確認 Apple 帳號的電子郵件地址後再試。"
+          }
+        }
+      }
+    },
+    "Apple refused the sign-in from this device identity. No automatic retry was made.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 拒绝了使用此设备身份的登录。未自动重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 拒絕了使用此裝置身分的登入。未自動重試。"
+          }
+        }
+      }
+    },
     "Apple sent a verification code. Enter the 6-digit code to continue.": {
       "extractionState": "manual",
       "localizations": {
