@@ -200,7 +200,8 @@ enum WebTools {
         text += lines.joined(separator: "\n")
         let total = read["total"] as? Int ?? lines.count
         if let next = read["next"] as? Int {
-            text += "\n(lines \(offset + 1) to \(next) of \(total); call web_read with offset \(next) for more)"
+            let from = read["from"] as? Int ?? max(0, offset)
+            text += "\n(lines \(from + 1) to \(next) of \(total); call web_read with offset \(next) for more)"
         }
         if let banner = read["consent"] as? [String: Any], let choice = banner["choice"] as? String {
             text += banner["reject"] as? Bool == true
