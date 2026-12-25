@@ -2896,13 +2896,16 @@ final class Computer: @unchecked Sendable {
                 case .sent: outcome = isReplay ? "(input sent)" : "stopped after sending input"
                 case .notSent: outcome = refusedLaunch ? "was refused" : "was not sent"
                 }
-                let head = "action \(index + 1) \(outcome): \(why)"
+                let head = "action \(index + 1) \(outcome): "
                 var tail = i + 1 < actions.count ? "; the actions after it were not sent" : ""
                 if (refusedLaunch && index > 0) || (delivery == .sent && !isReplay) {
                     tail += ". Do not repeat the actions marked sent"
                 }
-                error = head + recoveryNote + tail
-                logError = head + recoveryLog + tail
+                error = head + why + recoveryNote + tail
+                // A runner can quote just part of the input. Keep the delivery and
+                // recovery details in diagnostics without copying its free-form text.
+                let logReason = action["type"] != nil ? "text entry failed" : why
+                logError = head + logReason + recoveryLog + tail
                 break
             }
         }

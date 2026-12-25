@@ -186,7 +186,8 @@ final class FaultTests: XCTestCase {
     /// Types `text` into the field and returns the answer and the error line the app log gets.
     private func typeAndLog(_ core: PokiCore, _ text: String) async -> (answer: ToolResult, logged: String?) {
         let events = LockedBox<[CoreEvent]>([])
-        Task { for await e in core.events { events.update { $0.append(e) } } }
+        let observer = Task { for await e in core.events { events.update { $0.append(e) } } }
+        defer { observer.cancel() }
         _ = await core.call("look", [:])
         let answer = await core.call("do", ["actions": [["type": .string(text)]]])
         _ = await eventually { events.value.contains { if case .toolFinished(let a, _, _) = $0 { return a.name == "do" }; return false } }
@@ -231,6 +232,23 @@ final class FaultTests: XCTestCase {
         XCTAssertEqual(wda.bodies("POST /wda/keys").count, 2)
         XCTAssertFalse(answer.text.contains("Search destinations"), "the placeholder is not what the field holds: \(answer.text)")
         XCTAssertTrue(logged?.contains("field empty") == true, logged ?? "no error line")
+    }
+
+    func testTypeFailureLogOmitsSingleCharactersAndPartialRunnerEchoes() async throws {
+        for (input, echo) in [("雪", "雪"), ("violet garden", "violet")] {
+            let (core, wda, _) = makeCore()
+            let field = Field()
+            field.install(wda)
+            wda.set("POST /wda/keys") { _ in
+                (500, ["value": ["error": "unknown error", "message": .string("could not type " + echo)]])
+            }
+            let (answer, logged) = await typeAndLog(core, input)
+            XCTAssertTrue(answer.text.contains("could not type " + echo))
+            let line = try XCTUnwrap(logged)
+            XCTAssertTrue(line.hasPrefix("error: action 1"))
+            XCTAssertTrue(line.contains("field empty"))
+            XCTAssertFalse(line.contains(echo))
+        }
     }
 
     func testTheLogNamesAHalfTypedFieldButNeverItsContent() async {
