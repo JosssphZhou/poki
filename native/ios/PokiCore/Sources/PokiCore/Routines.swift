@@ -819,8 +819,10 @@ public final class SkillStore: @unchecked Sendable {
                 Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.edited, id: Self.newID(), at: Date(), by: skill.savedBy,
                                                 routineName: s.name, routineApp: s.app, routine: old))
             } else {
+                let previous = f.skills
                 f.skills.append(s)
                 Self.trim(&f.skills, to: Self.maxSkills, keeping: \.isLocked)
+                guard f.skills.contains(where: { $0.name == s.name }) else { f.skills = previous; return false }
                 Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.added, id: Self.newID(), at: Date(), by: skill.savedBy,
                                                 routineName: s.name, routineApp: s.app, routineAfter: s))
             }
@@ -907,8 +909,10 @@ public final class SkillStore: @unchecked Sendable {
             if let same = f.notes.first(where: { $0.text.caseInsensitiveCompare(clean) == .orderedSame }) { return same }
             let note = MemoryNote(id: String(UUID().uuidString.prefix(8)).lowercased(), text: String(clean.prefix(Self.maxNoteLength)), by: by, at: Date(),
                                   locked: locked ? true : nil, app: app, heard: heard)
+            let previous = f
             f.notes.append(note)
             Self.trim(&f.notes, to: Self.maxNotes, keeping: \.isLocked)
+            guard f.notes.contains(where: { $0.id == note.id }) else { f = previous; return nil }
             Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.added, id: Self.newID(), at: Date(), by: by, note: note))
             return note
         }
@@ -2612,7 +2616,10 @@ extension PokiCore {
             let (skill, note) = computer.skill(named: name, description: args["description"]?.string ?? store.skill(named: name)?.description ?? "", read: read, expect: expect, by: by)
             guard let skill else { return fail(note) }
             let replacing = store.skill(named: name) != nil
-            guard store.save(skill) else { return fail("\"\(name)\" \(locked); save this one under another name") }
+            guard store.save(skill) else {
+                if store.skill(named: name) == nil { return fail("skill capacity is occupied by locked entries; ask the owner to remove or unlock an entry before saving") }
+                return fail("\"\(name)\" \(locked); save this one under another name")
+            }
             return ToolResult(text: "skills: \(replacing ? "saved over" : "saved") \"\(skill.name)\" (\(skill.steps.count) steps\(skill.app.map { " in \($0)" } ?? "")\(skill.params.isEmpty ? "" : "; it types " + skill.params.keys.sorted().joined(separator: ", ") + ", which with: changes")\(skill.expect.isEmpty ? "" : "; end check: " + skill.expect.map { "\"\($0)\"" }.joined(separator: ", "))). do {run: \"\(skill.name)\"} repeats it.\(note.isEmpty ? "" : " Note: \(note).")", jpeg: nil)
         case "edit":
             guard let current = store.skill(named: name) else { return fail("no skill named \"\(name)\"") }
@@ -2654,7 +2661,11 @@ extension PokiCore {
             let heard = conversation.map { NoteOrigin(session: $0, app: front) }
             let app = args["app"]?.string.flatMap { $0.isEmpty ? nil : $0 }
             if store.page(app)?.isLocked == true { return fail("the page \(app ?? "About You") \(locked)") }
-            guard let note = store.remember(text, by: by, app: app, heard: heard) else { return fail("give the text to remember") }
+            guard let note = store.remember(text, by: by, app: app, heard: heard) else {
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return fail("give the text to remember") }
+                if store.page(app)?.isLocked == true { return fail("the page \(locked)") }
+                return fail("note capacity is occupied by locked entries; ask the owner to remove or unlock an entry before saving")
+            }
             return ToolResult(text: "skills: remembered [\(note.id)] \(note.text)", jpeg: nil)
         case "forget_note":
             let which = args["text"]?.string ?? name
