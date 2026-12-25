@@ -635,3 +635,76 @@ final class VoiceTurnTimingTests: XCTestCase {
         }
     }
 }
+
+
+final class VoiceObservationSourceTests: XCTestCase {
+    func testOnlyRenderedOCRMetadataIdentifiesPictureText() {
+        func source(_ output: String) -> VoiceObservationSource {
+            VoiceTurnTiming.observationSource(
+                name: "look", actionHost: .phoneLocal, state: .done,
+                output: output, hasScreen: true, usedLiveVision: false
+            )
+        }
+
+        XCTAssertEqual(source("""
+        elements (1):
+        1 StaticText "read from the picture" [0,0,100,30]
+        """), .phoneTreeAndScreenshot)
+        XCTAssertEqual(source("""
+        elements (1): ([collapsed] = one element whose parts are not in the tree; full=true adds the text read from the picture inside it)
+        1 Cell "Label" [0,0,100,30] [collapsed]
+        """), .phoneTreeAndScreenshot)
+        XCTAssertEqual(source("app: Example   read: ok; no text read from the picture"), .phoneTreeAndScreenshot)
+        XCTAssertEqual(source("""
+        elements (1):
+        1 StaticText "Label" [0,0,100,30] (read from the picture)
+        """), .phoneScreenshotOCR)
+        XCTAssertEqual(source("elements (1, read from the picture because the element tree did not come in time; a number taps the text's centre):"), .phoneScreenshotOCR)
+    }
+}
+
+
+@MainActor
+final class VoiceRenderedOCRTests: XCTestCase {
+    private final class OCRHost: CoreHost {
+        func signingKey() throws -> RelayKey { throw URLError(.unsupportedURL) }
+        func accessHashes() -> [String] { [] }
+        func jpeg(fromPNG png: Data, width: Int, quality: Double) throws -> Data { png }
+        func runnerState() -> RunnerState { .automationReady(revision: 1) }
+        func restartRunner() {}
+        func warmUp() {}
+
+        func recognizeText(inPNG png: Data) async -> [RecognizedText]? {
+            [RecognizedText(text: "First line\nSecond line", box: Rect(x: 0, y: 0, width: 0.5, height: 0.5))]
+        }
+    }
+
+    private struct OCRTransport: HTTPTransport {
+        func send(method: String, url: URL, body: Data?, timeout: Double) async throws -> (status: Int, body: Data) {
+            let path = url.path.replacingOccurrences(of: #"^/session/[^/]+"#, with: "", options: .regularExpression)
+            let value: JSON
+            switch path {
+            case "/session": value = ["sessionId": "ocr-fixture"]
+            case "/status": value = ["ready": true]
+            case "/wda/locked": value = false
+            case "/wda/screen": value = ["screenSize": ["width": 390, "height": 844]]
+            case "/wda/activeAppInfo": value = ["bundleId": "com.example.fixture", "name": "Fixture"]
+            case "/screenshot":
+                value = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAADklEQVR4nGP4DwYMEAoAU7oL9ZisIGcAAAAASUVORK5CYII="
+            default: throw URLError(.unsupportedURL)
+            }
+            return (200, JSON.object(["value": value]).data())
+        }
+    }
+
+    func testPictureOnlyRendererWithMultilineOCRIsClassifiedAsOCR() async {
+        let core = PokiCore(config: CoreConfig(humanize: false), host: OCRHost(), transport: OCRTransport())
+        let result = await core.tool("look", arguments: "{}")
+        XCTAssertTrue(result.text.contains("elements (1, read from the picture because "), result.text)
+        XCTAssertTrue(result.text.contains("First line\nSecond line"), result.text)
+        XCTAssertEqual(VoiceTurnTiming.observationSource(
+            name: "look", actionHost: .phoneLocal, state: .done,
+            output: result.text, hasScreen: result.jpeg != nil, usedLiveVision: false
+        ), .phoneScreenshotOCR)
+    }
+}
