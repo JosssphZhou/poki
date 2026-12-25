@@ -20,28 +20,30 @@ actor MCPSessions {
 
     /// The account's client, connected; the tools it offers are saved on `MCPConnectors`.
     func client(for account: MCPConnectorAccount, connector: MCPConnector) async throws -> McpClient {
-        if let pending = connecting[account.id] {
-            return try await connected(pending, for: account.id)
+        while true {
+            if let pending = connecting[account.id] {
+                return try await connected(pending, for: account.id)
+            }
+            guard let client = clients[account.id] else { break }
+            let ready = await client.isConnected()
+            guard clients[account.id] === client else { continue }
+            if ready { return client }
+            clients[account.id] = nil
+            break
         }
-        if let client = clients[account.id], await client.isConnected(), clients[account.id] === client { return client }
-        // The isConnected await may have admitted another caller.
-        if let pending = connecting[account.id] {
-            return try await connected(pending, for: account.id)
-        }
-        clients[account.id] = nil
         let pending = Connecting(id: UUID(), task: Task { try await self.open(account, connector: connector) })
         connecting[account.id] = pending
-        do {
-            let client = try await connected(pending, for: account.id)
-            return client
-        } catch {
-            if connecting[account.id]?.id == pending.id { connecting[account.id] = nil }
-            throw error
-        }
+        return try await connected(pending, for: account.id)
     }
 
     private func connected(_ pending: Connecting, for account: UUID) async throws -> McpClient {
-        let client = try await pending.task.value
+        let client: McpClient
+        do {
+            client = try await pending.task.value
+        } catch {
+            if connecting[account]?.id == pending.id { connecting[account] = nil }
+            throw error
+        }
         guard connecting[account]?.id == pending.id || clients[account] === client else {
             throw CancellationError()
         }
@@ -89,12 +91,14 @@ actor MCPSessions {
 
     /// Connects and lists the account's tools.
     func refresh(_ account: MCPConnectorAccount, connector: MCPConnector) async {
+        var refreshing: McpClient?
         do {
             let client = try await client(for: account, connector: connector)
+            refreshing = client
             let tools = try await client.listAllTools()
             await MainActor.run { MCPConnectors.shared.reached(account.id, tools: tools) }
         } catch {
-            clients[account.id] = nil
+            if let refreshing, clients[account.id] === refreshing { clients[account.id] = nil }
             let words = MCPConnectorError.words(error)
             await MainActor.run { MCPConnectors.shared.failed(account.id, words) }
         }
@@ -121,7 +125,14 @@ actor MCPSessions {
     }
 
     func close(_ account: UUID) async {
-        connecting.removeValue(forKey: account)?.task.cancel()
+        if let pending = connecting.removeValue(forKey: account) {
+            pending.task.cancel()
+            // Own the unpublished result exactly once, even if open already returned.
+            // Do not block close on a transport that ignores cancellation.
+            Task {
+                if let client = try? await pending.task.value { await client.close() }
+            }
+        }
         let client = clients.removeValue(forKey: account)
         await client?.close()
     }

@@ -31,6 +31,30 @@ import Foundation
   let finalCount=await ConnectControl.shared.count
   precondition(finalCount==oldCount+1,"Concurrent expiry opened duplicate retry sessions")
   await retrySessions.close(retryAccount.id)
+  let stale = McpClient(requestTimeoutMs:1,clientInfo:MCPSessions.client)
+  stale.pauseProbe = true
+  await sessions.publish(account.id, stale)
+  let probes = await ConnectControl.shared.count
+  let delayed = Task { try await sessions.client(for:account,connector:connector) }
+  while await ConnectControl.shared.count == probes { await Task.yield() }
+  let replacement = McpClient(requestTimeoutMs:1,clientInfo:MCPSessions.client)
+  replacement.markReady()
+  await sessions.publish(account.id, replacement)
+  await ConnectControl.shared.release()
+  let resumed = try await delayed.value
+  precondition(resumed === replacement)
+  await sessions.close(account.id)
+  let unpublished = McpClient(requestTimeoutMs:1,clientInfo:MCPSessions.client)
+  unpublished.markReady()
+  await sessions.seedResolvedPending(account.id, client:unpublished)
+  await sessions.close(account.id)
+  for _ in 0..<10000 {
+   if !(await unpublished.isConnected()) { break }
+   await Task.yield()
+  }
+  let leaked = await unpublished.isConnected()
+  precondition(!leaked)
+  await sessions.checkFailedWaiter(account.id)
   print("PASS: connector-single-flight")
  }
 }

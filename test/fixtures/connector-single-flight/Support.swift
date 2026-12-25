@@ -29,7 +29,11 @@ final class McpClient:@unchecked Sendable {
  private let lock=NSLock();private var connected=false
  init(requestTimeoutMs:Int,clientInfo:McpImplementation){}
  func markReady() {lock.withLock{connected=true}}
- func isConnected() async->Bool {lock.withLock{connected}}
+ var pauseProbe = false
+ func isConnected() async->Bool {
+  if pauseProbe { await ConnectControl.shared.begin() }
+  return lock.withLock{connected}
+ }
  func connect(transport:StreamableHTTPTransport) async throws {await ConnectControl.shared.begin();lock.withLock{connected=true}}
  func close() async {lock.withLock{connected=false}}
  func listAllTools() async throws->[String]{[]}
@@ -42,6 +46,13 @@ final class McpClient:@unchecked Sendable {
 }
 
 extension MCPSessions {
+ func publish(_ id: UUID, _ client: McpClient) { clients[id] = client }
+ func checkFailedWaiter(_ id: UUID) async {
+  let slot = Connecting(id: UUID(), task: Task { throw CancellationError() })
+  connecting[id] = slot
+  do { _ = try await connected(slot, for: id); preconditionFailure() } catch {}
+  precondition(connecting[id] == nil)
+ }
  func seedResolvedPending(_ account:UUID,client:McpClient) {
   connecting[account]=Connecting(id:UUID(),task:Task {client})
  }
