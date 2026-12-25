@@ -1991,6 +1991,8 @@ def select_samples(
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    if args.rounds < 1:
+        raise ValueError("--rounds must be positive")
     baseline = parse_target_spec(args.baseline, "baseline")
     candidate = parse_target_spec(args.candidate, "candidate")
     manifest = load_samples_manifest(args.samples)
