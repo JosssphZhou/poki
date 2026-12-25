@@ -618,6 +618,7 @@ def parse_poki_log(
         errors.append("one or more voice tools failed")
     if screen_delivery_failures:
         errors.append("; ".join(screen_delivery_failures))
+    observed_errors = list(errors)
     if not timed_out and milestones["spoken_ms"] is None and not errors:
         errors.append("no completed voice turn observed in app log")
 
@@ -638,6 +639,7 @@ def parse_poki_log(
         "status": status,
         "timeout": timed_out,
         "error": "; ".join(errors),
+        "observed_errors": observed_errors,
         "target_confirmed": target_confirmed,
         "verified_success": verified_success,
         "premature_truncation": premature_truncation,
@@ -717,8 +719,11 @@ def record_from_bridge_report(
     reply = str(report.get("reply") or "")
     ok_flag = bool(report.get("ok"))
     raw_error = str(report.get("error") or "").strip()
+    if log_parsed:
+        raw_error = "; ".join(dict.fromkeys(filter(None, [raw_error, *log_parsed.get("observed_errors", [])])))
     timed_out = (
         bool(report.get("timeout"))
+        or bool(log_parsed and log_parsed.get("timeout"))
         or "timeout" in raw_error.lower()
         or (not ok_flag and not raw_error and milestones["spoken_ms"] is None)
     )
