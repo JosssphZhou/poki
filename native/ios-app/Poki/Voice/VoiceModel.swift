@@ -325,6 +325,28 @@ struct VoicePhoneResult: Sendable {
     }
 }
 
+/// What the phone calls of one delegated task did, whatever its backend model says afterwards.
+private struct DelegatedSteps {
+    static let notDone = "Not done: the phone steps did not run. Tell the user it failed. Backend reply: "
+    static let nothingRan = "No phone action or screen read ran for this request, so do not say anything was done on the phone. Backend reply: "
+
+    private(set) var anySucceeded = false
+    private var attempted = false
+    private var actionAttempted = false
+    private var actionSucceeded = false
+
+    var allFailed: Bool { (attempted && !anySucceeded) || (actionAttempted && !actionSucceeded) }
+
+    mutating func record(_ name: String, _ answer: PokiCore.ToolAnswer) {
+        let succeeded = !answer.isError && !answer.waitingForOwner
+        let action = name != "look" && name != "get_ios_version"
+        attempted = true
+        anySucceeded = anySucceeded || succeeded
+        actionAttempted = actionAttempted || action
+        actionSucceeded = actionSucceeded || (action && succeeded)
+    }
+}
+
 extension VoicePhoneResult {
     init(_ answer: PhoneAnswer) {
         self.init(
@@ -389,6 +411,8 @@ struct VoiceCall: Identifiable, Equatable {
     var utteranceSource: VoiceUtteranceSource? = nil
     var outcomeUnknown = false
     var state = State.running
+    var lineID: UUID? = nil
+    var ranNothing = false
     var output = ""
     /// The encoded screen when the call finished (look, do, open_app): Realtime sends it before the output.
     var screenDataURL: String?
@@ -502,6 +526,7 @@ struct VoiceLine: Identifiable, Equatable {
     let role: Role
     var text: String
     var at = Date()
+    var ok: Bool? = nil
 }
 
 enum VoicePhase: Equatable {
@@ -545,7 +570,7 @@ final class VoiceModel {
     /// The live conversation's row in the session list, and the lines that belong to it.
     private var transcript: (id: String, started: Date, from: Int)?
     @ObservationIgnored private var transcriptSaveTask: Task<Void, Never>?
-    private(set) var calls: [VoiceCall] = []
+    private(set) var calls: [VoiceCall] = [] { didSet { markSteps() } }
     /// The person spoke over Poki's answer, or stopped it: the talk's screens say so for `interruptedShows`.
     private(set) var interrupted = false
     private var interruptedLapse: Task<Void, Never>?
@@ -4302,6 +4327,8 @@ final class VoiceModel {
             }
             return
         }
+        let line = VoiceLine(role: .tool, text: Self.describe(call))
+        call.lineID = line.id
         calls.append(call)
         let local = localTools.contains(call.name)
         let localMacTool = local && macForward.handlesTool(call.name)
@@ -4312,7 +4339,7 @@ final class VoiceModel {
         let targetForCall = clock.target
         let hadPriorEffective = clock.firstEffectiveAction != nil
         phase = .thinking
-        lines.append(VoiceLine(role: .tool, text: Self.describe(call)))
+        lines.append(line)
         let goalTag = call.goalID.map { " [goal \($0) r\(call.goalRevision ?? 1)]" } ?? ""
         log.add("voice", "tool \(call.name)\(goalTag) \(call.arguments)")
         let live = usesLive
@@ -4652,6 +4679,8 @@ final class VoiceModel {
         call.receiptGoalID = activeGoalID(for: call)
         call.observationRequirement = .structuredOnly
         call.observationDelivery = .skipped(reason: "delegated")
+        let line = VoiceLine(role: .tool, text: Self.describe(call))
+        call.lineID = line.id
         calls.append(call)
         startedCallIDs.insert(call.id)
         localDelegationBusy = true
@@ -4659,7 +4688,7 @@ final class VoiceModel {
         phase = .thinking
         lastActivity = time.now()
         keepOpen()
-        lines.append(VoiceLine(role: .tool, text: Self.describe(call)))
+        lines.append(line)
         log.add("voice", "tool \(call.name) \(call.arguments)")
 
         let number = session
@@ -4691,6 +4720,7 @@ final class VoiceModel {
 
         activeLocalDelegationTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            var steps = DelegatedSteps()
             let outcome = await self.localExecutor.run(
                 goal: delegatedGoal,
                 account: account,
@@ -4700,7 +4730,9 @@ final class VoiceModel {
                 guard let self else {
                     return PokiCore.ToolAnswer(text: "Task stopped. Action not executed.", jpeg: nil, isError: true)
                 }
-                return await self.runDelegatedLocalTool(toolCall, session: number, cancellation: cancellation)
+                let answer = await self.runDelegatedLocalTool(toolCall, session: number, cancellation: cancellation)
+                steps.record(toolCall.name, answer)
+                return answer
             }
 
             guard self.activeLocalDelegationID == call.id else { return }
@@ -4727,6 +4759,11 @@ final class VoiceModel {
                 isSilent = true
             } else {
                 switch outcome {
+                case .completed(let summary) where steps.allFailed:
+                    finalState = .failed
+                    finalOutput = DelegatedSteps.notDone + summary
+                    stepStatus = .blocked
+                    isSilent = self.quietMode || self.standardAudioYielded
                 case .completed(let summary):
                     finalState = .done
                     finalOutput = summary
@@ -4756,6 +4793,8 @@ final class VoiceModel {
             }
 
             let finishedMoment = self.time.moment()
+            let nothingRan = !wasCancelled && !steps.anySucceeded
+            self.calls[index].ranNothing = nothingRan && stepStatus == .verifiedCompleted
             self.calls[index].state = finalState
             self.calls[index].output = finalOutput
             self.calls[index].silentResult = isSilent
@@ -4773,7 +4812,7 @@ final class VoiceModel {
                 var item: [String: Any] = [
                     "type": "function_call_output",
                     "call_id": call.id,
-                    "output": finalOutput,
+                    "output": nothingRan && finalState == .done ? DelegatedSteps.nothingRan + finalOutput : finalOutput,
                 ]
                 if isSilent {
                     item["scheduling"] = "SILENT"
@@ -5792,6 +5831,22 @@ final class VoiceModel {
             bytes.formIndex(before: &boundary)
         }
         return String(decoding: bytes[..<boundary], as: UTF8.self)
+    }
+
+    private func markSteps() {
+        for call in calls {
+            guard let id = call.lineID, let index = lines.firstIndex(where: { $0.id == id }) else { continue }
+            let ok: Bool? = if call.outcomeUnknown || call.state == .running {
+                nil
+            } else if call.state == .failed || call.ranNothing || call.result?.status == .blocked {
+                false
+            } else if call.result?.status == .needsOwnerInput {
+                nil
+            } else {
+                true
+            }
+            if lines[index].ok != ok { lines[index].ok = ok }
+        }
     }
 
     private static func describe(_ call: VoiceCall) -> String {

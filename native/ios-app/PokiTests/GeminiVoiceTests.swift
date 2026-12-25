@@ -2195,6 +2195,49 @@ final class GeminiVoiceTests: XCTestCase {
         XCTAssertEqual(playback.pendingBuffers, 1, "only the new turn's audio buffer should remain queued")
     }
 
+    func testDelegatedTaskIsSavedAsDoneOnlyWhenAPhoneStepRan() async throws {
+        let cases: [(tool: String?, failed: Bool, saved: Bool, told: String)] = [
+            ("open_app", false, true, "Opened Settings."),
+            ("open_app", true, false, "Not done:"),
+            (nil, false, false, "No phone action or screen read ran"),
+        ]
+        for (number, item) in cases.enumerated() {
+            let executor = StubVoiceTaskExecutor { _, performTool in
+                if let tool = item.tool {
+                    _ = await performTool(ToolCall(id: "t1", name: tool, arguments: #"{"app":"Settings"}"#))
+                }
+                return .completed("Opened Settings.")
+            }
+            let time = FakeTime()
+            let (voice, link) = try await geminiTalk(time: time, localExecutor: executor, phoneTool: { _, _, _ in
+                item.failed ? ("not_sent: automation is not ready.", true, nil)
+                    : ("app: Settings (com.apple.Preferences)   screen: 393x852 pt", false, nil)
+            })
+            defer { voice.stop() }
+            let callID = "call-outcome-\(number)"
+
+            link.receiveServer(["serverContent": ["inputTranscription": ["text": "打开设置"]]])
+            link.receiveServer(["toolCall": ["functionCalls": [[
+                "id": callID, "name": "delegate_phone_task", "args": ["goal": "打开设置"],
+            ]]]])
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline, voice.calls.first(where: { $0.id == callID })?.delivered != true {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+
+            let steps = SessionStore.entries(voice: voice.lines, started: Date()).compactMap { entry -> Bool? in
+                if case .step(_, let ok) = entry.kind { return ok == true }
+                return nil
+            }
+            XCTAssertEqual(steps, [item.saved], "case \(number)")
+            let sent = link.wireFrames.compactMap { frame -> String? in
+                let responses = (frame["toolResponse"] as? [String: Any])?["functionResponses"] as? [[String: Any]]
+                return (responses?.first?["response"] as? [String: Any])?["result"] as? String
+            }
+            XCTAssertTrue(sent.last?.hasPrefix(item.told) == true, "case \(number): \(sent)")
+        }
+    }
+
     func testGeminiCancelCurrentTaskDoesNotSwallowReplyAndReplacementRunKeepsToolsWorking() async throws {
         // 1. Synchronous BLOCKING cancel_current_task during an active delegation must not leave
         //    toolIsolation stuck in .blockingDropUntilToolResponse and swallow Gemini's spoken reply.
