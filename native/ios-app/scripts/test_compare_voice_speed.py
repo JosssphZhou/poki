@@ -298,6 +298,11 @@ class VoiceSpeedCompareTests(unittest.TestCase):
         good_eval = MOD.evaluate_comparison(good_records)
         self.assertEqual(good_eval["overall_verdict"], "speedup", good_eval["overall_reasons"])
 
+        unassigned = make_record(side="candiate", round_num=6, order_index=10, status="failed")
+        incomplete = MOD.evaluate_comparison(good_records + [unassigned])
+        self.assertEqual(incomplete["overall_detail"], "inconclusive")
+        self.assertTrue(any("invalid_side" in reason for reason in incomplete["overall_reasons"]))
+
         multi_sample_records: list[dict] = []
         order = 0
         for rnd in range(1, 6):

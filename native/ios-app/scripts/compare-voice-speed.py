@@ -1022,6 +1022,11 @@ def judge_host_comparison(
         inconclusive = True
         reasons.append(f"unrecognized_voice_host: {host!r} is not one of {', '.join(VOICE_HOSTS)}")
 
+    unassigned = len(records) - len(baseline) - len(candidate)
+    if unassigned:
+        inconclusive = True
+        reasons.append(f"invalid_side: {unassigned} trials are neither baseline nor candidate")
+
     if not baseline or not candidate:
         reasons.append("missing_baseline_or_candidate: need paired runs for both baseline and candidate")
         return {
