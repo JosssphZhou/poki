@@ -108,8 +108,7 @@ struct RemoteAudioPlaybackTracker: Sendable {
 
     mutating func evaluate(_ sample: RemoteAudioStatsSample?, at nowUptime: TimeInterval) -> RemoteSpeechSample {
         guard let sample else {
-            lastSample = nil
-            lastProgressUptime = nil
+            // An empty report is quiet, but it provides no evidence that playback counters reset.
             lastAcceptedResult = .quiet
             return .quiet
         }
@@ -203,12 +202,16 @@ struct VoiceBackgroundIdlePolicy: Sendable {
     static func evaluate(
         inBackground: Bool,
         isIdle: Bool,
+        awaitingPhoneTaskReturn: Bool,
         hasCompletedTurn: Bool,
         hasUserTurn: Bool,
         startedInBackgroundForInitialUtterance: Bool,
         openingBufferedDuration: Duration
     ) -> VoiceBackgroundIdleAction {
         guard inBackground, isIdle else { return .keepOpen }
+        if awaitingPhoneTaskReturn {
+            return .closeAfter(delay: .seconds(60), reason: "no follow-up after phone task")
+        }
         if !hasCompletedTurn && !hasUserTurn && (startedInBackgroundForInitialUtterance || openingBufferedDuration > .zero) {
             let delay = initialUtteranceWindow + openingBufferedDuration
             return .closeAfter(delay: delay, reason: "no opening speech arrived in the background")

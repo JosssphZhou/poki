@@ -82,6 +82,34 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         if let caught { throw caught }
     }
 
+    func testExpiredStatsCallbackDoesNotChangePlaybackBaseline() async throws {
+        let link = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
+        var expiredCallback: ((RemoteAudioStatsSample?) -> Void)?
+        let expired = await link.remoteSpeechSample(generation: 0, timeout: .milliseconds(100)) {
+            expiredCallback = $0
+        }
+        XCTAssertEqual(expired, .quiet)
+        let late = try XCTUnwrap(expiredCallback)
+        late(.from(inboundAudioValues: ["audioLevel": 0.08, "packetsReceived": UInt64(200)], timestampUS: 2))
+
+        let next = await link.remoteSpeechSample(generation: 0, timeout: .seconds(1)) { receive in
+            receive(.from(inboundAudioValues: ["audioLevel": 0.08, "packetsReceived": UInt64(10)], timestampUS: 1))
+        }
+        XCTAssertEqual(next, .active(freshMedia: true))
+    }
+
+    func testAlreadyCancelledStatsRequestDoesNotCollect() async {
+        let link = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
+        let task = Task { @MainActor in
+            await link.remoteSpeechSample(generation: 0, timeout: .seconds(1)) { _ in
+                XCTFail("An already cancelled request must not collect WebRTC statistics")
+            }
+        }
+        task.cancel()
+        let result = await task.value
+        XCTAssertEqual(result, .quiet)
+    }
+
     func testStaleWebRTCAudioLevelWithoutMediaProgressStopsPlaybackInsteadOfStalling() async throws {
         // 1. Unit contract on RemoteAudioPlaybackTracker: active advancing packets stay fresh across 40s,
         // frozen post-tail audioLevel (including PLC-only concealed samples) turns stale, and late callbacks are ignored.
@@ -242,6 +270,49 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         await h.time.advance(2.5)
         XCTAssertFalse(h.voice.isOn, "Missing output_audio_buffer.stopped after speech stops must force-close in background instead of stalling")
         XCTAssertTrue(h.link.closed)
+        XCTAssertEqual(h.microphone, [true, false])
+    }
+
+    func testBackgroundLiveOpeningSpeechSurvivesUntilDelegationAndPlaybackFinish() async throws {
+        let isolated = try IsolatedTestStorage(prefix: "live-opening-speech")
+        defer { try? isolated.tearDown() }
+        for sendsSpeechStart in [false, true] {
+            let h = VoiceHarness(storage: isolated.storage)
+            defer { h.voice.stop(immediately: true); h.enterForeground() }
+            h.enterBackground()
+            await h.liveTalk()
+            await h.time.advance(2)
+            if sendsSpeechStart {
+                h.link.play(["type": "input_audio_buffer.speech_started", "item_id": "first"])
+                XCTAssertTrue(h.voice.isOn)
+            }
+            h.link.playLiveTranscript("Open", startMS: 0, endMS: 300, itemID: "first")
+            XCTAssertTrue(h.voice.isOn)
+            h.link.playLiveTranscript(" Settings", startMS: 300, endMS: 900, itemID: "first")
+            await h.time.advance(16)
+            XCTAssertTrue(h.voice.isOn)
+            XCTAssertEqual(h.microphone, [true])
+            h.link.playDelegation("d1")
+            await h.startRemoteSpeech()
+            XCTAssertEqual(h.voice.phase, .speaking)
+            await h.stopRemoteSpeech()
+            XCTAssertFalse(h.voice.isOn)
+            XCTAssertEqual(h.microphone, [true, false])
+        }
+    }
+
+    func testBackgroundLiveOpeningSpeechWithoutAReplyStillTimesOut() async throws {
+        let isolated = try IsolatedTestStorage(prefix: "live-opening-timeout")
+        defer { try? isolated.tearDown() }
+        let h = VoiceHarness(storage: isolated.storage)
+        defer { h.voice.stop(immediately: true); h.enterForeground() }
+        h.enterBackground()
+        await h.liveTalk()
+        h.link.playLiveTranscript("Open Settings")
+        await h.time.advance(29)
+        XCTAssertTrue(h.voice.isOn)
+        await h.time.advance(1)
+        XCTAssertFalse(h.voice.isOn)
         XCTAssertEqual(h.microphone, [true, false])
     }
 
@@ -724,5 +795,17 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         XCTAssertFalse(stopHarness.voice.isOn, "Zero-argument voice.stop reference must end an active talk cleanly")
         XCTAssertTrue(stopHarness.link.closed)
         XCTAssertEqual(stopHarness.microphone, [true, false])
+    }
+
+    func testMissingAudioStatsDoNotMakeFrozenCountersFresh() {
+        var tracker = RemoteAudioPlaybackTracker()
+        func sample(packets: UInt64, timestamp: Double) -> RemoteAudioStatsSample {
+            .from(inboundAudioValues: ["audioLevel": 0.08, "packetsReceived": packets], timestampUS: timestamp)
+        }
+
+        XCTAssertEqual(tracker.evaluate(sample(packets: 10, timestamp: 1_000_000), at: 1), .active(freshMedia: true))
+        XCTAssertEqual(tracker.evaluate(nil, at: 1.4), .quiet)
+        XCTAssertEqual(tracker.evaluate(sample(packets: 10, timestamp: 2_000_000), at: 2), .stale)
+        XCTAssertEqual(tracker.evaluate(sample(packets: 11, timestamp: 3_000_000), at: 3), .active(freshMedia: true))
     }
 }

@@ -203,7 +203,7 @@ enum VoiceError: LocalizedError {
         case .noBridge: "Set up Poki's model first (an OpenAI key talks fastest), or enter a voice bridge address from your Mac."
         case .appAudioNeedsKeyOrBridge: "Ask about App Audio isn't available with ChatGPT sign-in alone. Add an API key or voice bridge, or stop listening to app audio to keep using ChatGPT voice."
         case .timeout(let what): "\(what) took too long."
-        case .noPath: "The voice connection could not reach OpenAI over this network. Check Wi-Fi or cellular, or a VPN or proxy app that blocks calls, then try again."
+        case .noPath: "Poki couldn’t reach OpenAI. Check your internet connection and try again."
         case .noWebRTC: "WebRTC could not start"
         case .noOffer: "WebRTC made no connection offer."
         }
@@ -219,7 +219,7 @@ enum VoiceError: LocalizedError {
         case .noBridge: AppLocalization.text(LocalizedStringResource("Set up Poki's model first (an OpenAI key talks fastest), or enter a voice bridge address from your Mac."))
         case .appAudioNeedsKeyOrBridge: AppLocalization.text(LocalizedStringResource("Ask about App Audio isn't available with ChatGPT sign-in alone. Add an API key or voice bridge, or stop listening to app audio to keep using ChatGPT voice."))
         case .timeout(let what): AppLocalization.text(LocalizedStringResource("\(what) took too long."))
-        case .noPath: AppLocalization.text(LocalizedStringResource("The voice connection could not reach OpenAI over this network. Check Wi-Fi or cellular, or a VPN or proxy app that blocks calls, then try again."))
+        case .noPath: AppLocalization.text(LocalizedStringResource("Poki couldn’t reach OpenAI. Check your internet connection and try again."))
         case .noWebRTC: AppLocalization.text(LocalizedStringResource("WebRTC could not start"))
         case .noOffer: AppLocalization.text(LocalizedStringResource("WebRTC made no connection offer."))
         }
@@ -599,7 +599,7 @@ final class VoiceModel {
     private var sessionEntryRoute: VoiceEntryRoute?
     private var sessionVoiceHost: VoiceHost?
     private var sessionTurn = 0
-    private var callActions: [String: (index: Int, host: VoiceActionHost, observationSource: VoiceObservationSource)] = [:]
+    private var callActions: [String: (index: Int, host: VoiceActionHost, observationSource: VoiceObservationSource, turn: Int)] = [:]
 
     private var link: VoiceConnection?
     private var startupMode: VoiceStartupMode?
@@ -975,8 +975,7 @@ final class VoiceModel {
     private var lastLines: [VoiceLine] = []
     private var inBackground = UIApplication.shared.applicationState == .background
 
-    /// Background idle turns close immediately after completion; only a freshly background-started
-    /// session waiting for its opening utterance keeps a short capture window.
+    private var awaitingPhoneTaskReturn = false
     static let backgroundInitialUtteranceWindow: Duration = VoiceBackgroundIdlePolicy.initialUtteranceWindow
     /// How long an unconfirmed Codex `handoff_request` may hold the session busy before timing out
     /// back to idle when no backend turn starts (e.g. an empty handoff transcript).
@@ -1123,9 +1122,6 @@ final class VoiceModel {
         self.hasSubscriptionBridge = codex != nil
         self.codex = codex ?? UnavailableSubscriptionVoice()
         self.localExecutor = localExecutor ?? VoiceLocalExecutor()
-        // In the foreground silence stays open until the owner ends it. In the background, active
-        // tasks and initial background capture keep running, while completed turns or idle sessions
-        // release the microphone and audio session immediately.
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -1153,6 +1149,7 @@ final class VoiceModel {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.inBackground = false
+                self.awaitingPhoneTaskReturn = false
                 self.keepOpen()
             }
         })
@@ -1500,6 +1497,7 @@ final class VoiceModel {
         fastVoiceCaptureFailure = nil
         needsChatGPTSignIn = false
         standardAudioYielded = false
+        awaitingPhoneTaskReturn = false
         hasCompletedTurnInSession = false
         startedInBackgroundForInitialUtterance = inBackground
         backendCompletionWindow = nil
@@ -1817,6 +1815,7 @@ final class VoiceModel {
         } catch {
             // Ended while connecting: stop() already put everything back.
             guard number == session, liveCloseTimeout == nil else { return nil }
+            if !Task.isCancelled, openingDictation != nil { return number }
             if Task.isCancelled || error is CancellationError {
                 if let grant, backgroundRecordingGrant?.grant.token == grant.token {
                     backgroundRecordingGrant = nil
@@ -2256,6 +2255,11 @@ final class VoiceModel {
     /// Confirmed Codex work, or a freshly requested handoff awaiting `turnStarted`.
     private var codexWorkPending: Bool { codexBusy || codexHandoffPending }
 
+    private var awaitingOpeningLiveReply: Bool {
+        inBackground && startedInBackgroundForInitialUtterance && usesLive && !usesCodexLive
+            && hasUserTurnInSession && !hasCompletedTurnInSession && !quietMode && !liveSpeechStopped
+    }
+
     private var answerDue: Bool {
         awaitingAnswer || deferredTranscriptResponse || liveAwaitingPlayback || !liveResultReceipts.isEmpty || !observationRetries.isEmpty
             || !pendingObservationEvents.isEmpty
@@ -2267,7 +2271,7 @@ final class VoiceModel {
     /// that is running is not the server's to answer for, and it has its own time limits.
     /// An unconfirmed `handoff_request` must not suppress server stall detection before `turnStarted`.
     private var waitingOnServer: Bool {
-        !ready || (awaitingAnswer || deferredTranscriptResponse || liveAwaitingPlayback || !liveResultReceipts.isEmpty || activeResponse != nil || wantsResponse
+        !ready || (awaitingOpeningLiveReply || awaitingAnswer || deferredTranscriptResponse || liveAwaitingPlayback || !liveResultReceipts.isEmpty || activeResponse != nil || wantsResponse
             || !pendingObservationEvents.isEmpty || pendingRealtimeTurns > 0 || phase == .hearing || phase == .speaking)
             && !calls.contains { $0.state == .running } && !codexBusy && !localDelegationBusy
     }
@@ -2302,11 +2306,8 @@ final class VoiceModel {
     }
 
     /// The answer has played and nothing it asked for is still running or still to be said.
-    private var idle: Bool { link != nil && ready && !answerDue }
+    private var idle: Bool { link != nil && ready && !answerDue && !awaitingOpeningLiveReply }
 
-    /// In the background, completed turns and idle sessions release the microphone and audio session
-    /// immediately. Freshly background-started sessions waiting for an opening utterance keep a short
-    /// initial listen window. In the foreground, silence stays open.
     private func endIfDone() {
         if standardAudioYielded {
             guard !hasRunningVoiceTask else { return }
@@ -2315,10 +2316,12 @@ final class VoiceModel {
             return
         }
         guard endWindow == nil else { return }
+        if !inBackground && idle { awaitingPhoneTaskReturn = false }
         let openingDelay = openingCapture?.controller.bufferedDuration ?? .zero
         switch VoiceBackgroundIdlePolicy.evaluate(
             inBackground: inBackground,
             isIdle: idle,
+            awaitingPhoneTaskReturn: awaitingPhoneTaskReturn && !quietMode,
             hasCompletedTurn: hasCompletedTurnInSession,
             hasUserTurn: hasUserTurnInSession,
             startedInBackgroundForInitialUtterance: startedInBackgroundForInitialUtterance,
@@ -2906,7 +2909,8 @@ final class VoiceModel {
         switch method {
         case "thread/realtime/closed", "thread/realtime/error":
             let needsSignIn = CodexVoice.failure(in: params, fallback: .ended) == .signIn
-            closed("the ChatGPT voice session ended", session: number, confirmed: method == "thread/realtime/closed")
+            closed("the ChatGPT voice session ended", session: number, confirmed: method == "thread/realtime/closed",
+                   allowOpeningDictation: !needsSignIn)
             if needsSignIn {
                 needsChatGPTSignIn = true
                 setLost(CodexVoice.Failure.signIn.localizedDescription, session: number)
@@ -3675,7 +3679,7 @@ final class VoiceModel {
         clock.actionCount += 1
         let actionIndex = clock.actionCount
         clock.callNames.append(call.name)
-        callActions[call.id] = (actionIndex, actionHost, .none)
+        callActions[call.id] = (actionIndex, actionHost, .none, clock.turn)
         var fields = actionFields(index: actionIndex, call: call, host: actionHost)
         if let sinceSaid = clock.moments[.said].map({ VoiceTurnTiming.elapsedMS(from: $0, to: moment) }) {
             fields.append(("since_said_ms", "\(sinceSaid)"))
@@ -3685,6 +3689,7 @@ final class VoiceModel {
     }
 
     private func recordActionEnd(call: VoiceCall, state: VoiceCall.State, timing: VoiceCallTiming) {
+        guard call.session == session, callActions[call.id]?.turn == clock.turn else { return }
         ensureTurnContext()
         clock.record(.toolDone, at: timing.endMoment)
         clock.recordActionHost(timing.actionHost)
@@ -3700,7 +3705,7 @@ final class VoiceModel {
         if timing.observationSource != .none {
             clock.observationSource = timing.observationSource
         }
-        callActions[call.id] = (timing.actionIndex, timing.actionHost, timing.observationSource)
+        callActions[call.id]?.observationSource = timing.observationSource
         if timing.effective {
             if clock.firstEffectiveAction == nil {
                 clock.record(.firstEffectiveAction, at: timing.dispatchMoment)
@@ -3744,6 +3749,7 @@ final class VoiceModel {
     }
 
     private func recordResultDelivered(call: VoiceCall, at moment: TurnMoment) {
+        guard call.session == session, callActions[call.id]?.turn == clock.turn else { return }
         ensureTurnContext()
         clock.record(.delivered, at: moment)
         let info = callActions[call.id]
@@ -5097,6 +5103,9 @@ final class VoiceModel {
             log.add("voice", "tool refused during media questions")
             return VoicePhoneResult(text: Self.mediaToolRefusal, failed: true, screen: nil)
         }
+        if !inBackground, name == "open_app" || name == "do" {
+            awaitingPhoneTaskReturn = true
+        }
         if let phoneToolResult {
             return await phoneToolResult(name, arguments, cancellation)
         }
@@ -5148,7 +5157,7 @@ final class VoiceModel {
         calls[index].finished = endMoment.date
         if let timing {
             recordActionEnd(call: calls[index], state: state, timing: timing)
-        } else {
+        } else if calls[index].session == session, callActions[id]?.turn == clock.turn {
             clock.record(.toolDone, at: endMoment)
         }
         let summary = Self.summarizeToolOutput(tool: calls[index].name, rawOutput: rawToolOutput ?? output,
