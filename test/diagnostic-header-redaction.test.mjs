@@ -13,9 +13,11 @@ test('diagnostic-header-redaction regression in production Swift', {skip: proces
  t.after(() => rm(dir, {recursive:true, force:true}));
  let source = await readFile(join(root, 'native/ios-app/Poki/Chat/LocalModelErrorDiagnosticLog.swift'), 'utf8');
  source = 'import Foundation\nenum LocalModelErrorDiagnosticLog { static let maxErrorTextLength = 600\n' + source.slice(source.indexOf('    static func scrubErrorText'), source.indexOf('    static func record(')) + '\n}';
+ const voice = await readFile(join(root, 'native/ios-app/Poki/Voice/VoiceDirect.swift'), 'utf8');
+ source += '\nenum VoiceDirect {\n' + voice.slice(voice.indexOf('    static func scrubSecrets'), voice.indexOf('    private static func openAIError', voice.indexOf('    static func scrubSecrets'))) + '\n}';
  await writeFile(join(dir, 'Source.swift'), source);
  const bin = join(dir, 'check');
- await exec('swiftc', ['-parse-as-library', join(dir, 'Source.swift'), join(root, 'test/fixtures/diagnostic-header-redaction/Support.swift'), join(root, 'test/fixtures/diagnostic-header-redaction/main.swift'), '-o', bin], {timeout:180000});
+ await exec('swiftc', ['-parse-as-library', join(dir, 'Source.swift'), join(root, 'test/fixtures/diagnostic-header-redaction/main.swift'), '-o', bin], {timeout:180000});
  const {stdout} = await exec(bin, [dir], {timeout:10000});
  assert.match(stdout, /PASS: diagnostic-header-redaction/);
 });

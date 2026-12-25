@@ -38,24 +38,24 @@ enum LocalModelErrorDiagnosticLog {
 
     static func scrubErrorText(_ raw: String, apiKey: String? = nil) -> String {
         var text = raw
-        text = VoiceDirect.scrubSecrets(text)
         // Redact sensitive URL query values (api_key, key, token, access_token, auth, secret, sig).
         text = text.replacingOccurrences(
             of: #"(?i)([?&](?:api[_-]?key|key|token|access[_-]?token|authorization|auth|secret|sig|signature)=)[^&\s"'<>]+"#,
             with: "$1[redacted]",
             options: .regularExpression
         )
-        // Redact sensitive header echoes (Authorization, x-api-key, Cookie).
+        // Quoted dictionary fields end with their escaped string value. A raw header,
+        // including a Cookie starting with a quoted value, runs to the line ending.
         text = text.replacingOccurrences(
-            of: #"(?im)\b((?:authorization|x-api-key|api-key|cookie)["']?\s*[:=]\s*)[^\r\n]+"#,
+            of: #"(?im)\b((?:authorization|x-api-key|api-key|cookie)["']?[ \t]*[:=][ \t]*)(?:"(?:\\.|[^"\\\r\n])*"(?=[ \t]*[,}\]])|'(?:\\.|[^'\\\r\n])*'(?=[ \t]*[,}\]])|[^\r\n]+)"#,
             with: "$1[redacted]",
             options: .regularExpression
         )
         // Preserve credential field names until structured redaction has consumed their values.
-        if let apiKey, !apiKey.isEmpty {
+        if let apiKey, apiKey.count >= 6 {
             text = text.replacingOccurrences(of: apiKey, with: "[redacted]")
         }
-        text = text
+        text = VoiceDirect.scrubSecrets(text)
             .split(whereSeparator: { $0.isNewline || $0 == "\r" })
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
