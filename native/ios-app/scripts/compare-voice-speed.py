@@ -168,6 +168,9 @@ def validate_samples_manifest(manifest: dict[str, Any]) -> list[str]:
     rehearsal_count = 0
 
     for idx, sample in enumerate(samples):
+        if not isinstance(sample, dict):
+            errors.append(f"sample[{idx}] must be an object")
+            continue
         sid = sample.get("id")
         if not isinstance(sid, str) or not sid.strip():
             errors.append(f"sample[{idx}] missing non-empty id")
@@ -177,7 +180,7 @@ def validate_samples_manifest(manifest: dict[str, Any]) -> list[str]:
         seen_ids.add(sid)
 
         u_idx = sample.get("utterance_index")
-        if not isinstance(u_idx, int) or u_idx < 1 or u_idx > 99:
+        if type(u_idx) is not int or u_idx < 1 or u_idx > 99:
             errors.append(f"{sid}: utterance_index must be an integer in 1..99")
         elif u_idx in seen_indices:
             errors.append(f"{sid}: duplicate utterance_index {u_idx}")
@@ -213,7 +216,7 @@ def validate_samples_manifest(manifest: dict[str, Any]) -> list[str]:
         elif host in seen_classes:
             seen_classes[host].add(u_class)
 
-        edges = sample.get("edge_flags") or []
+        edges = sample.get("edge_flags", [])
         if not isinstance(edges, list):
             errors.append(f"{sid}: edge_flags must be a list")
         else:
@@ -229,7 +232,12 @@ def validate_samples_manifest(manifest: dict[str, Any]) -> list[str]:
         elif cat != "core_speed":
             errors.append(f"{sid}: invalid checklist_category {cat!r}")
 
-        modes = sample.get("entry_modes") or []
+        modes = sample.get("entry_modes")
+        if not isinstance(modes, list) or not modes or any(
+            mode not in ("rehearsal", "bridge_replay") for mode in modes
+        ):
+            errors.append(f"{sid}: entry_modes must list supported entry modes")
+            continue
         if "rehearsal" in modes:
             rehearsal_count += 1
             if sample.get("rehearsal_variant") not in ("1", "lost"):

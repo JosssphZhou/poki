@@ -267,6 +267,17 @@ class VoiceSpeedCompareTests(unittest.TestCase):
                         self.assertEqual(summary["overall_verdict"], "speedup")
                         self.assertIn("**SPEEDUP**", proc.stdout)
 
+    def test_voice_manifest_types(self):
+        for bad in (None, {"utterance_index": True}, {"entry_modes": "rehearsal"},
+                    {"edge_flags": {}}, {"entry_modes": ["unknown"]}):
+            with self.subTest(bad=bad):
+                data = MOD.load_samples_manifest(SAMPLES_PATH)
+                if bad is None:
+                    data["samples"].append(None)
+                else:
+                    data["samples"][0].update(bad)
+                self.assertTrue(MOD.validate_samples_manifest(data))
+
     def test_annotated_export_preserves_regressed_success_rate_via_cli(self):
         failed = {"status": "failed", "target_confirmed": False, "target_confirmed_ms": None}
         records = make_paired_rounds(
