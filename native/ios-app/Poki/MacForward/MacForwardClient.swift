@@ -83,16 +83,18 @@ protocol MacForwardHTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
-final class URLSessionMacForwardTransport: NSObject, MacForwardHTTPTransport, URLSessionTaskDelegate, @unchecked Sendable {
-    private lazy var session: URLSession = {
+final class URLSessionMacForwardTransport: MacForwardHTTPTransport {
+    private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        return URLSession(configuration: config, delegate: RedirectBlocker(), delegateQueue: nil)
     }()
+
+    deinit { session.invalidateAndCancel() }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (file, response) = try await session.download(for: request)
@@ -103,14 +105,16 @@ final class URLSessionMacForwardTransport: NSObject, MacForwardHTTPTransport, UR
         return (try Data(contentsOf: file, options: .mappedIfSafe), http)
     }
 
-    // Never follow redirects so Bearer credentials and tool calls never leave the paired host.
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest
-    ) async -> URLRequest? {
-        nil
+    private final class RedirectBlocker: NSObject, URLSessionTaskDelegate {
+        // Never follow redirects so Bearer credentials and tool calls never leave the paired host.
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest
+        ) async -> URLRequest? {
+            nil
+        }
     }
 }
 
