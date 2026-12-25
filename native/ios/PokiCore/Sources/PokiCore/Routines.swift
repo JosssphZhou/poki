@@ -2423,9 +2423,18 @@ extension Computer {
 extension String {
     /// `{{name}}` replaced by the parameter's value.
     func replacingParams(_ params: [String: String]) -> String {
-        var out = self
-        for (k, v) in params { out = out.replacingOccurrences(of: "{{\(k)}}", with: v) }
-        return out
+        guard !params.isEmpty else { return self }
+        let pattern = params.keys.map { NSRegularExpression.escapedPattern(for: "{{\($0)}}") }
+            .sorted().joined(separator: "|")
+        guard let expression = try? NSRegularExpression(pattern: pattern) else { return self }
+        let source = self as NSString
+        let out = NSMutableString(string: self)
+        // Match the original template once; inserted values are literal, not another template.
+        for match in expression.matches(in: self, range: NSRange(location: 0, length: source.length)).reversed() {
+            let key = String(source.substring(with: match.range).dropFirst(2).dropLast(2))
+            if let value = params[key] { out.replaceCharacters(in: match.range, with: value) }
+        }
+        return out as String
     }
 }
 
