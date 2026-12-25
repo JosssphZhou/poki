@@ -5,15 +5,59 @@ import XCTest
 
 @MainActor
 final class IdleReturnTests: XCTestCase {
+    func testIdleReturnTransportDoesNotSuspendAfterCleanup() async throws {
+        let transport = IdleReturnTransport(session: FakeAutomation())
+        await transport.leaveOrigin()
+        await transport.finishActivation()
+        let observer = expectation(description: "late observer returned")
+        let request = expectation(description: "late request returned")
+        let url = try XCTUnwrap(URL(string: "https://fixture.invalid/wda/apps/activate"))
+        Task { await transport.waitForActivation(); observer.fulfill() }
+        await fulfillment(of: [observer], timeout: 1)
+        Task {
+            // The fake session is closed. Only completion matters here.
+            _ = try? await transport.send(method: "POST", url: url, body: nil, timeout: 1)
+            request.fulfill()
+        }
+        await fulfillment(of: [request], timeout: 1)
+        await transport.finishActivation()
+    }
+
+    func testIdleReturnTransportReleasesBothOverlappingActivations() async throws {
+        let transport = IdleReturnTransport(session: FakeAutomation())
+        await transport.leaveOrigin()
+        let requests = expectation(description: "both requests returned")
+        requests.expectedFulfillmentCount = 2
+        let url = try XCTUnwrap(URL(string: "https://fixture.invalid/wda/apps/activate"))
+        for _ in 0..<2 {
+            Task {
+                _ = try? await transport.send(method: "POST", url: url, body: nil, timeout: 1)
+                requests.fulfill()
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await transport.activationCount < 2 && ContinuousClock.now < deadline { await Task.yield() }
+        let count = await transport.activationCount
+        await transport.finishActivation()
+        XCTAssertEqual(count, 2)
+        await fulfillment(of: [requests], timeout: 1)
+    }
+
     func testForegroundDuringIdleReturnKeepsAutomationUntilActivationAnswers() async throws {
         try XCTSkipUnless(AutomationPath.current == .inProcess, "Poki Runner path")
-        InProcessWDA.gate.withLock { $0 = InProcessWDA.OpenGate() }
+        let previousGate = InProcessWDA.gate.withLock { gate in
+            let previous = gate
+            gate = InProcessWDA.OpenGate()
+            return previous
+        }
+        defer { InProcessWDA.gate.withLock { $0 = previousGate } }
         let defaults = UserDefaults.standard
         let keys = ["relayAddress", "relayEnabled", "idleStopSeconds.v4"]
         let saved = keys.map { defaults.object(forKey: $0) }
         let setup = SetupState.load()
         let session = FakeAutomation()
         let transport = IdleReturnTransport(session: session)
+        addTeardownBlock { await transport.finishActivation() }
         let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: session, transport: transport)
         defer {
             model.stopSession()
@@ -73,28 +117,32 @@ final class IdleReturnTests: XCTestCase {
 private actor IdleReturnTransport: HTTPTransport {
     private let screen: SessionScreenTransport
     private var atOrigin = true
-    private var activation: CheckedContinuation<Void, Never>?
-    private var activationWaiter: CheckedContinuation<Void, Never>?
+    private var activations: [CheckedContinuation<Void, Never>] = []
+    private var observers: [CheckedContinuation<Void, Never>] = []
     private(set) var activationCount = 0
 
     init(session: FakeAutomation) { screen = SessionScreenTransport(session: session) }
     func leaveOrigin() { atOrigin = false }
     func waitForActivation() async {
-        if activationCount > 0 { return }
-        await withCheckedContinuation { activationWaiter = $0 }
+        if atOrigin || !activations.isEmpty { return }
+        await withCheckedContinuation { observers.append($0) }
+    }
+    private func releaseObservers() {
+        for observer in observers { observer.resume() }
+        observers.removeAll()
     }
     func finishActivation() {
         atOrigin = true
-        activation?.resume()
-        activation = nil
+        releaseObservers()
+        for activation in activations { activation.resume() }
+        activations.removeAll()
     }
     func send(method: String, url: URL, body: Data?, timeout: Double) async throws -> (status: Int, body: Data) {
         if url.path.hasSuffix("/wda/apps/activate") {
             activationCount += 1
-            await withCheckedContinuation { continuation in
-                activation = continuation
-                activationWaiter?.resume()
-                activationWaiter = nil
+            if !atOrigin {
+                releaseObservers()
+                await withCheckedContinuation { activations.append($0) }
             }
         }
         if url.path.hasSuffix("/wda/activeAppInfo"), !atOrigin {
