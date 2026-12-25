@@ -1404,8 +1404,10 @@ final class VoiceModel {
     /// never changes the voice bridge and never turns on the microphone: the person enters the address
     /// and taps Talk to Poki in the app.
     func open(_ url: URL) {
-        let asked = (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map(\.name)
-        if !asked.isEmpty { log.add("voice", "a link asked for \(asked.joined(separator: ", ")); links only bring the chat to the front") }
+        // Even a query item's name can contain private text or line breaks.
+        if url.query(percentEncoded: true)?.isEmpty == false {
+            log.add("voice", "ignored link parameters and brought the chat to the front")
+        }
     }
 
     #if DEBUG
