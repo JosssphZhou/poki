@@ -856,9 +856,9 @@ final class ChatModel {
         let namedApps = chooseWorkspace && kind == .poki && app.canPlanSplitView
             ? AppIconStore.bundleIDs(namedIn: text) : []
         if !inSplitView, namedApps.count < 2, Self.direct, provider == .anthropic || provider == .openai, let key {
-            let context = Harness.taskInstructions(for: taskRequest,
+            let context = Harness.taskInstructions(for: taskRequest, memory: app.chatMemory,
                                                    asking: taskAsks,
-                                                   includeMemoryAttribution: !SkillStore.shared.notes.isEmpty,
+                                                   includeMemoryAttribution: !app.chatMemory.notes.isEmpty,
                                                    includeCountedScroll: countedScroll != nil,
                                                    includeCountedScrollReply: kind == .poki && countedScroll != nil)
             let instructions = [context.text, restoredContext, continuation].compactMap { $0 }.joined(separator: "\n\n")
@@ -1028,7 +1028,7 @@ final class ChatModel {
 
     private func runModel(_ loop: PiLoop, prepared: PreparedSend, splitSession: String?, timing: ChatStepTiming, token: Int) async -> PiLoop.Outcome {
         let taskPrompt = prepared.continuation == nil ? prepared.message : taskRequest
-        let includeMemoryAttribution = !SkillStore.shared.notes.isEmpty
+        let includeMemoryAttribution = !app.chatMemory.notes.isEmpty
         let includeCountedScroll = prepared.countedScroll != nil
         let includeCountedScrollReply = kind == .poki && includeCountedScroll
         let includeAskUser = prepared.asking && splitSession == nil
@@ -1036,7 +1036,7 @@ final class ChatModel {
         let rendersCards = kind == .poki
         let resultCardMode = Harness.resultCardMode(for: taskPrompt, rendersCards: rendersCards)
         taskResultCardMode = resultCardMode
-        let context = Harness.taskInstructions(for: taskPrompt,
+        let context = Harness.taskInstructions(for: taskPrompt, memory: app.chatMemory,
                                                inSplitView: splitSession != nil,
                                                asking: includeAskUser,
                                                includeMemoryAttribution: includeMemoryAttribution,
@@ -1550,7 +1550,7 @@ final class ChatModel {
             let turn: ModelTurn
             let declared = Harness.toolSpecs(inSplitView: false,
                                              includeScreenHistory: HistoryCapture.agentQueryAllowed,
-                                             includeMemoryAttribution: !SkillStore.shared.notes.isEmpty,
+                                             includeMemoryAttribution: !app.chatMemory.notes.isEmpty,
                                              includeCountedScroll: messageScroll != nil,
                                              includeCountedScrollReply: kind == .poki && messageScroll != nil,
                                              includePersonalContext: SensesContext.offered,

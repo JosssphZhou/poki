@@ -280,7 +280,7 @@ enum Harness {
     /// The instructions for a task: the above, then the saved notes and the skills that fit it.
     /// `asking`: the model has ask_user (the in-app chat; not a task an outside agent handed over or
     /// Voice dictation, which wait for the end and have nobody looking at the chat to answer).
-    @MainActor static func taskInstructions(for task: String, inSplitView: Bool = false,
+    @MainActor static func taskInstructions(for task: String, memory: SkillStore = .shared, inSplitView: Bool = false,
                                             asking: Bool = false,
                                             includeMemoryAttribution: Bool? = nil,
                                             includeCountedScroll: Bool? = nil,
@@ -296,7 +296,7 @@ enum Harness {
             return (parts.joined(separator: "\n\n"), [])
         }
         let namedBundleIDs = AppIconStore.bundleIDs(namedIn: task)
-        let brief = SkillStore.shared.taskBrief(for: task, apps: namedBundleIDs)
+        let brief = memory.taskBrief(for: task, apps: namedBundleIDs)
         var parts = [systemPrompt(for: task, includeAutomaticUnlock: includeAutomaticUnlock), screenScrollInstruction]
         if countedScroll { parts.append(countedScrollSection(includeReply: countedScrollReply)) }
         // Screen History reaches the chat through personal_context only (SensesContext).
@@ -329,7 +329,7 @@ enum Harness {
             parts.append(replyApprovals + (asking ? " Ask this in your reply, never with ask_user: ask_user is for choices, not permission." : ""))
         }
         parts.append(recipients)
-        if includeMemoryAttribution ?? !SkillStore.shared.notes.isEmpty {
+        if includeMemoryAttribution ?? !memory.notes.isEmpty {
             parts.append("When a saved memory changes an action in do, add used_memory_ids: [\"ID\"] on that item in actions or path.steps (not outer path/run), or on web_open/web_click/web_type. For a saved skill, check numbered steps via skills show and set run.step_memory_ids (1-based, e.g. {\"2\":[\"ID\"]}). Report only IDs that drove the action.")
         }
         parts.append("A skill or memory you ask to save is kept only after finish_task(success=true); call finish_task even for remember-only tasks and skip failed/interrupted attempts. Set optional=true only on unrequested automatic saves; omit it when requested.")

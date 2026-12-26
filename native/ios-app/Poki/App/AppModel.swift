@@ -11,6 +11,7 @@ import notify
 @Observable
 final class AppModel {
     let storage: PokiStorage
+    let chatMemory: SkillStore
     var setup: SetupState { didSet { setup.save(storage: storage) } }
     let identity: RelayIdentity
     /// The person's own relay (Connect). Poki has no default relay and sends nothing until one is set.
@@ -461,7 +462,8 @@ final class AppModel {
          requiresDiskImageCheck: Bool? = nil, imageMounted: @escaping () -> Bool = { AppModel.localDDIMounted },
          localVPNAvailable: Bool? = nil, codex: (any SubscriptionVoice)? = nil, storage: PokiStorage? = nil,
          loopback monitor: LoopbackMonitor? = nil, prepareDiskImageOnLaunch: Bool = true,
-         computerPrepared: Bool = false) {
+         computerPrepared: Bool = false, memory: SkillStore = .shared) {
+        self.chatMemory = memory
         let resolvedStorage = storage ?? .live
         self.storage = resolvedStorage
         self.computerPrepared = computerPrepared
@@ -498,7 +500,7 @@ final class AppModel {
             if SetupVault.restorePairingIfMissing(storage: resolvedStorage) { AppLog.shared.add("pairing", "pairing file restored from the Keychain after a reinstall") }
             else { SetupVault.mirrorPairingFromContainer(storage: resolvedStorage) }
         }
-        let core = LiveCore(host: host, transport: transport ?? (automationPath == .inProcess ? InProcessWDA(openingSessions: inProcessOpens) : URLSessionTransport()), storage: resolvedStorage)
+        let core = LiveCore(host: host, transport: transport ?? (automationPath == .inProcess ? InProcessWDA(openingSessions: inProcessOpens) : URLSessionTransport()), storage: resolvedStorage, memory: memory)
         self.core = core
         // Voice taps get the same rules and approval card as an agent's `do`.
         // Production instances (`storage == nil`) bind the live singleton CodexVoice bridge; isolated storage

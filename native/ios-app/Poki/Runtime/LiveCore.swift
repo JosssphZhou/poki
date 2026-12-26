@@ -14,9 +14,10 @@ final class LiveCore: CoreSession {
     private let continuation: AsyncStream<ShellEvent>.Continuation
     private var pump: Task<Void, Never>?
 
-    init(host: AppCoreHost, transport: HTTPTransport, storage: PokiStorage = .live) {
+    init(host: AppCoreHost, transport: HTTPTransport, storage: PokiStorage = .live, memory: SkillStore? = nil) {
         self.host = host
         var config = CoreConfig()
+        config.memory = memory
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
         config.relayAppVersion = "\(version) (\(build))"
