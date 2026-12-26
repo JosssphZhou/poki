@@ -534,13 +534,22 @@ final class OpeningAudioProbe: NSObject, RTCAudioDeviceDelegate, @unchecked Send
 @MainActor
 final class FakeTime {
     var now = Date(timeIntervalSince1970: 1_000_000)
-    private var waiting: [(until: Date, done: CheckedContinuation<Void, Never>)] = []
+    private var waiting: [(id: UUID, until: Date, done: CheckedContinuation<Void, Never>)] = []
 
     var clock: VoiceClock {
         VoiceClock(now: { self.now }, uptimeMS: { UInt64(max(1, Int64((self.now.timeIntervalSince1970 * 1000).rounded()))) }, sleep: { duration in
             let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
             let until = self.now.addingTimeInterval(seconds)
-            await withCheckedContinuation { self.waiting.append((until, $0)) }
+            let id = UUID()
+            await withTaskCancellationHandler {
+                guard !Task.isCancelled else { return }
+                await withCheckedContinuation { self.waiting.append((id, until, $0)) }
+            } onCancel: {
+                Task { @MainActor in
+                    guard let index = self.waiting.firstIndex(where: { $0.id == id }) else { return }
+                    self.waiting.remove(at: index).done.resume()
+                }
+            }
         })
     }
 
