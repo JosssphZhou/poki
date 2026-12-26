@@ -45,7 +45,7 @@ enum PageReader {
       case 'INPUT': return (el.getAttribute('type') || '').toLowerCase() === 'hidden' ? null : fieldRole(el);
       case 'LABEL': return el.control && el.control.type && ['checkbox', 'radio'].includes(el.control.type) ? el.control.type : null;
     }
-    if (el.isContentEditable && el.parentElement && !el.parentElement.isContentEditable) return 'textbox';
+    if (el.isContentEditable && (el === el.ownerDocument.body || !el.parentElement?.isContentEditable)) return 'textbox';
     return null;
   };
   const privateField = (el) => {
@@ -61,6 +61,7 @@ enum PageReader {
     if (/passport|identity|national.?id|id.?number|document|social.?security|ssn|tax.?id|证件|證件|身份证|身分證|护照|護照/i.test(clues)) return 'identity document';
     const inputmode = quieted.has(el) ? quieted.get(el) : el.getAttribute('inputmode');
     if (/^(numeric|decimal|tel)$/i.test(inputmode || '') || ['number', 'tel', 'email', 'file'].includes(type)) return 'private field';
+    if (el.isContentEditable && el === el.ownerDocument.body) return 'private field';
     if (type === 'search' || el.getAttribute('role') === 'searchbox' || /\b(search|query|q|keywords?)\b|搜索|搜尋|查询|查詢/i.test(clues)) return null;
     return 'private field';
   };
@@ -159,6 +160,9 @@ enum PageReader {
       delete own.parts;
     };
     function visitRoot(body) {
+      // An editable body is itself a field. Visiting its children directly would
+      // publish its value as ordinary page text instead of the field placeholder.
+      if (body.isContentEditable) { element1(body, null); return; }
       const root = { kind: 'text', parts: [] };
       lines.push(root);
       visit(body, root);
