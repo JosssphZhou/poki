@@ -73,56 +73,37 @@ enum CapsuleText {
         case app(AppCapsule, String)
     }
 
-    // Include partially typed domains. An address can contain both an app name
-    // and a connector name, neither of which should become a replacement target.
-    private static let address = try! NSRegularExpression(
-        pattern: #"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*"#
-    )
-
-    static func addressRanges(in text: String) -> [NSRange] {
-        guard text.contains("@") else { return [] }
-        return address.matches(in: text, range: NSRange(text.startIndex..., in: text)).map(\.range)
-    }
-
     /// The longest name wins where one name starts another. A Latin name counts only as a whole word,
     /// so "Slacker" stays text; an everyday word must also start with its capital ("Messages", not
     /// "messages"); a Chinese name counts anywhere, except an everyday one (`everydayChinese`),
     /// which counts only where an app goes.
     static func segments(_ plain: String) -> [Segment] {
         let text = plain as NSString
+        var context = MentionLexicon.ScanContext(plain)
         var out: [Segment] = []
-        var addresses = addressRanges(in: plain).makeIterator()
-        var address = addresses.next()
         var run = 0
         var i = 0
         while i < text.length {
-            if let current = address, i >= current.location {
-                i = max(i, NSMaxRange(current))
-                address = addresses.next()
-                continue
-            }
             let hit = Names.starting(with: text.character(at: i)).first { name in
-                let end = i + name.text.length
-                guard end <= text.length else { return false }
-                if let address, end > address.location {
-                    // A registered @account can contain an entire email address. Never
-                    // match a shorter connector inside a partial or longer domain.
-                    let limit = NSMaxRange(address)
-                    guard name.app.isConnector, name.text.hasPrefix("@"),
-                          end >= limit || (end == limit - 1 && text.character(at: end) == 0x2E) else { return false }
-                }
-                return text.compare(name.text as String, options: name.options, range: NSRange(location: i, length: name.text.length)) == .orderedSame
+                let matchEnd = i + name.text.length
+                return matchEnd <= text.length
+                    && text.compare(name.text as String, options: name.options, range: NSRange(location: i, length: name.text.length)) == .orderedSame
                     && wholeWord(name.text, at: i, in: text)
-                    && KnownApps.allowsNameMatch(name.text as String, appID: name.app.id,
-                                                 followedBy: text.substring(from: i + name.text.length))
-                    && (!name.onlyAsApp || appGoes(after: text.substring(to: i)))
+                    && allowsCapsuleContext(name, at: i, in: &context)
+                    && KnownApps.allowsNameMatch(
+                        name.text as String,
+                        appID: name.app.id,
+                        followedBy: text.substring(with: NSRange(location: matchEnd, length: min(8, text.length - matchEnd)))
+                    )
+                    && (!name.onlyAsApp || appGoes(beforeUTF16: i, in: text))
             }
             if let hit {
                 if run < i { out.append(.text(text.substring(with: NSRange(location: run, length: i - run)))) }
                 out.append(.app(hit.app, text.substring(with: NSRange(location: i, length: hit.text.length))))
                 i += hit.text.length
                 run = i
-                if hit.app.id == weChatID, let miniProgram = weChatMiniProgramPrefix(in: text.substring(from: i)) {
+                if hit.app.id == weChatID,
+                   let miniProgram = weChatMiniProgramPrefix(in: text.substring(with: NSRange(location: i, length: min(48, text.length - i)))) {
                     i += miniProgram.utf16.count
                 }
             } else {
@@ -208,6 +189,19 @@ enum CapsuleText {
         return before.isEmpty || ["打开", "打開", "用", "在", "去"].contains { before.hasSuffix($0) }
     }
 
+    /// Bounded O(trailing whitespace) check equivalent to `appGoes(after: text.substring(to: utf16Index))`.
+    private static func appGoes(beforeUTF16 utf16Index: Int, in text: NSString) -> Bool {
+        var end = utf16Index
+        while end > 0 {
+            let unit = text.character(at: end - 1)
+            guard let scalar = UnicodeScalar(unit), CharacterSet.whitespaces.contains(scalar) else { break }
+            end -= 1
+        }
+        guard end > 0 else { return true }
+        let sliceLen = min(2, end)
+        return appGoes(after: text.substring(with: NSRange(location: end - sliceLen, length: sliceLen)))
+    }
+
     /// The text a recommendation puts in the field: the app's name as the idea is written, then the
     /// sentence, whatever language the iPhone names the app in.
     static func prefill(app name: String, sentence: String) -> String {
@@ -220,6 +214,23 @@ enum CapsuleText {
         case 0x2E80...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF, 0xFF66...0xFF9F, 0x20000...0x3FFFF: true
         default: false
         }
+    }
+
+    private static func allowsCapsuleContext(
+        _ name: Names.Name,
+        at utf16Start: Int,
+        in context: inout MentionLexicon.ScanContext
+    ) -> Bool {
+        guard let range = Range(NSRange(location: utf16Start, length: name.text.length), in: context.text) else {
+            return false
+        }
+        if name.app.isConnector {
+            return MentionLexicon.isValidExplicitMention(range, in: &context)
+        }
+        if (name.text as String).unicodeScalars.contains(where: isUnspaced) {
+            return !MentionLexicon.isUnspacedInsideStructuredAddress(range, in: &context)
+        }
+        return MentionLexicon.isValidImplicitAppCapsule(range, in: &context)
     }
 
     private static func wholeWord(_ name: NSString, at i: Int, in text: NSString) -> Bool {
