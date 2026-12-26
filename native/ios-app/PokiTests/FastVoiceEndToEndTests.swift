@@ -122,7 +122,55 @@ private final class E2ESystemRecognizer: FastVoiceSystemRecognizerTransport {
     }
 }
 
+/// A stopped turn can still be waiting when the next one starts. Keep each
+/// reply separate and make teardown safe even if an assertion throws.
+@MainActor
+private final class HeldFastVoiceAction {
+    private var pending: CheckedContinuation<VoicePhoneResult, Never>?
+    private var closed = false
+    var waiting: Bool { pending != nil }
+
+    func wait() async -> VoicePhoneResult {
+        guard !closed, pending == nil else { return Self.cancelled }
+        return await withCheckedContinuation { pending = $0 }
+    }
+
+    func finish(_ result: VoicePhoneResult) {
+        closed = true
+        let reply = pending
+        pending = nil
+        reply?.resume(returning: result)
+    }
+
+    private static let cancelled = VoicePhoneResult(text: "cancelled: fixture ended", failed: true, screen: nil)
+    func cancel() { finish(Self.cancelled) }
+}
+
 final class FastVoiceEndToEndTests: XCTestCase {
+    @MainActor
+    func testHeldActionsFinishOnEarlyExitAndRejectLateWaiters() async {
+        let first = HeldFastVoiceAction()
+        let second = HeldFastVoiceAction()
+        let done = expectation(description: "Both pending replies and the late reply returned")
+        done.expectedFulfillmentCount = 3
+        @MainActor func request(_ gate: HeldFastVoiceAction) {
+            Task {
+                let result = await gate.wait()
+                XCTAssertTrue(result.failed)
+                done.fulfill()
+            }
+        }
+        do {
+            defer { first.cancel(); second.cancel() }
+            request(first)
+            request(second)
+            await waitForCondition { first.waiting && second.waiting }
+        }
+        first.cancel()
+        request(first)
+        await fulfillment(of: [done], timeout: 2)
+    }
+
     @MainActor
     func testFastVoiceSettingsDefaultDisabledKeychainIsolatedAndNeverStoredInUserDefaults() throws {
         let storage = try IsolatedTestStorage(prefix: "fast-voice-settings")
@@ -1517,7 +1565,8 @@ final class FastVoiceEndToEndTests: XCTestCase {
         var fastVoiceToolCalls: [String] = []
         var clearTapCalls = 0
         var activeCancellation: PhoneOperationCancellation?
-        var holdDoGate: CheckedContinuation<VoicePhoneResult, Never>?
+        let holdDoGate = HeldFastVoiceAction()
+        defer { holdDoGate.cancel() }
         var shouldHoldDo = false
         var showingPayment = false
 
@@ -1538,9 +1587,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
                 fastVoiceToolCalls.append(name)
                 activeCancellation = cancellation
                 if name == "do", shouldHoldDo {
-                    return await withCheckedContinuation { continuation in
-                        holdDoGate = continuation
-                    }
+                    return await holdDoGate.wait()
                 }
                 if name == "look" {
                     let title = showingPayment ? "Pay $500" : "Open catalog"
@@ -1622,10 +1669,10 @@ final class FastVoiceEndToEndTests: XCTestCase {
         shouldHoldDo = true
         recognizer.emit("点击商品目录", isFinal: true)
         let waitHold = ContinuousClock.now + .seconds(2)
-        while holdDoGate == nil, ContinuousClock.now < waitHold {
+        while !holdDoGate.waiting, ContinuousClock.now < waitHold {
             await Task.yield()
         }
-        let suspendedDoGate = try XCTUnwrap(holdDoGate, "Fast Voice do action must be suspended in flight before stop() cancels it")
+        guard holdDoGate.waiting else { return XCTFail("Fast Voice do action must be suspended in flight before stop() cancels it") }
         XCTAssertEqual(fastVoiceToolCalls, ["look", "do"], "Fast Voice must have reached and suspended inside the do step before stop()")
         let opCancel = try XCTUnwrap(activeCancellation)
         XCTAssertFalse(opCancel.isCancelled)
@@ -1633,8 +1680,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
         voice.stop()
         XCTAssertFalse(voice.isFastVoiceActive)
         XCTAssertTrue(opCancel.isCancelled, "Stopping Fast Voice must immediately cancel its in-flight operation")
-        holdDoGate = nil
-        suspendedDoGate.resume(returning: VoicePhoneResult(text: "cancelled: stopped", failed: true, screen: nil))
+        holdDoGate.finish(VoicePhoneResult(text: "cancelled: stopped", failed: true, screen: nil))
         XCTAssertTrue(standardToolCalls.isEmpty)
         XCTAssertEqual(clearTapCalls, 0)
     }
@@ -2519,7 +2565,10 @@ final class FastVoiceEndToEndTests: XCTestCase {
         var toolCalls: [(name: String, args: String)] = []
         var shouldHoldNextDo = false
         var activeStream: CancellationToken?
-        var heldDoGate: CheckedContinuation<VoicePhoneResult, Never>?
+        let typingGate = HeldFastVoiceAction()
+        let suspendedGate = HeldFastVoiceAction()
+        var heldDoGate = typingGate
+        defer { typingGate.cancel(); suspendedGate.cancel() }
         var heldDoCancellation: PhoneOperationCancellation?
         let uptime = LockedClock(300)
         let launchPCM = Data([0x10, 0x02])
@@ -2535,9 +2584,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
                 }
                 if shouldHoldNextDo {
                     heldDoCancellation = cancellation
-                    return await withCheckedContinuation { cont in
-                        heldDoGate = cont
-                    }
+                    return await heldDoGate.wait()
                 }
                 if args.contains("com.tencent.xin") {
                     engineAdapter.emitPCM?(launchPCM)
@@ -2671,8 +2718,8 @@ final class FastVoiceEndToEndTests: XCTestCase {
         shouldHoldNextDo = true
         let typeAgain = #"{"tokens":[{"text":"在文件传输助手再发一条","is_final":true},{"text":"<end>","is_final":true}]}"#
         sonioxTransports[2].push(typeAgain)
-        await waitForCondition { heldDoGate != nil && sonioxTransports.count == 4 }
-        let typingGate = try XCTUnwrap(heldDoGate)
+        await waitForCondition { heldDoGate.waiting && sonioxTransports.count == 4 }
+        guard typingGate.waiting else { return XCTFail("Missing held typing action") }
         let typingCancel = try XCTUnwrap(heldDoCancellation)
         let typingStream = try XCTUnwrap(activeStream)
         XCTAssertTrue(toolCalls.last?.args.contains(#""type":"再发一条""#) == true)
@@ -2685,12 +2732,12 @@ final class FastVoiceEndToEndTests: XCTestCase {
         fourth.push(#"{"tokens":[{"text":"停一下","is_final":true},{"text":"<end>","is_final":true}]}"#)
         await waitForCondition { sonioxTransports.count == 5 && voice.fastVoiceStatus == .listening }
         XCTAssertEqual(toolCalls.count, beforeStop)
-        heldDoGate = nil
+        heldDoGate = suspendedGate
         sonioxTransports.last?.push(typeAgain)
-        await waitForCondition { heldDoGate != nil && sonioxTransports.count == 6 }
-        let suspendedGate = try XCTUnwrap(heldDoGate)
+        await waitForCondition { heldDoGate.waiting && sonioxTransports.count == 6 }
+        guard suspendedGate.waiting else { return XCTFail("Missing second held action") }
         let opCancel = try XCTUnwrap(heldDoCancellation)
-        typingGate.resume(returning: VoicePhoneResult(text: "did: type", failed: false, screen: nil, readApp: "com.tencent.xin"))
+        typingGate.finish(VoicePhoneResult(text: "did: type", failed: false, screen: nil, readApp: "com.tencent.xin"))
         await Task.yield()
         XCTAssertFalse(opCancel.isCancelled)
         XCTAssertEqual(voice.fastVoiceStatus, .typing)
@@ -2705,8 +2752,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
         withExtendedLifetime(talk) {}
 
         // Completing the cancelled tool later must never revive standby listening or reclaim the mic.
-        heldDoGate = nil
-        suspendedGate.resume(returning: VoicePhoneResult(text: "cancelled: voice session stopped", failed: true, screen: nil))
+        suspendedGate.finish(VoicePhoneResult(text: "cancelled: voice session stopped", failed: true, screen: nil))
         await Task.yield()
         await Task.yield()
         XCTAssertFalse(voice.isOn)
@@ -2734,7 +2780,8 @@ final class FastVoiceEndToEndTests: XCTestCase {
             let engineAdapter = E2EAudioEngineAdapter()
             let recognizer = E2ESystemRecognizer()
             var micHoldTransitions: [Bool] = []
-            var heldDoGate: CheckedContinuation<VoicePhoneResult, Never>?
+            let heldDoGate = HeldFastVoiceAction()
+            defer { heldDoGate.cancel() }
             var heldDoCancel: PhoneOperationCancellation?
 
             let voice = VoiceModel(
@@ -2742,9 +2789,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
                 phoneTool: { _, _, _ in ("ok", false, nil) },
                 fastVoicePhoneToolResult: { _, _, cancellation in
                     heldDoCancel = cancellation
-                    return await withCheckedContinuation { cont in
-                        heldDoGate = cont
-                    }
+                    return await heldDoGate.wait()
                 },
                 holdMicrophone: { micHoldTransitions.append($0) },
                 readyCue: {},
@@ -2780,8 +2825,8 @@ final class FastVoiceEndToEndTests: XCTestCase {
                 XCTAssertNotNil(started)
             }
             recognizer.emit("打开计算器", isFinal: true)
-            await waitForCondition { heldDoGate != nil && voice.fastVoiceStatus == .working }
-            let gate = try XCTUnwrap(heldDoGate)
+            await waitForCondition { heldDoGate.waiting && voice.fastVoiceStatus == .working }
+            guard heldDoGate.waiting else { return XCTFail("Missing action during audio yield") }
             let opCancel = try XCTUnwrap(heldDoCancel)
             XCTAssertTrue(sessionAdapter.active)
             XCTAssertEqual(sessionAdapter.configureCount, 1)
@@ -2825,8 +2870,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
 
             // Finishing the in-flight action ends the session cleanly and posting interruption.ended(.shouldResume)
             // must NEVER reclaim the mic.
-            heldDoGate = nil
-            gate.resume(returning: VoicePhoneResult(text: "app: Calculator\ndid: launch", failed: false, screen: nil, readApp: "com.apple.calculator"))
+            heldDoGate.finish(VoicePhoneResult(text: "app: Calculator\ndid: launch", failed: false, screen: nil, readApp: "com.apple.calculator"))
             await waitForCondition { !voice.isOn }
             sessionAdapter.sessionState = .idle
             center.post(
