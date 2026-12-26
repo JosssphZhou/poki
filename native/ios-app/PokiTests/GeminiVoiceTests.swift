@@ -115,10 +115,12 @@ private final class LocalHTTPRedirectServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "poki-test-redirect")
     private let lock = NSLock()
     private let location: String?
-    private var requestsSeen: [String] = []
+    private var firstRequest: String?
+    private var receivedBytes = false
 
     var port: UInt16 { listener.port?.rawValue ?? 0 }
-    var requests: [String] { lock.withLock { requestsSeen } }
+    var request: String? { lock.withLock { firstRequest } }
+    var receivedAnyBytes: Bool { lock.withLock { receivedBytes } }
 
     init(redirectTo location: String?) throws {
         self.location = location
@@ -138,10 +140,21 @@ private final class LocalHTTPRedirectServer: @unchecked Sendable {
 
     private func handle(_ connection: NWConnection) {
         connection.start(queue: queue)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
-            guard let self else { return }
-            if let data, let text = String(data: data, encoding: .utf8) {
-                self.lock.withLock { self.requestsSeen.append(text) }
+        receiveHeaders(connection, buffer: Data())
+    }
+
+    private func receiveHeaders(_ connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192 - buffer.count) { [weak self] data, _, complete, error in
+            guard let self, let data, !data.isEmpty else { connection.cancel(); return }
+            self.lock.withLock { self.receivedBytes = true }
+            let request = buffer + data
+            if request.range(of: Data("\r\n\r\n".utf8)) == nil {
+                guard !complete, error == nil, request.count < 8192 else { connection.cancel(); return }
+                self.receiveHeaders(connection, buffer: request)
+                return
+            }
+            self.lock.withLock {
+                if self.firstRequest == nil { self.firstRequest = String(decoding: request, as: UTF8.self) }
             }
             let response: String
             if let location = self.location {
@@ -1741,7 +1754,7 @@ final class GeminiVoiceTests: XCTestCase {
         XCTAssertTrue(serverError.localizedDescription.contains("1011"))
         XCTAssertFalse(serverError.localizedDescription.contains(nonAIzaSecret))
 
-        // 4. Cross-host HTTP 302 redirect is refused so credentials are never forwarded.
+        // 4. Cross-origin HTTP 302 redirect is refused so credentials are never forwarded.
         let redirectTarget = try LocalHTTPRedirectServer(redirectTo: nil)
         defer { redirectTarget.stop() }
         let redirectSource = try LocalHTTPRedirectServer(redirectTo: "http://127.0.0.1:\(redirectTarget.port)/steal")
@@ -1761,7 +1774,15 @@ final class GeminiVoiceTests: XCTestCase {
         } catch {
             XCTAssertFalse(error.localizedDescription.contains(aizaSecret))
         }
-        XCTAssertTrue(redirectTarget.requests.isEmpty, "VoiceSocketLink must never follow HTTP redirects with x-goog-api-key")
+        let request = try XCTUnwrap(redirectSource.request, "The handshake must reach the redirect source")
+        let lines = request.components(separatedBy: "\r\n")
+        XCTAssertTrue(lines.first?.hasPrefix("GET /ws ") == true)
+        XCTAssertTrue(lines.contains { line in
+            let pair = line.split(separator: ":", maxSplits: 1)
+            return pair.count == 2 && pair[0].lowercased() == "x-goog-api-key"
+                && pair[1].trimmingCharacters(in: .whitespaces) == aizaSecret
+        })
+        XCTAssertFalse(redirectTarget.receivedAnyBytes, "VoiceSocketLink must never follow HTTP redirects with x-goog-api-key")
 
         // 5. Verify zero secret leakage across phase, transcript lines, and AppLog.
         let logs = AppLog.shared.lines.joined(separator: "\n")
