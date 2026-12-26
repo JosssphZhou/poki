@@ -2901,6 +2901,50 @@ final class GeminiVoiceTests: XCTestCase {
         )
     }
 
+    func testLateToolFailureCannotChangeReplacementDelegationProgress() async throws {
+        var release: CheckedContinuation<Void, Never>?
+        var returned = false
+        let executor = StubVoiceTaskExecutor { goal, performTool in
+            if goal.contains("First task") {
+                _ = await performTool(ToolCall(id: "late-look", name: "look", arguments: "{}"))
+                returned = true
+                return .cancelled
+            }
+            return .completed("Second task finished.")
+        }
+        let (voice, link) = try await geminiTalk(time: FakeTime(), localExecutor: executor, phoneTool: { _, _, _ in
+            await withCheckedContinuation { release = $0 }
+            return ("error: old task failed", true, nil)
+        })
+        defer {
+            release?.resume()
+            voice.stop()
+        }
+        func delegate(_ id: String, _ goal: String) {
+            link.receiveServer(["serverContent": ["inputTranscription": ["text": goal]]])
+            link.receiveServer(["toolCall": ["functionCalls": [[
+                "id": id, "name": "delegate_phone_task", "args": ["goal": goal],
+            ]]]])
+        }
+        delegate("first", "First task")
+        let startDeadline = Date().addingTimeInterval(3)
+        while release == nil, Date() < startDeadline { try await Task.sleep(for: .milliseconds(10)) }
+        let pending = try XCTUnwrap(release)
+        delegate("second", "Second task")
+        let deadline = Date().addingTimeInterval(3)
+        while voice.lastDelegationStatus?.goal != "Second task", Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let replacement = try XCTUnwrap(voice.lastDelegationStatus)
+        XCTAssertEqual(replacement.goal, "Second task")
+        release = nil
+        pending.resume()
+        let finishDeadline = Date().addingTimeInterval(3)
+        while !returned, Date() < finishDeadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(returned)
+        XCTAssertEqual(voice.lastDelegationStatus, replacement)
+    }
+
     func testVoiceModelInjectsForegroundContextAndLocalExecutorPromptEnforcesLogicalPoints() async throws {
         let instructions = VoiceDirect.localExecutorInstructions()
         XCTAssertTrue(instructions.contains("screen: WxH pt"), instructions)
