@@ -1915,9 +1915,18 @@ final class LookDoTests: XCTestCase {
             XCTAssertTrue(look.text.contains("Button \"搜索\""), "keyboard search button stays listed: \(look.text)")
 
             // Both {key: "return"} and direct ref tap on Button "搜索" must reach the keyboard key.
+            func assertSearchTap(count: Int) {
+                let taps = wda.bodies("POST /wda/tap")
+                guard taps.count == count else {
+                    return XCTFail("Expected \(count) Search taps, got \(taps.count)")
+                }
+                XCTAssertEqual(taps.last?["x"]?.double ?? 0, 353.5, accuracy: 0.5)
+                XCTAssertEqual(taps.last?["y"]?.double ?? 0, 779, accuracy: 0.5)
+            }
             let ret = await core.call("do", ["actions": [["key": "return"]]])
             XCTAssertFalse(ret.isError, ret.text)
             XCTAssertTrue(ret.text.contains("tapped the keyboard's \"搜索\" key"), ret.text)
+            assertSearchTap(count: 1)
             let searchRef = look.text.split(separator: "\n")
                 .first { $0.contains("Button \"搜索\"") }
                 .flatMap { Int($0.trimmingCharacters(in: .whitespaces).split(separator: " ").first ?? "") }
@@ -1925,9 +1934,7 @@ final class LookDoTests: XCTestCase {
             if let searchRef {
                 let tapped = await core.call("do", ["actions": [["tap": .number(Double(searchRef))]]])
                 XCTAssertFalse(tapped.isError, tapped.text)
-                let lastTap = wda.bodies("POST /wda/tap").last
-                XCTAssertEqual(lastTap?["x"]?.double ?? 0, 353.5, accuracy: 0.5)
-                XCTAssertEqual(lastTap?["y"]?.double ?? 0, 779, accuracy: 0.5)
+                assertSearchTap(count: 2)
             }
         }
 
