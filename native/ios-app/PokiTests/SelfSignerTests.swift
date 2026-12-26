@@ -566,6 +566,24 @@ final class SelfSignerTests: XCTestCase {
         return manifestURL
     }
 
+    func testLoadReadyRejectsManifestFromAnotherSlotWithoutRemovingItsSource() async throws {
+        let home = try makeIsolatedSignerHome()
+        let bundle = "nz.zheha.poki.TEAMA"
+        let fake = FakeSignerTransport(teamID: "TEAMA")
+        let signer = SelfSigner(transport: { req, prog in try await fake.send(req, prog) },
+                                homeURL: home, installedBundleID: bundle)
+        await signer.reload()
+        let refresh = try writePreparedFixture(in: home, kind: "refresh", bundleID: bundle, teamID: "TEAMA")
+        let update = try writePreparedFixture(in: home, kind: "update", bundleID: bundle, teamID: "TEAMA")
+        try Data(contentsOf: refresh).write(to: update)
+
+        signer.loadReady()
+
+        XCTAssertNil(signer.ready["update"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: update.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: refresh.path))
+    }
+
     func testLoadReadyDiscardsMismatchedBundleIDAndTeamIDCacheAndKeepsMatching() async throws {
         let home = try makeIsolatedSignerHome()
         let fake = FakeSignerTransport(

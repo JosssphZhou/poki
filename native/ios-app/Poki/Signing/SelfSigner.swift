@@ -479,7 +479,10 @@ final class SelfSigner {
     /// Validates that a prepared build matches this installed copy of Poki and the active signed-in team.
     /// Distinguishes unloaded account status (`.deferred`, keep disk cache untouched) from confirmed
     /// mismatch or signed-out / missing-team manifests (`.invalid`, delete stale cache).
-    func validatePrepared(_ prepared: Prepared) -> PreparedValidation {
+    func validatePrepared(_ prepared: Prepared, expectedKind: String? = nil) -> PreparedValidation {
+        if let expectedKind, prepared.kind != expectedKind {
+            return .invalid("The prepared build does not match the requested build type. Prepare the build again.")
+        }
         let preparedBundleID = prepared.bundle_id.trimmingCharacters(in: .whitespacesAndNewlines)
         if preparedBundleID.isEmpty {
             return .invalid("The prepared build was signed for a different app bundle identifier and cannot update this copy of Poki. Prepare the build again with the same Apple Account and team.")
@@ -540,7 +543,7 @@ final class SelfSigner {
             let url = dir.appendingPathComponent("manifest.json")
             if let data = try? Data(contentsOf: url) {
                 if let p = try? JSONDecoder().decode(Prepared.self, from: data) {
-                    switch validatePrepared(p) {
+                    switch validatePrepared(p, expectedKind: kind) {
                     case .valid:
                         break
                     case .deferred:
@@ -556,7 +559,7 @@ final class SelfSigner {
                 }
             }
             if let cached = ready[kind] {
-                switch validatePrepared(cached) {
+                switch validatePrepared(cached, expectedKind: kind) {
                 case .valid:
                     break
                 case .deferred:
@@ -580,7 +583,7 @@ final class SelfSigner {
                 try? FileManager.default.removeItem(at: dir)
                 continue
             }
-            switch validatePrepared(p) {
+            switch validatePrepared(p, expectedKind: kind) {
             case .valid:
                 if FileManager.default.fileExists(atPath: p.ipa) {
                     found[kind] = p
@@ -742,7 +745,7 @@ final class SelfSigner {
                     code: "stale_cache"
                 )
             }
-            switch self.validatePrepared(p) {
+            switch self.validatePrepared(p, expectedKind: kind) {
             case .valid:
                 break
             case .deferred:
