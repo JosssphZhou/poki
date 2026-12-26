@@ -1570,13 +1570,10 @@ final class ApprovalTests: XCTestCase {
         wda.reportsLockBeforeSession = true
         host.state.value = .starting("standing by")
         wda.set("GET /wda/locked") { _ in (200, ["value": true]) }
-        let pending = LockedBox<CheckedContinuation<AutoUnlockOutcome, Never>?>(nil)
-        let entered = expectation(description: "The task requested unlock")
+        let unlock = FirstCallHold()
         host.waitForUnlock.value = {
-            await withCheckedContinuation {
-                pending.value = $0
-                entered.fulfill()
-            }
+            await unlock.holdFirst()
+            return .unlocked
         }
         let automationRunning = LockedBox(false)
         host.onRunnerState.value = { automationRunning.value = true }
@@ -1586,12 +1583,10 @@ final class ApprovalTests: XCTestCase {
                 await core.callTool("do", arguments: #"{"actions":[{"launch":{"bundle":"com.apple.mobiletimer"}}]}"#, localTask: "stopped-task")
             }
         }
-        await fulfillment(of: [entered], timeout: 2)
+        let waiting = await eventually { unlock.waiting }
+        XCTAssertTrue(waiting, "The task requested unlock")
         operation.cancel()
-        pending.update { continuation in
-            continuation?.resume(returning: .unlocked)
-            continuation = nil
-        }
+        unlock.release()
         let result = await task.value
         XCTAssertFalse(automationRunning.value, "A stopped task cannot start automation after unlocking returns")
         XCTAssertTrue(result.text.contains("Task stopped"), result.text)
@@ -2672,28 +2667,64 @@ final class AccessibilityServerMissingTests: XCTestCase {
     }
 }
 
+/// Hold only the first callback. A test timeout can release it before it arrives.
+private final class FirstCallHold: Sendable {
+    private let state = LockedBox<(released: Bool, pending: CheckedContinuation<Void, Never>?)>((false, nil))
+
+    var waiting: Bool { state.value.pending != nil }
+
+    func holdFirst() async {
+        await withCheckedContinuation { continuation in
+            let held = state.update { state in
+                guard !state.released, state.pending == nil else { return false }
+                state.pending = continuation
+                return true
+            }
+            if !held { continuation.resume() }
+        }
+    }
+
+    func release() {
+        let pending = state.update { state -> CheckedContinuation<Void, Never>? in
+            state.released = true
+            defer { state.pending = nil }
+            return state.pending
+        }
+        pending?.resume()
+    }
+}
+
 final class LiveActivityReturnCoreTests: XCTestCase {
+    func testReleaseBeforeFirstCallDoesNotStrandALateCallback() async {
+        let hold = FirstCallHold()
+        hold.release()
+        let finished = LockedBox(false)
+        let callback = Task {
+            await hold.holdFirst()
+            finished.value = true
+        }
+        let returned = await eventually { finished.value || hold.waiting }
+        XCTAssertTrue(returned && finished.value)
+        hold.release() // Also unblock a regressed implementation before joining.
+        await callback.value
+    }
+
     func testBringBackTargetAppRefusesWhenCoreHandoffIsWaitingBeforeShellConsumesEvent() async {
         let (core, wda, _) = makeCore { $0.busyWait = 0.05 }
         let read = await core.call("look", [:])
         XCTAssertFalse(read.isError, read.text)
 
-        let keysHold = LockedBox<(entered: Bool, continuation: CheckedContinuation<Void, Never>?)>((false, nil))
+        let keysHold = FirstCallHold()
         wda.set("POST /wda/keys") { _ in
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                keysHold.value = (true, continuation)
-            }
+            await keysHold.holdFirst()
             return (200, ["value": .null])
         }
 
         let handoffCall = Task {
             await core.call("do", ["actions": [["key": "return"], ["handoff": ["kind": "password", "text": "Sign in"]]]])
         }
-        let enteredDeadline = ContinuousClock.now + .seconds(5)
-        while !keysHold.value.entered || keysHold.value.continuation == nil, ContinuousClock.now < enteredDeadline {
-            await Task.yield()
-        }
-        XCTAssertTrue(keysHold.value.entered && keysHold.value.continuation != nil)
+        let waiting = await eventually(5) { keysHold.waiting }
+        XCTAssertTrue(waiting)
 
         // Simulate the shell still having handoffText == nil and inFront == true when the step
         // transitions into handoff and releases the gate.
@@ -2701,10 +2732,7 @@ final class LiveActivityReturnCoreTests: XCTestCase {
             await core.bringBackTargetApp(why: "from the Live Activity", shouldRun: { true })
         }
 
-        keysHold.update { state -> CheckedContinuation<Void, Never>? in
-            defer { state.continuation = nil }
-            return state.continuation
-        }?.resume()
+        keysHold.release()
 
         let handoffResult = await handoffCall.value
         XCTAssertFalse(handoffResult.isError, handoffResult.text)
@@ -2719,34 +2747,19 @@ final class LiveActivityReturnCoreTests: XCTestCase {
         let initial = await core.call("look", [:])
         XCTAssertFalse(initial.isError, initial.text)
 
-        let sourceHold = LockedBox<(shouldHold: Bool, entered: Bool, continuation: CheckedContinuation<Void, Never>?)>((true, false, nil))
+        let sourceHold = FirstCallHold()
         let defaultSource: JSON = ["type": "XCUIElementTypeApplication", "label": "Settings",
                                    "rect": ["x": 0, "y": 0, "width": 390, "height": 844],
                                    "children": [["type": "XCUIElementTypeButton", "label": "General",
                                                  "rect": ["x": 16, "y": 100, "width": 358, "height": 44]]]]
         wda.set("GET /source") { _ in
-            let hold = sourceHold.update { state -> Bool in
-                guard state.shouldHold else { return false }
-                state.shouldHold = false
-                return true
-            }
-            if hold {
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    sourceHold.update { state in
-                        state.entered = true
-                        state.continuation = continuation
-                    }
-                }
-            }
+            await sourceHold.holdFirst()
             return (200, ["value": defaultSource])
         }
 
         let slowRead = Task { await core.call("look", [:]) }
-        let enteredDeadline = ContinuousClock.now + .seconds(5)
-        while !sourceHold.value.entered || sourceHold.value.continuation == nil, ContinuousClock.now < enteredDeadline {
-            await Task.yield()
-        }
-        XCTAssertTrue(sourceHold.value.entered && sourceHold.value.continuation != nil)
+        let waiting = await eventually(5) { sourceHold.waiting }
+        XCTAssertTrue(waiting)
 
         let returnTask = Task {
             await core.bringBackTargetApp(why: "from the Live Activity", shouldRun: { true })
@@ -2756,10 +2769,7 @@ final class LiveActivityReturnCoreTests: XCTestCase {
         let busy = await core.call("look", [:])
         XCTAssertTrue(busy.text.contains("busy:"), busy.text)
 
-        sourceHold.update { state -> CheckedContinuation<Void, Never>? in
-            defer { state.continuation = nil }
-            return state.continuation
-        }?.resume()
+        sourceHold.release()
         let readResult = await slowRead.value
         XCTAssertFalse(readResult.isError, readResult.text)
 
