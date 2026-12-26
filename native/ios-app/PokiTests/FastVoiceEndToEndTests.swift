@@ -3161,9 +3161,11 @@ final class FastVoiceEndToEndTests: XCTestCase {
             await waitForCondition { !voice.isOn }
 
             XCTAssertEqual(modelCalls, 1)
-            XCTAssertEqual(recordedDoArgs.count, 3, "tap, type, and send must all execute after mid-turn mic yield")
-            XCTAssertEqual(recordedDoArgs.dropFirst(1).first?.contains(#""type":"你好""#), true, "Expected type action in step 2: \(recordedDoArgs)")
-            XCTAssertEqual(recordedDoArgs.dropFirst(2).first?.contains(#""tap":9"#), true, "Expected send key in step 3: \(recordedDoArgs)")
+            let batches = try recordedDoArgs.map { args in
+                try XCTUnwrap(JSON.parse(args)["actions"]?.array)
+            }
+            XCTAssertEqual(batches, [[["tap": 8]], [["type": "你好", "ref": 8]], [["tap": 9]]],
+                           "Expected tap, type, and send after mid-turn mic yield")
             XCTAssertEqual(sessionAdapter.configureCount, 1, "Must not reclaim microphone after external secondary audio hint")
             let audioLogs = capture.lines().filter { $0.contains("fast voice audio ") }
             XCTAssertTrue(
