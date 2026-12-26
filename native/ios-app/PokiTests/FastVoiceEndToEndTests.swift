@@ -2160,7 +2160,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
         let engine = E2EAudioEngineAdapter()
         let session = E2EAudioSessionAdapter()
         var recognizers: [E2ESystemRecognizer] = []
-        var inputs: [JSON] = []
+        var batches: [[JSON]] = []
         var modelCalls = 0
         let voice = VoiceModel(
             clearTap: { _, _, _ in .clear },
@@ -2170,11 +2170,11 @@ final class FastVoiceEndToEndTests: XCTestCase {
                     return VoicePhoneResult(text: "app: Example\n 2 Other \"Editor\" [50,704,302,40]",
                                             failed: false, screen: nil, readApp: "com.example")
                 }
-                guard let action = try? JSON.parse(args)["actions"]?.array?.first else {
+                guard let actions = try? JSON.parse(args)["actions"]?.array, let action = actions.first else {
                     XCTFail(args)
                     return VoicePhoneResult(text: "Invalid action", failed: true, screen: nil)
                 }
-                inputs.append(action)
+                batches.append(actions)
                 if action["type"] != nil {
                     return VoicePhoneResult(text: "not_sent: target_changed", failed: true, screen: nil,
                                             actionFinishedAt: Date())
@@ -2214,10 +2214,12 @@ final class FastVoiceEndToEndTests: XCTestCase {
         await waitForCondition { recognizers.count == 2 && voice.fastVoiceStatus == .listening }
         XCTAssertTrue(voice.isOn && engine.running)
         XCTAssertEqual(voice.fastVoiceLiveCaption, AppLocalization.text("Poki couldn’t enter text."))
+        let failedTurn: [[JSON]] = [[["tap": 2]], [["type": "Sample", "ref": 2]]]
+        XCTAssertEqual(batches, failedTurn)
         let next = try XCTUnwrap(recognizers.dropFirst().first)
         next.emit("打开计算器", isFinal: true)
-        await waitForCondition { inputs.count == 3 && voice.fastVoiceStatus == .listening }
-        XCTAssertEqual(inputs, [["tap": 2], ["type": "Sample", "ref": 2], ["launch": ["bundle": "com.apple.calculator"]]])
+        await waitForCondition { batches.count == 3 && voice.fastVoiceStatus == .listening }
+        XCTAssertEqual(batches, failedTurn + [[["launch": ["bundle": "com.apple.calculator"]]]])
         XCTAssertEqual(modelCalls, 1)
         XCTAssertEqual(session.configureCount, 1)
         XCTAssertNil(voice.fastVoiceLiveCaption)
