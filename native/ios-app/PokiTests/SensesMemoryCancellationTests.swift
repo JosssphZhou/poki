@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 import PokiCore
 @testable import Poki
@@ -160,5 +161,49 @@ final class SensesMemoryCancellationTests: XCTestCase {
 
         XCTAssertTrue(memories.topics.isEmpty)
         XCTAssertEqual(try Data(contentsOf: file), cleared)
+    }
+
+    func testCancelledHabitReadCanRetryImmediatelyThenThrottle() async {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var reads = 0
+        let memories = SensesMemories(file: folder.appendingPathComponent("memories.json"),
+                                     learning: { true }, modelAvailable: { false }, readSightings: { _ in
+            reads += 1
+            if reads == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+            return []
+        })
+        await Task { await memories.refresh() }.value
+        await memories.refresh()
+        await memories.refresh()
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testForcedHabitRefreshSupersedesSuspendedRead() async {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let started = expectation(description: "First read suspended")
+        var suspended: CheckedContinuation<[SensesSighting], Never>?
+        var reads = 0
+        let memories = SensesMemories(file: folder.appendingPathComponent("memories.json"),
+                                     learning: { true }, modelAvailable: { false }, readSightings: { _ in
+            reads += 1
+            if reads == 1 {
+                return await withCheckedContinuation { suspended = $0; started.fulfill() }
+            }
+            return []
+        })
+        var publications = 0
+        let observer = memories.$habits.dropFirst().sink { _ in publications += 1 }
+        defer { observer.cancel() }
+        let older = Task { await memories.refresh() }
+        await fulfillment(of: [started], timeout: 2)
+        await memories.refresh()
+        XCTAssertEqual(reads, 1)
+        await memories.refresh(force: true)
+        suspended?.resume(returning: [])
+        await older.value
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(publications, 1)
     }
 }
