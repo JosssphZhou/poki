@@ -43,6 +43,25 @@ final class DictationButtonMigrationTests: XCTestCase {
         second?.resume(returning: false)
     }
 
+    func testNewDraftReleasesPendingDictation() async throws {
+        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        let field = FieldDictation()
+        var draft = ComposerAttachments()
+        var pending: CheckedContinuation<Bool, Never>?
+        field.start(model, after: "previous", allowed: {
+            await withCheckedContinuation { pending = $0 }
+        })
+        for _ in 0..<100 where pending == nil { await Task.yield() }
+        let permission = try XCTUnwrap(pending)
+        defer { field.stop(model); permission.resume(returning: false) }
+
+        let generation = draft.generation
+        draft.resetForNewDraft(dictation: field, model: model)
+        XCTAssertNotEqual(draft.generation, generation)
+        field.start(model, after: "next", allowed: { false })
+        XCTAssertEqual(field.base, "next ")
+    }
+
     private func launch() { FieldDictation.keepButtonForUpgrade(defaults: defaults, sessionsFolder: folder) }
     private var written: Bool? { defaults.object(forKey: FieldDictation.buttonKey) as? Bool }
 

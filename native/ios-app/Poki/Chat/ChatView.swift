@@ -1522,6 +1522,11 @@ struct ComposerAttachments {
         generation = UUID()
         items.removeAll()
     }
+
+    mutating func resetForNewDraft(dictation: FieldDictation, model: AppModel) {
+        dictation.cancel(model)
+        reset()
+    }
 }
 
 enum ComposerPhotoImport {
@@ -1882,7 +1887,7 @@ struct ComposerInputView: View {
             sent = nil
             resumeEditing = false
             taskSettings = nil
-            withAnimation(.snappy) { attachmentDraft.reset() }
+            withAnimation(.snappy) { attachmentDraft.resetForNewDraft(dictation: dictation, model: model) }
             problem = nil
         }
         .onChange(of: restarts) {
@@ -1890,11 +1895,10 @@ struct ComposerInputView: View {
             resumeEditing = false
             taskSettings = nil
             let hadDraft = !input.isEmpty || !attachments.isEmpty
-            withAnimation(.snappy) { attachmentDraft.reset() }
+            withAnimation(.snappy) { attachmentDraft.resetForNewDraft(dictation: dictation, model: model) }
             adding = false
             if hadDraft {
                 input = ""
-                withAnimation(.snappy) { attachmentDraft.reset() }
                 photoAssets = [:]
                 focused = false
             } else {
