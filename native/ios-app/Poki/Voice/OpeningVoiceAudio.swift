@@ -600,6 +600,9 @@ final class OpeningVoiceAudio: NSObject, RTCAudioDevice, OpeningAudioController,
         if Task.isCancelled {
             return LiveInputWait(backing: .immediate(.cancelled))
         }
+        if isYieldedToExternalAudio {
+            return LiveInputWait(backing: .immediate(.stopped))
+        }
         let muted = isInputMuted()
         let immediateOrStream: LiveInputWait.Backing = lock.withLock {
             if case .stopped = state { return .immediate(.stopped) }

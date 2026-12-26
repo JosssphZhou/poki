@@ -344,6 +344,10 @@ final class FastVoiceAudioTests: XCTestCase {
         XCTAssertFalse(session.isActive, "Interruption began must release RTCAudioSession")
         XCTAssertTrue(audio.isYieldedToExternalAudio)
 
+        // Speech authorization may finish after capture has already yielded.
+        let lateInput = await audio.waitForLiveInput(timeout: .milliseconds(100))
+        XCTAssertEqual(lateInput, .stopped)
+
         // Interruption ended while external media is still playing must not reclaim VPIO.
         center.post(
             name: AVAudioSession.interruptionNotification,
