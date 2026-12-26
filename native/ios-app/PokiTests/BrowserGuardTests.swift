@@ -243,6 +243,51 @@ final class BrowserGuardTests: XCTestCase {
         XCTAssertLessThan(phoneRules, browserRules)
     }
 
+    func testReaderRedactsEditableDocumentAndFrameRoots() async throws {
+        let browser = PokiBrowser()
+        await browser.open(try XCTUnwrap(URL(string: "about:blank")))
+        let result = try await browser.call("""
+            const reader = window.__pokiReader;
+            const snapshot = () => {
+                const page = reader.read();
+                return [...page.lines, ...page.lines.filter(line => line.startsWith('['))
+                    .map(line => reader.label(line.slice(1, line.indexOf(']'))))];
+            };
+            document.body.innerHTML = 'Public <span>heading</span><iframe></iframe>' +
+                '<div contenteditable="true">FIXTURE_DIV</div><input value="FIXTURE_INPUT">';
+            const body = document.querySelector('iframe').contentDocument.body;
+            body.contentEditable = 'true';
+            body.innerHTML = 'FIXTURE_DIRECT<span>FIXTURE_INLINE</span><p><b>FIXTURE_NESTED</b></p>';
+            const frame = snapshot();
+            document.documentElement.contentEditable = 'true';
+            document.body.id = 'search';
+            document.body.innerHTML = 'FIXTURE_MAIN<span>FIXTURE_CHILD</span>';
+            return [frame, snapshot()];
+            """)
+        let snapshots = try XCTUnwrap(result as? [[String]])
+        XCTAssertEqual(snapshots.count, 2)
+        XCTAssertTrue(snapshots.first?.contains(#"text "Public heading""#) == true)
+        for (lines, expected) in zip(snapshots, [3, 1]) {
+            XCTAssertFalse(lines.contains { $0.contains("FIXTURE_") })
+            XCTAssertEqual(lines.filter { $0.contains("(filled)") }.count, expected)
+            XCTAssertEqual(lines.filter { $0 == "private field" }.count, expected)
+        }
+    }
+
+    func testReaderKeepsSameOriginFrameBodyText() async throws {
+        let browser = PokiBrowser()
+        await browser.open(try XCTUnwrap(URL(string: "about:blank")))
+        let result = try await browser.call("""
+            const frame = document.createElement('iframe');
+            document.body.appendChild(frame);
+            frame.contentDocument.body.innerHTML =
+                'Gate <span>seven</span><p>Boarding soon</p><span hidden>Hidden</span>';
+            return window.__pokiReader.read().lines;
+            """)
+        let lines = try XCTUnwrap(result as? [String])
+        XCTAssertEqual(lines, [#"text "Gate seven""#, #"text "Boarding soon""#])
+    }
+
     /// Poki's browser is for public websites: this iPhone and its local network are not opened, in
     /// any way an address can be written. (These tests serve from 127.0.0.1, which only a test run allows.)
     func testLocalAddressesAreNotWebsites() async throws {

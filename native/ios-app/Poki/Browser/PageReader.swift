@@ -45,7 +45,7 @@ enum PageReader {
       case 'INPUT': return (el.getAttribute('type') || '').toLowerCase() === 'hidden' ? null : fieldRole(el);
       case 'LABEL': return el.control && el.control.type && ['checkbox', 'radio'].includes(el.control.type) ? el.control.type : null;
     }
-    if (el.isContentEditable && el.parentElement && !el.parentElement.isContentEditable) return 'textbox';
+    if (el.isContentEditable && (el === el.ownerDocument.body || !el.parentElement?.isContentEditable)) return 'textbox';
     return null;
   };
   const privateField = (el) => {
@@ -61,6 +61,7 @@ enum PageReader {
     if (/passport|identity|national.?id|id.?number|document|social.?security|ssn|tax.?id|证件|證件|身份证|身分證|护照|護照/i.test(clues)) return 'identity document';
     const inputmode = quieted.has(el) ? quieted.get(el) : el.getAttribute('inputmode');
     if (/^(numeric|decimal|tel)$/i.test(inputmode || '') || ['number', 'tel', 'email', 'file'].includes(type)) return 'private field';
+    if (el.isContentEditable && el === el.ownerDocument.body) return 'private field';
     if (type === 'search' || el.getAttribute('role') === 'searchbox' || /\b(search|query|q|keywords?)\b|搜索|搜尋|查询|查詢/i.test(clues)) return null;
     return 'private field';
   };
@@ -110,7 +111,7 @@ enum PageReader {
         try { doc = el.contentDocument; } catch (_) { doc = null; }
         const src = el.src || '';
         if (HUMAN_CHECK.test(src)) frames.push(src);
-        if (doc && doc.body) visit(doc.body, { parts: [] });
+        if (doc && doc.body) visitRoot(doc.body);
         else if (src && r.width * r.height > 400) lines.push({ kind: 'frame', node: el, text: 'frame (another site, cannot be read) ' + cut(src, 80) });
         return;
       }
@@ -158,11 +159,17 @@ enum PageReader {
       own.text = cut(squash(own.parts.join('')), 300);
       delete own.parts;
     };
-    const root = { parts: [] };
-    lines.push(Object.assign(root, { kind: 'text' }));
-    visit(document.body || document.documentElement, root);
-    root.text = cut(squash(root.parts.join('')), 300);
-    delete root.parts;
+    function visitRoot(body) {
+      // An editable body is itself a field. Visiting its children directly would
+      // publish its value as ordinary page text instead of the field placeholder.
+      if (body.isContentEditable) { element1(body, null); return; }
+      const root = { kind: 'text', parts: [] };
+      lines.push(root);
+      visit(body, root);
+      root.text = cut(squash(root.parts.join('')), 300);
+      delete root.parts;
+    }
+    visitRoot(document.body || document.documentElement);
     return { lines: lines.filter((l) => l.kind !== 'text' && l.kind !== 'heading' || l.text), interactive, frames };
   }
 
