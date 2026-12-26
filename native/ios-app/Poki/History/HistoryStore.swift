@@ -161,10 +161,14 @@ final class HistoryStore: @unchecked Sendable {
         return String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, column))), as: UTF8.self)
     }
 
-    private static func entry(_ statement: OpaquePointer) -> HistoryEntry {
-        HistoryEntry(id: sqlite3_column_int64(statement, 0), at: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
-                     app: string(statement, 2), title: string(statement, 3), text: string(statement, 4),
-                     localSample: sqlite3_column_int(statement, 5) != 0)
+    private static let previewLength = 240
+
+    private static func entry(_ statement: OpaquePointer, preview: Bool = false) -> HistoryEntry {
+        let text = string(statement, 4)
+        return HistoryEntry(id: sqlite3_column_int64(statement, 0), at: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+                            app: string(statement, 2), title: string(statement, 3),
+                            text: preview ? String(text.unicodeScalars.prefix(previewLength)) : text,
+                            localSample: sqlite3_column_int(statement, 5) != 0)
     }
 
     // MARK: Writing
@@ -350,14 +354,18 @@ final class HistoryStore: @unchecked Sendable {
     /// The newest entries with only the start of their text, for the list of blocks.
     func recent(limit: Int = 60_000) async -> [HistoryEntry] {
         await fetch {
-            self.rows("SELECT id, at, app, title, substr(text, 1, 240), localSample FROM entries ORDER BY at DESC LIMIT ?", [.integer(Int64(limit))], Self.entry)
+            // SQLite text substr stops at NUL. Bound the UTF-8 bytes instead, allowing four
+            // per scalar. A partial trailing scalar can only occur beyond the preview.
+            self.rows("SELECT id, at, app, title, substr(CAST(text AS BLOB), 1, \(Self.previewLength * 4)), localSample FROM entries ORDER BY at DESC LIMIT ?", [.integer(Int64(limit))]) {
+                Self.entry($0, preview: true)
+            }
         }
     }
 
     /// Whole entries of one span, oldest first, for an opened block.
     func entries(from start: Date, to end: Date) async -> [HistoryEntry] {
         await fetch {
-            self.rows("SELECT id, at, app, title, text, localSample FROM entries WHERE at >= ? AND at < ? ORDER BY at", [.real(start.timeIntervalSince1970), .real(end.timeIntervalSince1970)], Self.entry)
+            self.rows("SELECT id, at, app, title, text, localSample FROM entries WHERE at >= ? AND at < ? ORDER BY at", [.real(start.timeIntervalSince1970), .real(end.timeIntervalSince1970)]) { Self.entry($0) }
         }
     }
 
