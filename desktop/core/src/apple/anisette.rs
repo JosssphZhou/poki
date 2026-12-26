@@ -227,7 +227,7 @@ impl Provider {
         }
         let start = self.source.clone();
         let mut silent = Vec::new();
-        let mut provisioning_unavailable = false;
+        let mut headers_unavailable = false;
         loop {
             let Source::Remote { url } = &self.source else { unreachable!() };
             let initialized = if self.remote.is_none() {
@@ -243,7 +243,7 @@ impl Provider {
                         return Ok(h);
                     }
                     Err(e @ Error::AnisetteUnavailable) => {
-                        provisioning_unavailable = true;
+                        headers_unavailable = true;
                         e
                     }
                     Err(e) => return Err(e),
@@ -255,7 +255,7 @@ impl Provider {
             };
             silent.push(url.trim_end_matches('/').to_string());
             if !self.rotate(attempted) {
-                if provisioning_unavailable {
+                if headers_unavailable {
                     self.pin_source(start);
                     return Err(Error::AnisetteUnavailable);
                 }
@@ -520,15 +520,26 @@ pub mod remote {
             if self.state.adi_pb.is_none() {
                 self.provision().await?;
             }
-            match self.fetch().await {
-                Ok(h) => Ok(h),
+            let fetched = match self.fetch().await {
                 Err(Error::Message(m)) if m.contains("-45061") || m.contains("not provisioned") => {
                     self.state.adi_pb = None;
                     self.provision().await?;
                     self.fetch().await
                 }
-                Err(e) => Err(e),
+                other => other,
+            };
+            match fetched {
+                Err(Error::Http(e)) if e.is_decode() || e.is_body() => {
+                    tracing::warn!(error = %e.without_url(), "anisette server returned unreadable headers");
+                    Err(Error::AnisetteUnavailable)
+                }
+                other => other,
             }
+        }
+
+        #[cfg(test)]
+        pub(super) fn use_test_identity(&mut self) {
+            self.state.adi_pb = Some(vec![1, 2, 3]);
         }
 
         pub async fn headers_pinned(&mut self) -> Result<HashMap<String, String>> {
@@ -653,6 +664,33 @@ pub mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    async fn serve(listener: TcpListener, exchanges: &[(&str, &str, &str)]) {
+        for &(request, status, body) in exchanges {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(socket);
+            let mut line = String::new();
+            io.read_line(&mut line).await.unwrap();
+            assert_eq!(line.trim_end(), format!("{request} HTTP/1.1"));
+            let mut content_length = 0;
+            loop {
+                line.clear();
+                if io.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            io.read_exact(&mut vec![0; content_length]).await.unwrap();
+            let response = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            io.write_all(response.as_bytes()).await.unwrap();
+        }
+    }
 
     #[test]
     fn native_anisette_version_boundaries() {
@@ -712,38 +750,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_provisioning_502_retries_then_tries_the_next_server() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        use tokio::net::TcpListener;
-
-        async fn serve(listener: TcpListener, exchanges: &[(&str, &str, &str)]) {
-            for &(path, status, body) in exchanges {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut io = BufReader::new(socket);
-                let mut line = String::new();
-                io.read_line(&mut line).await.unwrap();
-                assert_eq!(line.trim_end(), format!("GET {path} HTTP/1.1"));
-                loop {
-                    line.clear();
-                    if io.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
-                        break;
-                    }
-                }
-                let response = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                io.write_all(response.as_bytes()).await.unwrap();
-            }
-        }
-
         let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let first_url = format!("http://{}", first.local_addr().unwrap());
         let second_url = format!("http://{}", second.local_addr().unwrap());
         let first_task = tokio::spawn(serve(first, &[
-            ("/v3/client_info", "200 OK", r#"{"client_info":"test","user_agent":"test"}"#),
-            ("/lookup", "200 OK", r#"<?xml version="1.0"?><plist version="1.0"><dict><key>urls</key><dict><key>midStartProvisioning</key><string>unused</string><key>midFinishProvisioning</key><string>unused</string></dict></dict></plist>"#),
-            ("/v3/provisioning_session", "502 Bad Gateway", ""),
-            ("/v3/provisioning_session", "502 Bad Gateway", ""),
+            ("GET /v3/client_info", "200 OK", r#"{"client_info":"test","user_agent":"test"}"#),
+            ("GET /lookup", "200 OK", r#"<?xml version="1.0"?><plist version="1.0"><dict><key>urls</key><dict><key>midStartProvisioning</key><string>unused</string><key>midFinishProvisioning</key><string>unused</string></dict></dict></plist>"#),
+            ("GET /v3/provisioning_session", "502 Bad Gateway", ""),
+            ("GET /v3/provisioning_session", "502 Bad Gateway", ""),
         ]));
-        let second_task = tokio::spawn(serve(second, &[("/v3/client_info", "503 Service Unavailable", "")]));
+        let second_task = tokio::spawn(serve(second, &[("GET /v3/client_info", "503 Service Unavailable", "")]));
         let start = Source::Remote { url: first_url.clone() };
         let mut provider = Provider::new(start.clone());
         provider.fallbacks = vec![second_url, first_url.clone()];
@@ -759,5 +776,33 @@ mod tests {
             first_task.await.unwrap();
             second_task.await.unwrap();
         }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unreadable_identity_headers_advance_to_the_next_server() {
+        let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let first_url = format!("http://{}", first.local_addr().unwrap());
+        let second_url = format!("http://{}", second.local_addr().unwrap());
+        let first_task = tokio::spawn(serve(first, &[
+            ("GET /v3/client_info", "200 OK", r#"{"client_info":"test","user_agent":"test"}"#),
+            ("POST /v3/get_headers", "200 OK", "<html>not JSON</html>"),
+        ]));
+        let second_task = tokio::spawn(serve(second, &[("GET /v3/client_info", "503 Service Unavailable", "")]));
+        let start = Source::Remote { url: first_url.clone() };
+        let mut provider = Provider::new(start.clone());
+        provider.fallbacks = vec![first_url.clone(), second_url];
+        let mut client = remote::Client::new(first_url).await.unwrap();
+        client.use_test_identity();
+        provider.remote = Some(client);
+
+        let mut attempted = Vec::new();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), provider.headers_with_fallbacks(&mut attempted))
+            .await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), "anisette_unavailable");
+        assert_eq!(attempted, provider.fallbacks);
+        assert_eq!(provider.source(), &start);
+        first_task.await.unwrap();
+        second_task.await.unwrap();
     }
 }
