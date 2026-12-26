@@ -506,6 +506,31 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         XCTAssertEqual(socketMuteOutcome, .skippedMuted, "SocketOpeningAudio must wake waiters immediately when muted")
     }
 
+    func testSocketReleaseStopsPendingAndLateInputWaits() async {
+        let entered = expectation(description: "input wait registered")
+        let capture = SocketOpeningAudio(
+            session: 1,
+            zeroInputRecoveryEnabled: true,
+            notificationCenter: NotificationCenter(),
+            sleep: { duration in
+                if duration == .seconds(2) { entered.fulfill() }
+                try await Task.sleep(for: duration)
+            },
+            isInputMuted: { false }
+        )
+        let link = VoiceSocketLink(adapter: MinimalSocketAdapter(), onEvent: { _ in }, onClosed: { _ in })
+        link.useSocketOpeningCapture(capture)
+        defer { _ = capture.stopCapture(session: 1); link.close() }
+
+        let pending = Task { await capture.waitForLiveInput(timeout: .seconds(2)) }
+        await fulfillment(of: [entered], timeout: 5)
+        link.releaseAudioCapture()
+        let first = await pending.value
+        XCTAssertEqual(first, .stopped)
+        let late = await capture.waitForLiveInput(timeout: .milliseconds(100))
+        XCTAssertEqual(late, .stopped)
+    }
+
     func testVoiceSocketLinkInterruptionStopsTapWithoutReclaimAndPolicyBlocksBackgroundReclaim() async throws {
         // Pure policy boundary checks for background/external audio recovery denial.
         XCTAssertEqual(
