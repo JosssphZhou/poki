@@ -271,17 +271,16 @@ final class LiveMacForwardBonjourBrowser: NSObject, MacForwardServiceBrowsing, N
         return text
     }
 
-    private static func extractIPv4Address(from addresses: [Data]?) -> String? {
+    static func extractIPv4Address(from addresses: [Data]?) -> String? {
         guard let addresses else { return nil }
         for data in addresses {
             let result: String? = data.withUnsafeBytes { rawBuffer in
-                guard let base = rawBuffer.baseAddress?.assumingMemoryBound(to: sockaddr.self),
-                      Int(base.pointee.sa_family) == AF_INET,
-                      rawBuffer.count >= MemoryLayout<sockaddr_in>.size else {
-                    return nil
-                }
-                let addr = rawBuffer.baseAddress!.assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr
-                var ip = addr
+                let size = MemoryLayout<sockaddr_in>.size
+                guard rawBuffer.count >= size else { return nil }
+                let address = rawBuffer.loadUnaligned(as: sockaddr_in.self)
+                guard Int(address.sin_family) == AF_INET,
+                      address.sin_len == 0 || Int(address.sin_len) == size else { return nil }
+                var ip = address.sin_addr
                 var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
                 guard inet_ntop(AF_INET, &ip, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil else {
                     return nil
