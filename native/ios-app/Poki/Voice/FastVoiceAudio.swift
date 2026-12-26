@@ -383,6 +383,7 @@ final class FastVoiceAudio {
     private let engineAdapter: FastVoiceAudioEngineAdapter
     private let notificationCenter: NotificationCenter
     private let sleep: @Sendable (Duration) async throws -> Void
+    private lazy var inputClock = LiveInputWaitClock(uptime: { ProcessInfo.processInfo.systemUptime }, sleep: sleep)
     private let isInputMuted: @MainActor () -> Bool
     private let zeroInputWatchEnabled: Bool
     private let foregroundRoute: @MainActor () -> String?
@@ -412,11 +413,16 @@ final class FastVoiceAudio {
 
     enum AudioLifecycleEvent: Equatable, Sendable {
         case interruptionBegan(reason: String, sessionState: VoiceAudioSessionPolicy.SessionAudioState)
+        case interruptionRecovered(sessionState: VoiceAudioSessionPolicy.SessionAudioState)
+        case interruptionRecoveryFailed(sessionState: VoiceAudioSessionPolicy.SessionAudioState)
         case secondaryAudioSilencedBegan(sessionState: VoiceAudioSessionPolicy.SessionAudioState)
         case engineConfigurationChanged(restarted: Bool, sessionState: VoiceAudioSessionPolicy.SessionAudioState)
     }
 
     private(set) var isRunning = false
+    private(set) var isSuspendedForInterruption = false {
+        didSet { inputClock.setSuspended(isSuspendedForInterruption) }
+    }
     private(set) var hasObservedNonZeroInput = false
     private(set) var failureSnapshot: VoiceAudioSessionSnapshot?
     var onExternalMediaInterruption: (@MainActor () -> Void)?
@@ -484,20 +490,19 @@ final class FastVoiceAudio {
         pcmHandler = onPCM
         failureHandler = onFailure
 
-        var configured = false
         do {
             if backgroundGrant != nil {
                 try sessionAdapter.configureForBackgroundCapture()
             } else {
                 try sessionAdapter.configureForCapture()
             }
-            configured = true
+            hasActiveAudioSession = true
             try startEngine()
         } catch {
             failureSnapshot = .current()
             pcmHandler = nil
             failureHandler = nil
-            if configured { sessionAdapter.deactivateNotifyingOthers() }
+            deactivateSessionIfActive()
             throw error
         }
 
@@ -554,22 +559,70 @@ final class FastVoiceAudio {
         }
     }
 
+    private var hasActiveAudioSession = false
+
+    private func deactivateSessionIfActive() {
+        guard hasActiveAudioSession else { return }
+        hasActiveAudioSession = false
+        sessionAdapter.deactivateNotifyingOthers()
+    }
+
     func stop() {
         if Self.activeCapture === self { Self.activeCapture = nil }
         recoveryTask?.cancel()
         recoveryTask = nil
-        let wasRunning = isRunning
         isRunning = false
+        isSuspendedForInterruption = false
         generation &+= 1
         recentConfigRestarts.removeAll()
         pcmHandler = nil
         failureHandler = nil
         removeObservers()
         engineAdapter.stop()
-        if wasRunning {
-            sessionAdapter.deactivateNotifyingOthers()
-        }
+        deactivateSessionIfActive()
         finishAllLiveInputWaiters(with: .stopped)
+    }
+
+    @discardableResult
+    func tryResumeAfterInterruption() -> Bool {
+        guard isSuspendedForInterruption, pcmHandler != nil else { return false }
+        let state = sessionAdapter.currentSessionState()
+        guard !state.isOtherAudioPlaying, !state.secondaryAudioShouldBeSilencedHint else { return false }
+        guard inputClock.permitsResume(inBackground: UIApplication.shared.applicationState == .background,
+                                       grant: backgroundGrant) else { return false }
+        do {
+            if backgroundGrant != nil {
+                try sessionAdapter.configureForBackgroundCapture()
+            } else {
+                try sessionAdapter.configureForCapture()
+            }
+            hasActiveAudioSession = true
+            try startEngine()
+            policy.reset()
+            isSuspendedForInterruption = false
+            isRunning = true
+            onAudioLifecycleEvent?(.interruptionRecovered(sessionState: state))
+            return true
+        } catch {
+            failureSnapshot = .current()
+            let notify = onAudioLifecycleEvent
+            stop()
+            notify?(.interruptionRecoveryFailed(sessionState: state))
+            return false
+        }
+    }
+
+    private func suspendForInterruption() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        isRunning = false
+        isSuspendedForInterruption = true
+        generation &+= 1
+        recentConfigRestarts.removeAll()
+        if let engineObserver { notificationCenter.removeObserver(engineObserver) }
+        engineObserver = nil
+        engineAdapter.stop()
+        deactivateSessionIfActive()
     }
 
     func waitForLiveInput(
@@ -579,37 +632,14 @@ final class FastVoiceAudio {
         if !zeroInputWatchEnabled { return .skippedDisabled }
         if isInputMuted() { return .skippedMuted }
         if hasObservedNonZeroInput { return .live }
-        if !isRunning { return .stopped }
+        if !isRunning && !isSuspendedForInterruption { return .stopped }
 
         let waiterID = UUID()
         let (stream, continuation) = AsyncStream<LiveInputWaitResult>.makeStream()
         liveInputWaiters[waiterID] = continuation
 
-        let timeoutTask = Task { @MainActor [weak self, sleep] in
-            do {
-                try await sleep(timeout)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            self?.finishLiveInputWaiter(id: waiterID, result: .timedOut)
-        }
-        defer {
-            timeoutTask.cancel()
-            finishLiveInputWaiter(id: waiterID, result: .cancelled)
-        }
-
-        return await withTaskCancellationHandler {
-            var outcome: LiveInputWaitResult = .cancelled
-            for await value in stream {
-                outcome = value
-                break
-            }
-            return outcome
-        } onCancel: { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.finishLiveInputWaiter(id: waiterID, result: .cancelled)
-            }
+        return await inputClock.wait(id: waiterID, stream: stream, timeout: timeout) { [weak self] result in
+            self?.finishLiveInputWaiter(id: waiterID, result: result)
         }
     }
 
@@ -647,8 +677,9 @@ final class FastVoiceAudio {
                 let type = VoiceAudioSessionPolicy.interruptionType(from: note.userInfo)
                 let rawReason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
                 let reason = rawReason.flatMap(AVAudioSession.InterruptionReason.init(rawValue:))
+                let rawOptions = VoiceAudioSessionPolicy.interruptionOptionsRawValue(from: note.userInfo)
                 Task { @MainActor [weak self] in
-                    self?.handleInterruption(type: type, reason: reason)
+                    self?.handleInterruption(type: type, reason: reason, optionsRawValue: rawOptions)
                 }
             }
         )
@@ -703,36 +734,64 @@ final class FastVoiceAudio {
 
     private func handleInterruption(
         type: AVAudioSession.InterruptionType?,
-        reason: AVAudioSession.InterruptionReason?
+        reason: AVAudioSession.InterruptionReason?,
+        optionsRawValue: UInt?
     ) {
-        guard isRunning, let type else { return }
+        guard let type else { return }
         switch type {
         case .began:
+            guard isRunning else { return }
             guard VoiceAudioInterruptionPolicy.onBegan(reason: reason) == .releaseAudioSession else { return }
             let state = sessionAdapter.currentSessionState()
             let reasonName = VoiceAudioSessionSnapshot.interruptionReasonName(reason)
             _ = policy.handleInterruptionBegan(sessionState: state)
             let notifyEvent = onAudioLifecycleEvent
             let notifyLegacy = onExternalMediaInterruption
-            stop()
+            suspendForInterruption()
             notifyEvent?(.interruptionBegan(reason: reasonName, sessionState: state))
             notifyLegacy?()
         case .ended:
-            break
+            guard isSuspendedForInterruption else { return }
+            let state = sessionAdapter.currentSessionState()
+            let shouldResume = optionsRawValue.map {
+                AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume)
+            } ?? false
+            let decision = VoiceAudioInterruptionPolicy.onEnded(
+                hasOptionsKey: optionsRawValue != nil,
+                shouldResume: shouldResume,
+                interruptedByExternalAudio: true,
+                otherAudioPlaying: state.isOtherAudioPlaying,
+                secondaryAudioSilenced: state.secondaryAudioShouldBeSilencedHint,
+                inBackground: UIApplication.shared.applicationState == .background,
+                hasActiveBackgroundGrant: backgroundGrant != nil,
+                hasActiveVoiceSession: true
+            )
+            if decision == .allowRecovery {
+                _ = tryResumeAfterInterruption()
+            }
         @unknown default:
             break
         }
     }
 
     private func handleSecondaryAudioHint(_ hint: AVAudioSession.SilenceSecondaryAudioHintType?) {
-        guard isRunning, let hint else { return }
-        if policy.handleSecondaryAudioHint(type: hint) == .releaseSession {
-            let state = sessionAdapter.currentSessionState()
-            let notifyEvent = onAudioLifecycleEvent
-            let notifyLegacy = onExternalMediaInterruption
-            stop()
-            notifyEvent?(.secondaryAudioSilencedBegan(sessionState: state))
-            notifyLegacy?()
+        guard let hint else { return }
+        switch hint {
+        case .begin:
+            guard isRunning else { return }
+            if policy.handleSecondaryAudioHint(type: hint) == .releaseSession {
+                let state = sessionAdapter.currentSessionState()
+                let notifyEvent = onAudioLifecycleEvent
+                let notifyLegacy = onExternalMediaInterruption
+                suspendForInterruption()
+                notifyEvent?(.secondaryAudioSilencedBegan(sessionState: state))
+                notifyLegacy?()
+            }
+        case .end:
+            guard isSuspendedForInterruption else { return }
+            _ = tryResumeAfterInterruption()
+        @unknown default:
+            break
         }
     }
 

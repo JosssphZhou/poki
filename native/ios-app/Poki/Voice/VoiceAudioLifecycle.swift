@@ -187,39 +187,52 @@ struct RemoteAudioPlaybackTracker: Sendable {
     }
 }
 
+/// Outcome of attempting to resume suspended standard voice audio capture.
+enum AudioResumeAttemptResult: Equatable, Sendable {
+    case resumed
+    case retryPending(reason: String)
+    case permanentlyFailed(reason: String)
+}
+
 /// Pure decision policy for background voice idle shutdown.
-/// Preserves active foreground sessions, running tasks, and initial background capture windows,
-/// while closing immediately once a background turn or reply finishes or when an idle session backgrounds.
+/// Preserves foreground sessions, active turns, bounded opening handoff confirmation, and a unified
+/// background follow-up grace window so multi-turn conversations survive app switches while still
+/// releasing the microphone after sustained idle time.
 enum VoiceBackgroundIdleAction: Equatable, Sendable {
     case keepOpen
     case closeImmediately(reason: String)
     case closeAfter(delay: Duration, reason: String)
+    case expireOpeningHandoffAfter(delay: Duration, reason: String)
 }
 
 struct VoiceBackgroundIdlePolicy: Sendable {
-    static let initialUtteranceWindow: Duration = .seconds(15)
+    static let followUpWindow: Duration = .seconds(60)
+    static let openingHandoffGrace: Duration = .seconds(20)
+    static let maxOpeningHandoffGrace: Duration = .seconds(60)
 
-    static func evaluate(
-        inBackground: Bool,
-        isIdle: Bool,
-        awaitingPhoneTaskReturn: Bool,
-        hasCompletedTurn: Bool,
-        hasUserTurn: Bool,
-        startedInBackgroundForInitialUtterance: Bool,
-        openingBufferedDuration: Duration
-    ) -> VoiceBackgroundIdleAction {
-        guard inBackground, isIdle else { return .keepOpen }
-        if awaitingPhoneTaskReturn {
-            return .closeAfter(delay: .seconds(60), reason: "no follow-up after phone task")
+    enum State: Equatable, Sendable {
+        case foreground
+        case active
+        case audioPermanentlyYielded
+        case openingHandoffPending(unconfirmedDuration: Duration)
+        case idle
+    }
+
+    static func evaluate(_ state: State) -> VoiceBackgroundIdleAction {
+        switch state {
+        case .foreground, .active:
+            return .keepOpen
+        case .audioPermanentlyYielded:
+            return .closeImmediately(reason: "running task completed after yielding audio")
+        case .openingHandoffPending(let unconfirmedDuration):
+            let delay = min(maxOpeningHandoffGrace, openingHandoffGrace + max(.zero, unconfirmedDuration))
+            return .expireOpeningHandoffAfter(
+                delay: delay,
+                reason: "opening audio was not confirmed before background handoff deadline"
+            )
+        case .idle:
+            return .closeAfter(delay: followUpWindow, reason: "nobody spoke in the background while idle")
         }
-        if !hasCompletedTurn && !hasUserTurn && (startedInBackgroundForInitialUtterance || openingBufferedDuration > .zero) {
-            let delay = initialUtteranceWindow + openingBufferedDuration
-            return .closeAfter(delay: delay, reason: "no opening speech arrived in the background")
-        }
-        if hasCompletedTurn {
-            return .closeImmediately(reason: "background voice turn completed")
-        }
-        return .closeImmediately(reason: "voice session idle in the background")
     }
 }
 
@@ -228,6 +241,10 @@ struct VoiceBackgroundIdlePolicy: Sendable {
 /// when a playback-end signal never arrives, without cutting off normal active speech.
 struct VoicePlaybackCompletionPolicy: Sendable {
     static let backendNoSpeechDrainGrace: TimeInterval = 2.0
+    static let postInterruptionMissingSpeechGrace: TimeInterval = 5.0
+    static let missingSpeechAfterTranscriptBackgroundGrace: TimeInterval = 10.0
+    static let missingSpeechAfterTranscriptForegroundGrace: TimeInterval = 15.0
+    static let missingSpeechAfterTranscriptBackgroundCap: TimeInterval = 25.0
     static let stalePreBackendLevelGraceBackground: TimeInterval = 6.0
     static let stalePreBackendLevelGraceForeground: TimeInterval = 10.0
     static let nonFreshMediaGrace: TimeInterval = 3.0
@@ -245,10 +262,15 @@ struct VoicePlaybackCompletionPolicy: Sendable {
         let completedAt: Date
         let hasSpeech: Bool
         let wasAudibleAtCompletion: Bool
+        var resumedFromInterruption = false
         var sawQuietSinceCompletion = false
         var sawFreshStartSinceCompletion = false
         var transcriptReceivedAt: Date?
         var transcriptChars = 0
+
+        var hasStartedPlayback: Bool {
+            sawFreshStartSinceCompletion || (wasAudibleAtCompletion && !sawQuietSinceCompletion)
+        }
     }
 
     static func transcriptDrainAllowance(characters: Int) -> TimeInterval {
@@ -271,6 +293,24 @@ struct VoicePlaybackCompletionPolicy: Sendable {
             return nil
         }
 
+        // Phase 1: waiting for reply audio to begin. Text transcripts never substitute for audio progress.
+        if !window.hasStartedPlayback && !freshMedia {
+            if window.resumedFromInterruption,
+               elapsedSinceCompletion >= postInterruptionMissingSpeechGrace {
+                return "no reply audio arrived after interruption recovery"
+            }
+            if let transcriptAt = window.transcriptReceivedAt {
+                let transcriptGrace = inBackground
+                    ? missingSpeechAfterTranscriptBackgroundGrace
+                    : missingSpeechAfterTranscriptForegroundGrace
+                if now.timeIntervalSince(transcriptAt) >= transcriptGrace
+                    || (inBackground && elapsedSinceCompletion >= missingSpeechAfterTranscriptBackgroundCap) {
+                    return "no reply audio arrived after assistant transcript"
+                }
+            }
+        }
+
+        // Phase 2: draining playback or bounding stalled media once audio has started.
         if !freshMedia, let nonFreshSince, now.timeIntervalSince(nonFreshSince) >= nonFreshMediaGrace {
             return "remote audio stalled without media progress after backend completion"
         }
@@ -282,7 +322,7 @@ struct VoicePlaybackCompletionPolicy: Sendable {
             }
         }
 
-        if let transcriptAt = window.transcriptReceivedAt {
+        if (window.hasStartedPlayback || freshMedia), let transcriptAt = window.transcriptReceivedAt {
             let allowance = transcriptDrainAllowance(characters: window.transcriptChars)
             if now.timeIntervalSince(transcriptAt) >= allowance {
                 return "playback end signal missing after final transcript"
@@ -305,6 +345,8 @@ struct VoicePlaybackCompletionPolicy: Sendable {
 /// Pure policy governing audio interruption recovery and external media yielding.
 /// Shared by `OpeningVoiceAudio`, `VoiceSocketLink`, `VoiceLink`, `Dictation`, and `VoiceModel`.
 struct VoiceAudioInterruptionPolicy: Sendable {
+    static let recoveryGraceSeconds: TimeInterval = 12
+
     enum InterruptionBeganAction: Equatable, Sendable {
         case ignoreInputMuteOnly
         case releaseAudioSession
@@ -329,10 +371,14 @@ struct VoiceAudioInterruptionPolicy: Sendable {
         otherAudioPlaying: Bool,
         secondaryAudioSilenced: Bool,
         inBackground: Bool,
-        hasActiveBackgroundGrant: Bool
+        hasActiveBackgroundGrant: Bool,
+        hasActiveVoiceSession: Bool = false
     ) -> InterruptionEndedAction {
         if otherAudioPlaying || secondaryAudioSilenced {
             return .stayReleased(reason: "external audio is active")
+        }
+        if hasActiveVoiceSession {
+            return .allowRecovery
         }
         if hasOptionsKey && !shouldResume {
             return .stayReleased(reason: "system did not request resume")
@@ -510,7 +556,9 @@ enum VoiceAudioSessionLog {
 final class VoiceAudioSessionMonitor {
     enum ExternalAudioEvent: Equatable, Sendable {
         case interruptionBegan(reason: AVAudioSession.InterruptionReason?)
+        case interruptionEnded(reason: AVAudioSession.InterruptionReason?, hasOptionsKey: Bool, shouldResume: Bool)
         case secondaryAudioSilencedBegan
+        case secondaryAudioSilencedEnded
     }
 
     private let center: NotificationCenter
@@ -563,7 +611,7 @@ final class VoiceAudioSessionMonitor {
                 switch type {
                 case .began:
                     let decision = VoiceAudioInterruptionPolicy.onBegan(reason: reason)
-                    let action = decision == .releaseAudioSession ? "release" : "ignore_input_mute"
+                    let action = decision == .releaseAudioSession ? "suspend" : "ignore_input_mute"
                     VoiceAudioSessionLog.logInterruption(
                         source: self.source,
                         type: .began,
@@ -582,8 +630,13 @@ final class VoiceAudioSessionMonitor {
                         reason: reason,
                         hasOptionsKey: rawOptions != nil,
                         shouldResume: shouldResume,
-                        action: "no_auto_reclaim"
+                        action: "evaluate_recovery"
                     )
+                    self.onExternalAudio(.interruptionEnded(
+                        reason: reason,
+                        hasOptionsKey: rawOptions != nil,
+                        shouldResume: shouldResume
+                    ))
                 @unknown default:
                     break
                 }
@@ -597,10 +650,11 @@ final class VoiceAudioSessionMonitor {
                       let type = AVAudioSession.SilenceSecondaryAudioHintType(rawValue: raw) else { return }
                 switch type {
                 case .begin:
-                    VoiceAudioSessionLog.logSecondaryAudioHint(source: self.source, began: true, action: "release")
+                    VoiceAudioSessionLog.logSecondaryAudioHint(source: self.source, began: true, action: "suspend")
                     self.onExternalAudio(.secondaryAudioSilencedBegan)
                 case .end:
-                    VoiceAudioSessionLog.logSecondaryAudioHint(source: self.source, began: false, action: "stay_released")
+                    VoiceAudioSessionLog.logSecondaryAudioHint(source: self.source, began: false, action: "evaluate_recovery")
+                    self.onExternalAudio(.secondaryAudioSilencedEnded)
                 @unknown default:
                     break
                 }

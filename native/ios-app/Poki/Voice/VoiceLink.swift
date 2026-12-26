@@ -14,6 +14,9 @@ protocol VoiceConnection: AnyObject, Sendable {
     @MainActor func ensureSocketOpeningCaptureRunning(_ capture: SocketOpeningAudio) -> Bool
     func hasRemoteSpeech() async -> Bool
     func remoteSpeechSample() async -> RemoteSpeechSample
+    @MainActor func setExternalInterruptionCoordinatorEnabled(_ enabled: Bool)
+    @MainActor func suspendAudioCapture()
+    @MainActor func resumeAudioCapture() -> Bool
     @MainActor func releaseAudioCapture()
     var maxDataChannelMessageBytes: Int? { get }
     var screenImageBase64Limit: Int { get }
@@ -35,6 +38,9 @@ extension VoiceConnection {
     func remoteSpeechSample() async -> RemoteSpeechSample {
         await hasRemoteSpeech() ? .active(freshMedia: true) : .quiet
     }
+    @MainActor func setExternalInterruptionCoordinatorEnabled(_ enabled: Bool) {}
+    @MainActor func suspendAudioCapture() { releaseAudioCapture() }
+    @MainActor func resumeAudioCapture() -> Bool { false }
     @MainActor func releaseAudioCapture() {}
     var maxDataChannelMessageBytes: Int? { nil }
     var screenImageBase64Limit: Int { VoiceScreen.base64Limit(forMaxMessageBytes: maxDataChannelMessageBytes) }
@@ -85,6 +91,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     @MainActor private var localAudioSender: RTCRtpSender?
     @MainActor private var holdsAudioSession = false
     @MainActor private var openingCapture: OpeningVoiceCapture?
+    @MainActor private var externalInterruptionCoordinatorEnabled = false
     @MainActor private var diagnostics: (@MainActor (String) -> Void)?
     /// WebRTC calls the delegate methods on its own threads and the app calls in from the main actor,
     /// so these fields are only touched under `lock`.
@@ -99,6 +106,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     private var volume = 1.0
     private var closing = false
     private var audioReleased = false
+    private var audioSuspended = false
     /// Until the connection is open, a failure is connect's to report (it may try again), not a loss.
     private var opened = false
     private var negotiatedMaxMessageBytes: Int?
@@ -175,8 +183,14 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         }
     }
 
+    @MainActor func setExternalInterruptionCoordinatorEnabled(_ enabled: Bool) {
+        externalInterruptionCoordinatorEnabled = enabled
+        openingCapture?.audio.setExternalInterruptionCoordinatorEnabled(enabled)
+    }
+
     @MainActor func startOpeningCapture(session: Int) throws -> OpeningVoiceCapture? {
         let audio = OpeningVoiceAudio(session: session)
+        audio.setExternalInterruptionCoordinatorEnabled(externalInterruptionCoordinatorEnabled)
         try audio.startCapture()
         let capture = OpeningVoiceCapture(audio: audio)
         useOpeningCapture(capture)
@@ -186,6 +200,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
 
     @MainActor func useOpeningCapture(_ capture: OpeningVoiceCapture?) {
         openingCapture = capture
+        capture?.audio.setExternalInterruptionCoordinatorEnabled(externalInterruptionCoordinatorEnabled)
     }
 
     /// `microphone: false` (test runs) sends no audio track and needs no microphone permission; the
@@ -240,15 +255,23 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         self.peer = peer
         if microphone {
             try ensureNotYieldedOrClosed()
+            let currentlySuspended = lock.withLock { audioSuspended } || openingCapture?.audio.isSuspendedForInterruption == true
             // The opening audio unit keeps the session active across connection attempts.
-            if openingCapture?.audio.activeAudioUnitGeneration == nil || !RTCAudioSession.sharedInstance().isActive {
-                try Self.activateAudioSession(configure: true)
-                holdsAudioSession = true
+            // While transiently suspended for an external interruption, keep the track muted and
+            // avoid reactivating the audio session until recovery runs.
+            if !currentlySuspended {
+                if openingCapture?.audio.activeAudioUnitGeneration == nil || !RTCAudioSession.sharedInstance().isActive {
+                    try Self.activateAudioSession(configure: true)
+                    holdsAudioSession = true
+                }
+            } else {
+                lock.withLock { audioSuspended = true }
             }
             let mic = factory.audioTrack(with: factory.audioSource(with: constraints), trackId: "poki-mic")
+            mic.isEnabled = !currentlySuspended
             localAudioTrack = mic
             localAudioSender = peer.add(mic, streamIds: ["poki-voice"])
-            diagnostics?("microphone track enabled; \(Self.audioSession())")
+            diagnostics?("microphone track \(currentlySuspended ? "attached suspended" : "enabled"); \(Self.audioSession())")
         } else {
             let receiveOnly = RTCRtpTransceiverInit()
             receiveOnly.direction = .recvOnly
@@ -428,9 +451,63 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     func setRemoteVolume(_ value: Double) {
         lock.withLock {
             volume = value
+            guard !audioSuspended, !audioReleased else {
+                remoteAudio?.source.volume = 0
+                remoteAudio?.isEnabled = false
+                return
+            }
             remoteAudio?.source.volume = value
             remoteAudio?.isEnabled = value > 0
         }
+    }
+
+    @MainActor
+    func suspendAudioCapture() {
+        localAudioTrack?.isEnabled = false
+        let pendingStats: [CheckedContinuation<RemoteSpeechSample, Never>] = lock.withLock {
+            audioSuspended = true
+            remoteAudio?.isEnabled = false
+            remoteAudio?.source.volume = 0
+            return cancelPendingStatsLocked()
+        }
+        for continuation in pendingStats {
+            continuation.resume(returning: .quiet)
+        }
+        openingCapture?.audio.suspendForInterruption()
+        guard holdsAudioSession else { return }
+        holdsAudioSession = false
+        diagnostics?("microphone track suspended")
+        Self.deactivateAudioSession { [weak self] in
+            self?.diagnostics?("audio session suspend release failed")
+        }
+    }
+
+    @MainActor
+    func resumeAudioCapture() -> Bool {
+        let state: (canResume: Bool, wasSuspended: Bool) = lock.withLock {
+            (!closing && !audioReleased, audioSuspended)
+        }
+        guard state.canResume else { return false }
+        guard state.wasSuspended else { return true }
+        if let openingCapture {
+            guard openingCapture.audio.resumeFromInterruption() else { return false }
+        } else if localAudioTrack != nil && !holdsAudioSession {
+            do {
+                try Self.activateAudioSession(configure: true)
+                holdsAudioSession = true
+            } catch {
+                diagnostics?("audio session resume failed: \(error.localizedDescription)")
+                return false
+            }
+        }
+        localAudioTrack?.isEnabled = true
+        lock.withLock {
+            audioSuspended = false
+            remoteAudio?.source.volume = volume
+            remoteAudio?.isEnabled = volume > 0
+        }
+        diagnostics?("microphone track resumed")
+        return true
     }
 
     @MainActor
@@ -443,6 +520,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         localAudioTrack = nil
         let pendingStats: [CheckedContinuation<RemoteSpeechSample, Never>] = lock.withLock {
             audioReleased = true
+            audioSuspended = false
             remoteAudio?.isEnabled = false
             remoteAudio?.source.volume = 0
             return cancelPendingStatsLocked()
@@ -450,6 +528,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
         for continuation in pendingStats {
             continuation.resume(returning: .quiet)
         }
+        openingCapture?.audio.releaseForPermanentYield()
         guard holdsAudioSession else { return }
         holdsAudioSession = false
         diagnostics?("microphone track closed")

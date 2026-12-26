@@ -605,7 +605,9 @@ final class VoiceTurnTimingTests: XCTestCase {
             XCTAssertEqual(h.voice.clock.phoneLocalMS, 0)
             XCTAssertNil(h.voice.clock.firstEffectiveAction, "empty plan card must not fabricate first_effective_action")
             XCTAssertNil(h.voice.clock.targetConfirmed, "empty plan card must not fabricate target_confirmed")
-            XCTAssertNotNil(h.voice.clock.spoken)
+            XCTAssertNotNil(h.voice.clock.delivered)
+            XCTAssertEqual(h.voice.clock.reply, "I made a plan without touching the phone.")
+            XCTAssertNil(h.voice.clock.spoken, "Muted dictation delivers text without starting speech.")
             h.voice.stop()
         }
     }

@@ -141,6 +141,7 @@ enum VoiceBehaviorClassifier {
 
     static func isCancelPhrase(_ parts: [String]) -> Bool {
         matchesExactOrPrefix(parts, in: cancelPhrases)
+            || VoiceTaskRelationClassifier.isStopUtterance(parts.joined(separator: ", "))
     }
 
     static func classify(text: String, source: VoiceInputSource = .owner) -> VoiceTurnIntent {
@@ -152,7 +153,7 @@ enum VoiceBehaviorClassifier {
         if parts.allSatisfy(backchannels.contains) { return .backchannel }
         let utterance = parts.filter { !backchannels.contains($0) }
         if utterance.isEmpty { return .backchannel }
-        if matchesExactOrPrefix(utterance, in: cancelPhrases) { return .cancelTask }
+        if isCancelPhrase(utterance) { return .cancelTask }
         if matchesExact(utterance, in: quietPhrases) { return .quietOnly }
         if matchesExact(utterance, in: pausePhrases) { return .pauseActions }
         if matchesExact(utterance, in: resumePhrases) { return .resumeActions }
