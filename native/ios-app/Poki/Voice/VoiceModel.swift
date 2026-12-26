@@ -1560,6 +1560,7 @@ final class VoiceModel {
         )
         sessionEntryRoute = entryRoute
         sessionVoiceHost = entryRoute?.voiceHost
+        clock = TurnClock(entryRoute: sessionEntryRoute, voiceHost: sessionVoiceHost)
         sessionTurn = 0
         callActions.removeAll()
         if !subscription, key == nil, bridge == nil, !rehearsing {

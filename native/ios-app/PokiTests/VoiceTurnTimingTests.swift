@@ -610,6 +610,27 @@ final class VoiceTurnTimingTests: XCTestCase {
         }
     }
 
+    func testNewSessionRecordsEarlyUserItemWithoutPreviousTurnTiming() async {
+        let time = FakeTime()
+        let h = await startMutedSession(time: time)
+        defer { h.voice.stop() }
+        let userItem: [String: Any] = ["type": "conversation.item.added", "item": ["role": "user"]]
+        h.link.play(["type": "input_audio_buffer.speech_stopped"], userItem)
+        XCTAssertNotNil(h.voice.clock.said)
+        XCTAssertNotNil(h.voice.clock.heard)
+        h.voice.stop()
+
+        await time.advance(1)
+        await h.voice.start(microphone: false)
+        h.link.play(["type": "session.created"])
+        let before = timingLines().count
+        h.link.play(userItem)
+        XCTAssertEqual(h.voice.clock.heard, time.now)
+        XCTAssertNil(h.voice.clock.said)
+        XCTAssertEqual(h.voice.clock.turn, 1)
+        XCTAssertTrue(timingLines().dropFirst(before).contains { $0.contains("turn_heard") })
+    }
+
     func testPreviousTurnToolCompletionDoesNotChangeCurrentTurnClock() async throws {
         let time = FakeTime()
         let entered = expectation(description: "Old tool entered")
