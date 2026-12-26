@@ -960,6 +960,13 @@ final class LiveActivityTests: XCTestCase {
         super.tearDown()
     }
 
+    func testInstallStartWaitTimesOutWhenPreflightReturnsEarly() async throws {
+        let gate = AsyncInstallHold()
+        defer { gate.finish() }
+        let started = try await gate.waitForInstallStart(timeout: .zero)
+        XCTAssertFalse(started)
+    }
+
     func testLiveActivityLeavesUpdateNotificationsIntact() async throws {
         try await withFinishWindow(dynamicIsland: true) {
             try await withSessionApp { app, activities in
@@ -1043,7 +1050,11 @@ final class LiveActivityTests: XCTestCase {
                 signer.phone = { ["device_address": "127.0.0.1", "pairing_file": pairing.path, "host_name": "Poki"] }
 
                 let installing = Task { await signer.install() }
-                try await installGate.waitForInstallStart()
+                defer { installing.cancel() }
+                guard try await installGate.waitForInstallStart() else {
+                    XCTFail("Install transport never started: \(signer.lastError ?? "no signer error")")
+                    return
+                }
                 let pending = await UNUserNotificationCenter.current().pendingNotificationRequests()
                 let reopen = try XCTUnwrap(pending.first { $0.identifier == updateID },
                                            "Update reopen notification must remain scheduled while a Dynamic Island activity runs")
@@ -1319,21 +1330,20 @@ private final class FixedSafeAreaWindow: UIWindow {
 private final class AsyncInstallHold {
     private var started = false
     private var finished = false
-    private var startWaiters: [CheckedContinuation<Void, Never>] = []
     private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
 
     func waitForRelease() async throws {
         started = true
-        let waiters = startWaiters
-        startWaiters = []
-        for waiter in waiters { waiter.resume() }
         if finished { return }
         await withCheckedContinuation { releaseWaiters.append($0) }
     }
 
-    func waitForInstallStart() async throws {
-        if started { return }
-        await withCheckedContinuation { startWaiters.append($0) }
+    func waitForInstallStart(timeout: Duration = .seconds(3)) async throws -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while !started && !finished && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return started
     }
 
     func finish() {
