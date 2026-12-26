@@ -1480,6 +1480,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
         while !(doCount == 1 && voice.fastVoiceStatus == .listening), ContinuousClock.now < finishDeadline {
             await Task.yield()
         }
+        XCTAssertEqual(doCount, 1, "The finalized utterance must dispatch exactly one action")
         XCTAssertFalse(lookCancelled, "Subsequent partials must not cancel an in-flight prewarm")
         XCTAssertEqual(lookCount, 1, "Prewarm must run once and be reused by the finalized utterance")
         XCTAssertTrue(voice.isOn)
