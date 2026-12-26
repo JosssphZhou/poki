@@ -335,6 +335,7 @@ final class HistoryCapture: ObservableObject {
         "com.paypal.PPClient", "com.apple.MobileSMS", "com.tencent.xin", "net.whatsapp.WhatsApp", "ph.telegra.Telegraph",
     ]
 
+    private let defaults: UserDefaults
     private let deletionStore: HistoryStore
     private let suggestions: SensesSuggestions
     private let memoriesCleared: @MainActor (Bool) -> Void
@@ -342,6 +343,7 @@ final class HistoryCapture: ObservableObject {
     init(deletionStore: HistoryStore = .shared, suggestions: SensesSuggestions = .shared,
          memoriesCleared: @escaping @MainActor (Bool) -> Void = { SensesMemories.shared.historyCleared(everything: $0) },
          defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         self.deletionStore = deletionStore
         self.suggestions = suggestions
         self.memoriesCleared = memoriesCleared
@@ -401,7 +403,7 @@ final class HistoryCapture: ObservableObject {
 
     private func save(_ value: Any?, _ key: String) {
         guard !loading else { return }
-        if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+        if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
     }
 
     /// Tells the launcher which apps' screens are never kept, so it does not read them: Poki, the
