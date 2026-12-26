@@ -4993,7 +4993,10 @@ final class VoiceModel {
                 bridgeMS: nil, roundtripMS: nil, effective: effective, confirmed: confirmed
             )
             recordActionEnd(call: stepCall, state: state, timing: timing)
-            updateDelegationProgress(toolName: name, output: result.text, failed: result.failed, at: endMoment.date)
+            // A replacement delegation can start in the same session while the tool is suspended.
+            if activeLocalDelegationCancellation === cancellation {
+                updateDelegationProgress(toolName: name, output: result.text, failed: result.failed, at: endMoment.date)
+            }
         }
         return PokiCore.ToolAnswer(
             text: result.text,
