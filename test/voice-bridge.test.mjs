@@ -346,6 +346,20 @@ async function annotatedMacBridge(t, f) {
   };
 }
 
+test('Mac bridge uses the foreground bundle to distinguish apps with the same name', async t => {
+  const f = await fixture(t);
+  await f.set({ bundleId: 'org.example.notes', appName: 'Notes' });
+  const { callTool } = await annotatedMacBridge(t, f);
+  for (const [bundle_id, expected] of [['org.example.notes', true], [undefined, true], ['com.apple.mobilenotes', false]]) {
+    const result = await callTool({
+      call_id: bundle_id ?? 'name-only', name: 'read_screen', arguments: {}, after_action: true,
+      target_condition: { kind: 'app_foreground', name: 'Notes', bundle_id },
+    });
+    assert.equal(result.state, 'done');
+    assert.equal(result.target_confirmed, expected, bundle_id ?? 'name-only');
+  }
+});
+
 test('Mac bridge rejects unconfirmed touches and wrong Calculator readback, and confirms only matching post-action state', async t => {
   const f = await fixture(t);
   const target7 = { kind: 'screen_text', expected: '7', app: 'Calculator' };

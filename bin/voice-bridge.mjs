@@ -441,7 +441,9 @@ function classifyMacTool(name, args, raw, state, { targetCondition, afterAction 
         target_confirmed = hasActionEvidence && appMatches(observed.foreground.all, ['com.apple.springboard']);
         break;
       case 'app_foreground':
-        target_confirmed = hasActionEvidence && appMatches(observed.foreground.all, [target.bundle_id, target.name]);
+        target_confirmed = hasActionEvidence && (target.bundle_id && observed.foreground.bundle
+          ? normalizeObservationText(observed.foreground.bundle) === normalizeObservationText(target.bundle_id)
+          : appMatches(observed.foreground.all, [target.bundle_id, target.name]));
         break;
       case 'settings_page':
         if (hasActionEvidence) {
