@@ -68,6 +68,7 @@ final class HistoryLock: ObservableObject {
     private var protectedDataUnavailable = false
     /// The prompt in flight. Locking while it is up makes its answer stale.
     private var attempt: UUID?
+    private var pendingProbe: UUID?
     private var passcodeSet: Bool
     static let riskKey = "history.lock.noBiometricsAccepted"
     static let passcodeKey = "history.lock.passcode"
@@ -129,12 +130,12 @@ final class HistoryLock: ObservableObject {
                 }
             },
             center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refreshInBackground() }
+                MainActor.assumeIsolated { _ = self?.refreshInBackground() }
             },
         ]
         // Not documented for apps; coming back to the foreground reads Face ID again either way.
         notify_register_dispatch("com.apple.BiometricKit.enrollmentChanged", &subscriptions.enrollmentToken, DispatchQueue.main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshInBackground() }
+            MainActor.assumeIsolated { _ = self?.refreshInBackground() }
         }
     }
 
@@ -226,22 +227,32 @@ final class HistoryLock: ObservableObject {
 
     /// Reads the iPhone again, as when Poki comes back from Settings.
     func refresh() {
+        pendingProbe = nil
         let bio = boundary.biometrics()
         let code = boundary.passcodeSet()
         applyProbe(bio: bio, passcodeSet: code)
     }
 
     /// Probes LocalAuthentication off the main thread for launch and foreground transitions.
-    func refreshInBackground() {
+    @discardableResult
+    func refreshInBackground() -> Task<Void, Never> {
+        // A foreground refresh or a later enrollment change can supersede this result.
+        let request = UUID()
+        pendingProbe = request
         if let probe = boundary.backgroundProbe {
-            Task.detached(priority: .utility) { [weak self] in
+            return Task.detached(priority: .utility) { [weak self] in
                 let (bio, code) = probe()
                 await MainActor.run { [weak self] in
-                    self?.applyProbe(bio: bio, passcodeSet: code)
+                    guard let self, self.pendingProbe == request else { return }
+                    self.pendingProbe = nil
+                    self.applyProbe(bio: bio, passcodeSet: code)
                 }
             }
         } else {
-            Task { @MainActor [weak self] in self?.refresh() }
+            return Task { @MainActor [weak self] in
+                guard let self, self.pendingProbe == request else { return }
+                self.refresh()
+            }
         }
     }
 
