@@ -1,3 +1,4 @@
+import os
 import PokiCore
 import SwiftUI
 import UIKit
@@ -1445,22 +1446,53 @@ final class InProcessPasscodeTests: XCTestCase {
         }
     }
 
-    func testLiveActivityTapBetweenChatStepsKeepsSessionOpenAndReturnsToTargetApp() async throws {
-        let stateLock = NSLock()
-        let pokiBundle = Bundle.main.bundleIdentifier ?? "nz.zheha.poki"
-        var front = (bundleID: "com.apple.Preferences", name: "Settings")
+    @MainActor
+    private final class ReturnFixture {
+        private nonisolated let foreground = OSAllocatedUnfairLock(initialState: (bundleID: "com.apple.Preferences", name: "Settings"))
+        nonisolated var front: (bundleID: String, name: String) {
+            get { foreground.withLock { $0 } }
+            set { foreground.withLock { $0 = newValue } }
+        }
         var activated: [String] = []
-        let transport = SessionScreenTransport(
-            session: session,
-            beforeActivation: { bundle in
-                stateLock.withLock {
-                    activated.append(bundle)
-                    if bundle == "com.apple.Preferences" { front = ("com.apple.Preferences", "Settings") }
-                }
-            },
-            activeApp: { stateLock.withLock { front } }
-        )
-        useSystem(27, transport: transport)
+        var activationAttempts = 0
+        var holdNext: ((String) -> Bool)?
+        private var pending: CheckedContinuation<Void, Never>?
+        var isHeld: Bool { pending != nil }
+
+        func transport(_ session: FakeAutomation) -> SessionScreenTransport {
+            SessionScreenTransport(
+                session: session,
+                beforePathRequest: { path in await self.beforeRequest(path) },
+                beforeActivation: { bundle in await self.activate(bundle) },
+                activeApp: { self.front }
+            )
+        }
+
+        private func beforeRequest(_ path: String) async {
+            if path == "/wda/apps/activate" { activationAttempts += 1 }
+            guard holdNext?(path) == true else { return }
+            holdNext = nil
+            await withCheckedContinuation { pending = $0 }
+        }
+
+        private func activate(_ bundle: String) {
+            activated.append(bundle)
+            if bundle == "com.apple.Preferences" { front = ("com.apple.Preferences", "Settings") }
+        }
+
+        func release() {
+            holdNext = nil
+            let continuation = pending
+            pending = nil
+            continuation?.resume()
+        }
+    }
+
+    func testLiveActivityTapBetweenChatStepsKeepsSessionOpenAndReturnsToTargetApp() async throws {
+        let pokiBundle = Bundle.main.bundleIdentifier ?? "nz.zheha.poki"
+        let fixture = ReturnFixture()
+        defer { fixture.release() }
+        useSystem(27, transport: fixture.transport(session))
         await openSessionForATask()
         await model.chatTaskBegan()
         model.wentToBackground()
@@ -1472,13 +1504,13 @@ final class InProcessPasscodeTests: XCTestCase {
         let workingFace = PokiState(phase: .working, headline: "Looking", thumbnailVersion: 0).face
         XCTAssertEqual(workingFace.link, URL(string: "poki://activity"))
 
-        stateLock.withLock { front = (pokiBundle, "Poki") }
+        fixture.front = (pokiBundle, "Poki")
         let activityLink = try XCTUnwrap(URL(string: "poki://activity"))
         XCTAssertEqual(model.open(link: activityLink), .ignored)
         model.becameActive()
 
         await waitFor("target app reactivated after Live Activity tap") {
-            stateLock.withLock { activated.contains("com.apple.Preferences") }
+            fixture.activated.contains("com.apple.Preferences")
         }
         XCTAssertTrue(session.isOpen, "bringing Poki forward between chat steps must keep the automation session open")
         XCTAssertTrue(model.hasOpenInProcessSession)
@@ -1508,37 +1540,9 @@ final class InProcessPasscodeTests: XCTestCase {
     }
 
     func testLiveActivityTapBetweenChatStepsReturnsWhenActiveAppInfoLags() async throws {
-        let stateLock = NSLock()
-        var front = (bundleID: "com.apple.Preferences", name: "Settings")
-        var activated: [String] = []
-        var activationAttempts = 0
-        var holdNextRequest = false
-        var enteredHold = false
-        var releaseHold: CheckedContinuation<Void, Never>?
-        let transport = SessionScreenTransport(
-            session: session,
-            beforePathRequest: { path in
-                let shouldHold = stateLock.withLock { () -> Bool in
-                    if path == "/wda/apps/activate" { activationAttempts += 1 }
-                    guard holdNextRequest else { return false }
-                    holdNextRequest = false
-                    enteredHold = true
-                    return true
-                }
-                guard shouldHold else { return }
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    stateLock.withLock { releaseHold = continuation }
-                }
-            },
-            beforeActivation: { bundle in
-                stateLock.withLock {
-                    activated.append(bundle)
-                    if bundle == "com.apple.Preferences" { front = ("com.apple.Preferences", "Settings") }
-                }
-            },
-            activeApp: { stateLock.withLock { front } }
-        )
-        useSystem(27, transport: transport)
+        let fixture = ReturnFixture()
+        defer { fixture.release() }
+        useSystem(27, transport: fixture.transport(session))
         await openSessionForATask()
         await model.chatTaskBegan()
         model.wentToBackground()
@@ -1549,52 +1553,43 @@ final class InProcessPasscodeTests: XCTestCase {
 
         // On real iOS, scenePhase == .active fires while SpringBoard's activeAppInfo still reports
         // the previous app or SpringBoard during the Dynamic Island zoom animation.
-        stateLock.withLock { front = ("com.apple.springboard", "SpringBoard") }
+        fixture.front = ("com.apple.springboard", "SpringBoard")
         let activityLink = try XCTUnwrap(URL(string: "poki://activity"))
         XCTAssertEqual(model.open(link: activityLink), .ignored)
         model.becameActive()
         let firstReturn = try XCTUnwrap(model.liveActivityReturnTask)
         await firstReturn.value
 
-        XCTAssertEqual(stateLock.withLock { activated }, ["com.apple.Preferences"])
+        XCTAssertEqual(fixture.activated, ["com.apple.Preferences"])
         XCTAssertTrue(session.isOpen)
         XCTAssertEqual(session.closes, 0)
 
         // Leaving Poki while an in-flight read holds the gate cancels the pending return.
-        stateLock.withLock {
-            activated.removeAll()
-            activationAttempts = 0
-            front = ("com.apple.Preferences", "Settings")
-            holdNextRequest = true
-            enteredHold = false
-        }
+        fixture.activated.removeAll()
+        fixture.activationAttempts = 0
+        fixture.front = ("com.apple.Preferences", "Settings")
+        fixture.holdNext = { _ in true }
         model.wentToBackground()
         let heldRead = Task { await self.model.runTool("look", arguments: "{}") }
         await waitFor("in-flight read is holding the gate") {
-            stateLock.withLock { enteredHold && releaseHold != nil }
+            fixture.isHeld
         }
-        stateLock.withLock { front = ("com.apple.springboard", "SpringBoard") }
+        fixture.front = ("com.apple.springboard", "SpringBoard")
         XCTAssertEqual(model.open(link: activityLink), .ignored)
         model.becameActive()
         let cancelledReturn = try XCTUnwrap(model.liveActivityReturnTask)
         model.wentToBackground()
-        stateLock.withLock { () -> CheckedContinuation<Void, Never>? in
-            let continuation = releaseHold
-            releaseHold = nil
-            return continuation
-        }?.resume()
+        fixture.release()
         let heldResult = await heldRead.value
         XCTAssertFalse(heldResult.isError, heldResult.text)
         await cancelledReturn.value
-        XCTAssertEqual(stateLock.withLock { activationAttempts }, 0)
-        XCTAssertTrue(stateLock.withLock { activated.isEmpty })
+        XCTAssertEqual(fixture.activationAttempts, 0)
+        XCTAssertTrue(fixture.activated.isEmpty)
 
         // Leaving Poki before becameActive clears pendingLiveActivityReturnAt without spawning a return task.
-        stateLock.withLock {
-            activated.removeAll()
-            activationAttempts = 0
-            front = ("com.apple.Preferences", "Settings")
-        }
+        fixture.activated.removeAll()
+        fixture.activationAttempts = 0
+        fixture.front = ("com.apple.Preferences", "Settings")
         let prepRead = await model.runTool("look", arguments: "{}")
         XCTAssertFalse(prepRead.isError, prepRead.text)
         model.wentToBackground()
@@ -1602,29 +1597,14 @@ final class InProcessPasscodeTests: XCTestCase {
         model.wentToBackground()
         model.becameActive()
         XCTAssertNil(model.liveActivityReturnTask)
-        XCTAssertEqual(stateLock.withLock { activationAttempts }, 0)
-        XCTAssertTrue(stateLock.withLock { activated.isEmpty })
+        XCTAssertEqual(fixture.activationAttempts, 0)
+        XCTAssertTrue(fixture.activated.isEmpty)
     }
 
     func testLiveActivityReturnIgnoresSpringBoardEmptyBundleAndPreviousTaskForeground() async throws {
-        let stateLock = NSLock()
-        var front = (bundleID: "com.apple.Preferences", name: "Settings")
-        var activated: [String] = []
-        var activationAttempts = 0
-        let transport = SessionScreenTransport(
-            session: session,
-            beforePathRequest: { path in
-                if path == "/wda/apps/activate" { stateLock.withLock { activationAttempts += 1 } }
-            },
-            beforeActivation: { bundle in
-                stateLock.withLock {
-                    activated.append(bundle)
-                    if bundle == "com.apple.Preferences" { front = ("com.apple.Preferences", "Settings") }
-                }
-            },
-            activeApp: { stateLock.withLock { front } }
-        )
-        useSystem(27, transport: transport)
+        let fixture = ReturnFixture()
+        defer { fixture.release() }
+        useSystem(27, transport: fixture.transport(session))
         await openSessionForATask()
         await model.chatTaskBegan()
         model.wentToBackground()
@@ -1633,7 +1613,7 @@ final class InProcessPasscodeTests: XCTestCase {
         XCTAssertFalse(initialRead.isError, initialRead.text)
 
         // A mid-transition read that records SpringBoard as lastForeground must still return to Settings.
-        stateLock.withLock { front = ("com.apple.springboard", "SpringBoard") }
+        fixture.front = ("com.apple.springboard", "SpringBoard")
         let springBoardRead = await model.runTool("look", arguments: "{}")
         XCTAssertFalse(springBoardRead.isError, springBoardRead.text)
         await waitFor("SpringBoard read finished") { self.model.activityText == "Idle" }
@@ -1643,13 +1623,11 @@ final class InProcessPasscodeTests: XCTestCase {
         model.becameActive()
         let springBoardReturn = try XCTUnwrap(model.liveActivityReturnTask)
         await springBoardReturn.value
-        XCTAssertEqual(stateLock.withLock { activated }, ["com.apple.Preferences"])
+        XCTAssertEqual(fixture.activated, ["com.apple.Preferences"])
 
         // A read with an empty bundle ID and non-empty name must also fall back to Settings.
-        stateLock.withLock {
-            activated.removeAll()
-            front = ("", "Transition")
-        }
+        fixture.activated.removeAll()
+        fixture.front = ("", "Transition")
         model.wentToBackground()
         let emptyBundleRead = await model.runTool("look", arguments: "{}")
         XCTAssertFalse(emptyBundleRead.isError, emptyBundleRead.text)
@@ -1659,13 +1637,11 @@ final class InProcessPasscodeTests: XCTestCase {
         model.becameActive()
         let emptyBundleReturn = try XCTUnwrap(model.liveActivityReturnTask)
         await emptyBundleReturn.value
-        XCTAssertEqual(stateLock.withLock { activated }, ["com.apple.Preferences"])
+        XCTAssertEqual(fixture.activated, ["com.apple.Preferences"])
 
         // Ending the task clears previous-task target state so a new task before its first read does not reactivate Settings.
-        stateLock.withLock {
-            activated.removeAll()
-            front = ("com.apple.Preferences", "Settings")
-        }
+        fixture.activated.removeAll()
+        fixture.front = ("com.apple.Preferences", "Settings")
         let closingRead = await model.runTool("look", arguments: "{}")
         XCTAssertFalse(closingRead.isError, closingRead.text)
         model.chatTaskEnded(reply: nil, session: "task-1", acted: true)
@@ -1673,11 +1649,9 @@ final class InProcessPasscodeTests: XCTestCase {
             !self.session.isOpen && self.model.runnerPaused
         }
 
-        stateLock.withLock {
-            activated.removeAll()
-            activationAttempts = 0
-            front = ("com.apple.springboard", "SpringBoard")
-        }
+        fixture.activated.removeAll()
+        fixture.activationAttempts = 0
+        fixture.front = ("com.apple.springboard", "SpringBoard")
         await openSessionForATask()
         await model.chatTaskBegan()
         model.wentToBackground()
@@ -1685,43 +1659,15 @@ final class InProcessPasscodeTests: XCTestCase {
         model.becameActive()
         let newTaskReturn = try XCTUnwrap(model.liveActivityReturnTask)
         await newTaskReturn.value
-        XCTAssertEqual(stateLock.withLock { activationAttempts }, 0)
-        XCTAssertTrue(stateLock.withLock { activated.isEmpty },
+        XCTAssertEqual(fixture.activationAttempts, 0)
+        XCTAssertTrue(fixture.activated.isEmpty,
                       "a new task before any non-SpringBoard read must not reactivate the previous task's app")
     }
 
     func testLiveActivityReturnWaitsPastBusyWaitForSlowReadAndCancelsOnStopOrHandoff() async throws {
-        let stateLock = NSLock()
-        var front = (bundleID: "com.apple.Preferences", name: "Settings")
-        var activated: [String] = []
-        var activationAttempts = 0
-        var holdPath: String?
-        var enteredHold = false
-        var releaseHold: CheckedContinuation<Void, Never>?
-        let transport = SessionScreenTransport(
-            session: session,
-            beforePathRequest: { path in
-                let shouldHold = stateLock.withLock { () -> Bool in
-                    if path == "/wda/apps/activate" { activationAttempts += 1 }
-                    guard holdPath == path else { return false }
-                    holdPath = nil
-                    enteredHold = true
-                    return true
-                }
-                guard shouldHold else { return }
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    stateLock.withLock { releaseHold = continuation }
-                }
-            },
-            beforeActivation: { bundle in
-                stateLock.withLock {
-                    activated.append(bundle)
-                    if bundle == "com.apple.Preferences" { front = ("com.apple.Preferences", "Settings") }
-                }
-            },
-            activeApp: { stateLock.withLock { front } }
-        )
-        useSystem(27, transport: transport)
+        let fixture = ReturnFixture()
+        defer { fixture.release() }
+        useSystem(27, transport: fixture.transport(session))
         await openSessionForATask()
         await model.chatTaskBegan()
         model.wentToBackground()
@@ -1729,15 +1675,12 @@ final class InProcessPasscodeTests: XCTestCase {
         let initialRead = await model.runTool("look", arguments: "{}")
         XCTAssertFalse(initialRead.isError, initialRead.text)
 
-        // Hold /source until a concurrent look hits CoreConfig.busyWait and returns busy, proving
-        // the return task outlives busyWait without a fixed sleep.
-        stateLock.withLock {
-            holdPath = "/source"
-            enteredHold = false
-        }
+        // The full tree can time out at the same two seconds as busyWait. Hold the screenshot
+        // instead so the first look keeps the gate while the concurrent look returns busy.
+        fixture.holdNext = { $0 == "/screenshot" }
         let slowRead = Task { await self.model.runTool("look", arguments: "{}") }
-        await waitFor("slow /source read is holding the gate") {
-            stateLock.withLock { enteredHold && releaseHold != nil }
+        await waitFor("slow screenshot is holding the gate") {
+            fixture.isHeld
         }
         let activityLink = try XCTUnwrap(URL(string: "poki://activity"))
         XCTAssertEqual(model.open(link: activityLink), .ignored)
@@ -1747,51 +1690,40 @@ final class InProcessPasscodeTests: XCTestCase {
         let busy = await model.runTool("look", arguments: "{}")
         XCTAssertTrue(busy.text.contains("busy:"), busy.text)
 
-        stateLock.withLock { () -> CheckedContinuation<Void, Never>? in
-            let continuation = releaseHold
-            releaseHold = nil
-            return continuation
-        }?.resume()
+        fixture.release()
         let slowResult = await slowRead.value
         XCTAssertFalse(slowResult.isError, slowResult.text)
         await slowReturnTask.value
 
-        XCTAssertEqual(stateLock.withLock { activated }, ["com.apple.Preferences"])
+        XCTAssertEqual(fixture.activated, ["com.apple.Preferences"])
         XCTAssertTrue(session.isOpen)
 
         // Handoff arriving while a pending Live Activity return waits on the gate must cancel it
         // without issuing any outbound activation attempt even if the session closes later.
-        stateLock.withLock {
-            activated.removeAll()
-            activationAttempts = 0
-            front = ("com.apple.Preferences", "Settings")
-            holdPath = "/wda/keys"
-            enteredHold = false
-        }
+        fixture.activated.removeAll()
+        fixture.activationAttempts = 0
+        fixture.front = ("com.apple.Preferences", "Settings")
+        fixture.holdNext = { $0 == "/wda/keys" }
         model.wentToBackground()
         let handoffStep = Task {
             await self.model.runTool("do", arguments: #"{"actions":[{"key":"return"},{"handoff":{"kind":"password","text":"Sign in"}}]}"#)
         }
         await waitFor("pre-handoff key action is holding the gate") {
-            stateLock.withLock { enteredHold && releaseHold != nil }
+            fixture.isHeld
         }
         XCTAssertEqual(model.open(link: activityLink), .ignored)
         model.becameActive()
         let handoffReturnTask = try XCTUnwrap(model.liveActivityReturnTask)
-        stateLock.withLock { () -> CheckedContinuation<Void, Never>? in
-            let continuation = releaseHold
-            releaseHold = nil
-            return continuation
-        }?.resume()
+        fixture.release()
         let handoffResult = await handoffStep.value
         XCTAssertFalse(handoffResult.isError, handoffResult.text)
         await handoffReturnTask.value
         await waitFor("handoff reached AppModel and closed automation") {
             self.model.handoffText != nil && !self.session.isOpen
         }
-        XCTAssertEqual(stateLock.withLock { activationAttempts }, 0,
+        XCTAssertEqual(fixture.activationAttempts, 0,
                        "a Live Activity return must not send any activation attempt once handoff starts")
-        XCTAssertTrue(stateLock.withLock { activated.isEmpty })
+        XCTAssertTrue(fixture.activated.isEmpty)
 
         // Explicit Stop while a slow read holds the gate must also cancel a pending Live Activity return.
         await openSessionForATask()
@@ -1800,33 +1732,26 @@ final class InProcessPasscodeTests: XCTestCase {
         XCTAssertFalse(takeBack.isError, takeBack.text)
         await waitFor("handoff cleared") { self.model.handoffText == nil }
 
-        stateLock.withLock {
-            activated.removeAll()
-            activationAttempts = 0
-            front = ("com.apple.Preferences", "Settings")
-            holdPath = "/source"
-            enteredHold = false
-        }
+        fixture.activated.removeAll()
+        fixture.activationAttempts = 0
+        fixture.front = ("com.apple.Preferences", "Settings")
+        fixture.holdNext = { $0 == "/source" }
         model.wentToBackground()
         let stoppedRead = Task { await self.model.runTool("look", arguments: "{}") }
         await waitFor("read before stop is holding the gate") {
-            stateLock.withLock { enteredHold && releaseHold != nil }
+            fixture.isHeld
         }
         XCTAssertEqual(model.open(link: activityLink), .ignored)
         model.becameActive()
         let stopReturnTask = try XCTUnwrap(model.liveActivityReturnTask)
         model.stopFromOutside(AppModel.liveActivityStop)
         await waitFor("Stop closed the session") { !self.session.isOpen && self.model.runnerPaused }
-        stateLock.withLock { () -> CheckedContinuation<Void, Never>? in
-            let continuation = releaseHold
-            releaseHold = nil
-            return continuation
-        }?.resume()
+        fixture.release()
         _ = await stoppedRead.value
         await stopReturnTask.value
-        XCTAssertEqual(stateLock.withLock { activationAttempts }, 0,
+        XCTAssertEqual(fixture.activationAttempts, 0,
                        "Stop must cancel any pending Live Activity return before it sends an activation")
-        XCTAssertTrue(stateLock.withLock { activated.isEmpty })
+        XCTAssertTrue(fixture.activated.isEmpty)
     }
 
     func testOnlyFirstBackgroundOpenDirectsTheOwnerToPoki() async {
