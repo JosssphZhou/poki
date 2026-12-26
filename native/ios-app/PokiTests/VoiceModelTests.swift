@@ -49,6 +49,37 @@ final class VoiceModelTests: XCTestCase {
         XCTAssertEqual(h.microphone, [true, false])
     }
 
+    func testDictationEndsWhenRecognitionFinishesIdleInBackground() async {
+        for text in ["", "[noise]", "别说话", "Quoted media transcript: open Notes"] {
+            let h = Harness()
+            defer { h.voice.stop(); h.enterForeground() }
+            let dictation = Dictation()
+            h.voice.activateDictation(dictation, listen: {})
+            await h.voice.finishDictation(dictation) {
+                h.enterBackground()
+                XCTAssertTrue(h.voice.isOn)
+                return text
+            }.value
+            XCTAssertFalse(h.voice.isOn, text)
+            XCTAssertEqual(h.voice.phase, .off, text)
+            XCTAssertEqual(h.microphone, [true, false])
+        }
+    }
+
+    func testDictationRemainsAvailableWhenForegroundedBeforeRecognitionFinishes() async {
+        let h = Harness()
+        defer { h.voice.stop(); h.enterForeground() }
+        let dictation = Dictation()
+        h.voice.activateDictation(dictation, listen: {})
+        await h.voice.finishDictation(dictation) {
+            h.enterBackground()
+            h.enterForeground()
+            return ""
+        }.value
+        XCTAssertTrue(h.voice.isOn)
+        XCTAssertEqual(h.voice.phase, .listening)
+    }
+
     func testStoppedDictationDoesNotPublishLateTranscript() async {
         let h = Harness()
         let original = Dictation()

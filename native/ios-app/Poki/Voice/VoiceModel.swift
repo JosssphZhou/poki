@@ -2594,6 +2594,10 @@ final class VoiceModel {
         return Task {
             let text = await read()
             guard self.dictation === dictation else { return }
+            // Backgrounding may have happened while recognition was still pending.
+            defer {
+                if self.dictation === dictation, inBackground, phase == .listening { stop() }
+            }
             holdingMicrophone = false
             if dictationDraftLine, lines.last?.role == .you { lines.removeLast() }
             dictationDraftLine = false
@@ -2701,7 +2705,6 @@ final class VoiceModel {
             lines.append(VoiceLine(role: .poki, text: reply))
             if quietMode || muted {
                 phase = .listening
-                if inBackground { stop() }
             } else {
                 phase = .speaking
                 recordSpokenAnswer(at: time.moment())
