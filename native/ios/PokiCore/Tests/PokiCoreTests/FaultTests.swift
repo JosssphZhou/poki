@@ -1473,7 +1473,7 @@ final class GymTests: XCTestCase {
         _ = await core.call("look", [:])
         wda.delay("GET /screenshot", 30)
         let look = await core.call("look", [:])
-        XCTAssertEqual(look.jpeg, Data("jpeg:7".utf8), look.text)
+        XCTAssertEqual(look.jpeg, FakeHost.fakeJPEG(Data("own-png".utf8)), look.text)
         XCTAssertTrue(look.text.contains("screenshot: taken apart from the runner"), look.text)
         XCTAssertFalse(look.isError)
     }
