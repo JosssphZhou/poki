@@ -4547,13 +4547,15 @@ final class ChatHarnessTests: XCTestCase {
             ]),
             FakeCompletions.text("Checked Settings."),
         ])
-        let chat = chat(on: server, transport: SessionScreenTransport(session: automation), automation: automation)
+        let memory = SkillStore(url: nil)
+        let chat = chat(on: server, transport: SessionScreenTransport(session: automation), automation: automation, memory: memory)
+        defer { SessionStore.shared.delete(chat.sessionID) }
         let app = try XCTUnwrap(app)
         let imported = await app.runTool("skills", arguments: Self.json([
             "action": "import", "data": String(decoding: try fixture.exportData(), as: UTF8.self),
         ]))
         XCTAssertFalse(imported.isError, imported.text)
-        defer { MemoryLibrary.shared.forget(note.id); SessionStore.shared.delete(chat.sessionID) }
+        XCTAssertEqual(memory.notes.map(\.id), [note.id])
 
         let result = await chat.runDelegated("打开设置查看无线局域网")
         XCTAssertEqual(result.success, true, result.text)
