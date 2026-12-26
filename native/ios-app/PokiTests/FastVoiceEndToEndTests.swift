@@ -1640,191 +1640,190 @@ final class FastVoiceEndToEndTests: XCTestCase {
     }
 
     @MainActor
-    func testFastVoiceTalkActivityAndAppIdlePreserveNormalRunAndHandoff() async throws {
-        // 1. TalkActivity running Fast Voice must NEVER fold an active normal run or touch its stepCount/approval.
-        do {
-            let storage = try IsolatedTestStorage(prefix: "fast-voice-talk-activity-isolation")
-            defer { try? storage.tearDown() }
-            FastVoiceSettings.setEnabled(true, in: storage.storage)
-            ModelKeys.choose(.deepseek, model: "deepseek-flash", in: storage.storage)
-            try ModelKeys.save("test-deepseek-key", for: .deepseek, storage: storage.storage)
+    func testFastVoiceTalkActivityPreservesNormalRun() async throws {
+        let storage = try IsolatedTestStorage(prefix: "fast-voice-talk-activity-isolation")
+        defer { try? storage.tearDown() }
+        FastVoiceSettings.setEnabled(true, in: storage.storage)
+        ModelKeys.choose(.deepseek, model: "deepseek-flash", in: storage.storage)
+        try ModelKeys.save("test-deepseek-key", for: .deepseek, storage: storage.storage)
 
-            let activity = ActivityController()
-            activity.canStart = { false }
-            activity.update {
-                $0.phase = .working
-                $0.headline = "Look at Shop"
-                $0.since = Date()
-            }
-            activity.record(step: "Look at Shop", ok: true)
-            XCTAssertEqual(activity.state.phase, .working)
-            XCTAssertEqual(activity.state.stepCount, 1)
-            XCTAssertEqual(activity.state.previous, "Look at Shop")
+        let activity = ActivityController()
+        activity.canStart = { false }
+        activity.update {
+            $0.phase = .working
+            $0.headline = "Look at Shop"
+            $0.since = Date()
+        }
+        activity.record(step: "Look at Shop", ok: true)
+        XCTAssertEqual(activity.state.phase, .working)
+        XCTAssertEqual(activity.state.stepCount, 1)
+        XCTAssertEqual(activity.state.previous, "Look at Shop")
 
-            let sessionAdapter = E2EAudioSessionAdapter()
-            let engineAdapter = E2EAudioEngineAdapter()
-            let recognizer = E2ESystemRecognizer()
-            let stubModel = PiSwiftAI.Model(
-                id: "deepseek-flash",
-                name: "DeepSeek V4.1 Flash",
-                api: .openAICompletions,
-                provider: "deepseek",
-                baseUrl: "https://example.invalid/v1",
-                reasoning: false,
-                input: [.text],
-                cost: ModelCost(input: 0, output: 0, cacheRead: 0, cacheWrite: 0),
-                contextWindow: 128_000,
-                maxTokens: 4096
-            )
-            var completedFastDo = false
-            let voice = VoiceModel(
-                clearTap: { _, _, _ in .clear },
-                phoneTool: { _, _, _ in ("ok", false, nil) },
-                fastVoicePhoneToolResult: { name, _, _ in
-                    if name == "look" {
-                        return VoicePhoneResult(text: "app: Shop\n 1 Button \"Confirm\" (16, 160)", failed: false, screen: nil, readApp: "com.example.shop")
-                    }
-                    completedFastDo = true
-                    return VoicePhoneResult(text: "did: tap 1", failed: false, screen: nil, readApp: "com.example.shop", actionFinishedAt: Date(), actionFinishedUptime: 10.1)
-                },
-                readyCue: {},
-                storage: storage.storage,
-                fastVoiceAudioFactory: {
-                    FastVoiceAudio(sessionAdapter: sessionAdapter, engineAdapter: engineAdapter, zeroInputWatchEnabled: false)
-                },
-                fastVoiceTranscriberFactory: { apiKey, onPartial, onFinal, onError in
-                    FastVoiceTranscriber(apiKey: apiKey, systemRecognizerFactory: { recognizer }, onPartial: onPartial, onFinal: onFinal, onError: onError)
-                },
-                fastVoiceActionsFactory: { storage, tool, openLink in
-                    FastVoiceActions(
-                        storage: storage,
-                        tool: tool,
-                        openLink: openLink,
-                        resolveModel: { FastVoiceModelSelection(provider: .deepseek, model: stubModel, thinkingLevel: .off, apiReasoning: nil) },
-                        streamTurn: { _, _, _, _ in
-                            return AsyncStream { continuation in
-                                continuation.yield(.textDelta("tap 1\ndone\n"))
-                                continuation.yield(.done(.normal))
-                                continuation.finish()
-                            }
+        let sessionAdapter = E2EAudioSessionAdapter()
+        let engineAdapter = E2EAudioEngineAdapter()
+        let recognizer = E2ESystemRecognizer()
+        let stubModel = PiSwiftAI.Model(
+            id: "deepseek-flash",
+            name: "DeepSeek V4.1 Flash",
+            api: .openAICompletions,
+            provider: "deepseek",
+            baseUrl: "https://example.invalid/v1",
+            reasoning: false,
+            input: [.text],
+            cost: ModelCost(input: 0, output: 0, cacheRead: 0, cacheWrite: 0),
+            contextWindow: 128_000,
+            maxTokens: 4096
+        )
+        var completedFastDo = false
+        let voice = VoiceModel(
+            clearTap: { _, _, _ in .clear },
+            phoneTool: { _, _, _ in ("ok", false, nil) },
+            fastVoicePhoneToolResult: { name, _, _ in
+                if name == "look" {
+                    return VoicePhoneResult(text: "app: Shop\n 1 Button \"Confirm\" (16, 160)", failed: false, screen: nil, readApp: "com.example.shop")
+                }
+                if name == "do" { completedFastDo = true }
+                return VoicePhoneResult(text: "did: tap 1", failed: false, screen: nil, readApp: "com.example.shop", actionFinishedAt: Date(), actionFinishedUptime: 10.1)
+            },
+            readyCue: {},
+            storage: storage.storage,
+            fastVoiceAudioFactory: {
+                FastVoiceAudio(sessionAdapter: sessionAdapter, engineAdapter: engineAdapter, zeroInputWatchEnabled: false)
+            },
+            fastVoiceTranscriberFactory: { apiKey, onPartial, onFinal, onError in
+                FastVoiceTranscriber(apiKey: apiKey, systemRecognizerFactory: { recognizer }, onPartial: onPartial, onFinal: onFinal, onError: onError)
+            },
+            fastVoiceActionsFactory: { storage, tool, openLink in
+                FastVoiceActions(
+                    storage: storage,
+                    tool: tool,
+                    openLink: openLink,
+                    resolveModel: { FastVoiceModelSelection(provider: .deepseek, model: stubModel, thinkingLevel: .off, apiReasoning: nil) },
+                    streamTurn: { _, _, _, _ in
+                        return AsyncStream { continuation in
+                            continuation.yield(.textDelta("tap 1\ndone\n"))
+                            continuation.yield(.done(.normal))
+                            continuation.finish()
                         }
-                    )
-                }
-            )
-            let talkActivity = TalkActivity(voice: voice, activity: activity, deviceName: { "iPhone" }, keepsActivity: { true })
-            _ = talkActivity
-
-            _ = await voice.start(microphone: true)
-            let listenDeadline = ContinuousClock.now + .seconds(2)
-            while activity.state.voice != .listening, ContinuousClock.now < listenDeadline {
-                await Task.yield()
-            }
-            XCTAssertEqual(activity.state.voice, .listening)
-
-            recognizer.emit("点击确认", isFinal: true)
-            let standbyDeadline = ContinuousClock.now + .seconds(2)
-            while !(completedFastDo && voice.fastVoiceStatus == .listening && activity.state.voice == .listening),
-                  ContinuousClock.now < standbyDeadline {
-                await Task.yield()
-            }
-            XCTAssertEqual(activity.state.voice, .listening)
-            XCTAssertEqual(activity.state.phase, .working, "Returning to standby must never fold an unrelated normal task's working run")
-            XCTAssertEqual(activity.state.stepCount, 1, "Fast Voice steps must never increment a normal task's stepCount")
-
-            voice.stop()
-            let endDeadline = ContinuousClock.now + .seconds(2)
-            while voice.isOn || activity.state.voice != nil, ContinuousClock.now < endDeadline {
-                await Task.yield()
-            }
-
-            XCTAssertNil(activity.state.voice)
-            XCTAssertEqual(activity.state.phase, .working, "Manual Fast Voice stop must never fold an unrelated normal task's working run")
-            XCTAssertEqual(activity.state.stepCount, 1, "Fast Voice steps must never increment a normal task's stepCount")
-            XCTAssertEqual(activity.state.previous, "Look at Shop")
-        }
-
-        // 2. AppModel 60 s idle cleanup after Fast Voice wakes an in-process session while a normal
-        // task holds an active handoff MUST NOT end the handoff or switch back to the origin app.
-        do {
-            try XCTSkipUnless(AutomationPath.current == .inProcess, "Poki Runner path")
-            let storage = try IsolatedTestStorage(prefix: "fast-voice-idle-handoff")
-            defer { try? storage.tearDown() }
-            InProcessWDA.gate.withLock { $0 = InProcessWDA.OpenGate() }
-            let session = FakeAutomation()
-            let transport = FastVoiceIdleSpyTransport(session: session)
-            let model = AppModel(
-                launcher: FakeLauncher(),
-                pairer: FakePairing(),
-                automation: session,
-                transport: transport,
-                storage: storage.storage
-            )
-            defer { model.stopSession() }
-
-            model.loopback.simulate(.working(ms: 9))
-            model.setup.loopback = .proxy
-            XCTAssertTrue(model.setRelay("https://relay.invalid"))
-            model.startSession()
-            model.idleStopSeconds = 60
-
-            // Each simulator launch probes the local runner, including a wake after handoff.
-            @MainActor func finishRunnerProbe(by deadline: ContinuousClock.Instant) async throws {
-                while !["failed", "running"].contains(model.runner.state) {
-                    guard ContinuousClock.now < deadline else {
-                        return XCTFail("The simulator runner probe did not finish")
                     }
-                    try await Task.sleep(for: .milliseconds(20))
-                }
-                model.runnerChanged(RunnerStatus(state: "running", code: "local_ddi"))
+                )
             }
+        )
+        let talkActivity = TalkActivity(voice: voice, activity: activity, deviceName: { "iPhone" }, keepsActivity: { true })
+        defer { withExtendedLifetime(talkActivity) {} }
 
-            model.wakeRunner()
-            try await finishRunnerProbe(by: ContinuousClock.now + .seconds(5))
-            let openDeadline = ContinuousClock.now + .seconds(5)
-            while !model.hasOpenInProcessSession, ContinuousClock.now < openDeadline {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-
-            XCTAssertTrue(session.isOpen && model.hasOpenInProcessSession)
-            _ = await model.runTool("look", arguments: "{}")
-            let closesBeforeHandoff = model.lastInProcessClose?.number ?? 0
-            _ = await model.runTool("do", arguments: #"{"actions":[{"handoff":{"kind":"password","text":"Enter password"}}]}"#)
-            let handoffDeadline = ContinuousClock.now + .seconds(5)
-            while model.handoffText == nil || !model.runnerPaused || (model.lastInProcessClose?.number ?? 0) <= closesBeforeHandoff,
-                  ContinuousClock.now < handoffDeadline {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            XCTAssertNotNil(model.handoffText)
-            XCTAssertGreaterThan(try XCTUnwrap(model.lastInProcessClose).number, closesBeforeHandoff)
-            XCTAssertTrue(model.runnerPaused)
-            XCTAssertFalse(model.hasOpenInProcessSession)
-
-            // Leave origin app, simulate Fast Voice waking automation and then idling past 60 s.
-            await transport.leaveOrigin()
-            let preparesBeforeWake = session.prepares
-            model.warmUpForFastVoice()
-            let wakeDeadline = ContinuousClock.now + .seconds(5)
-            try await finishRunnerProbe(by: wakeDeadline)
-            while !model.hasOpenInProcessSession || model.runnerPaused, ContinuousClock.now < wakeDeadline {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-
-            XCTAssertGreaterThan(session.prepares, preparesBeforeWake)
-            XCTAssertTrue(session.isOpen && model.hasOpenInProcessSession)
-            XCTAssertFalse(model.runnerPaused)
-            XCTAssertNotNil(model.handoffText)
-            XCTAssertEqual(model.idleStopSeconds, 60)
-            XCTAssertEqual(model.activityText, "Idle")
-            XCTAssertTrue(model.approvals.isEmpty)
-            XCTAssertFalse(model.voice.isOn)
-            model.checkIdle(now: Date().addingTimeInterval(120))
-            try await Task.sleep(for: .milliseconds(150))
-
-            XCTAssertNotNil(model.handoffText, "Idle standby after Fast Voice must never terminate a normal task's active handoff")
-            let activations = await transport.activationCount
-            XCTAssertEqual(activations, 0, "Idle standby during an active handoff must never switch back to the origin app")
-            XCTAssertTrue(model.runnerPaused, "Idle in-process session should still rest quietly")
+        _ = await voice.start(microphone: true)
+        let listenDeadline = ContinuousClock.now + .seconds(2)
+        while activity.state.voice != .listening, ContinuousClock.now < listenDeadline {
+            await Task.yield()
         }
+        XCTAssertEqual(activity.state.voice, .listening)
+
+        recognizer.emit("点击确认", isFinal: true)
+        let standbyDeadline = ContinuousClock.now + .seconds(2)
+        while !(completedFastDo && voice.fastVoiceStatus == .listening && activity.state.voice == .listening),
+              ContinuousClock.now < standbyDeadline {
+            await Task.yield()
+        }
+        XCTAssertTrue(completedFastDo, "Expected the simulated tap before checking standby")
+        XCTAssertEqual(voice.fastVoiceStatus, .listening)
+        XCTAssertEqual(activity.state.voice, .listening)
+        XCTAssertEqual(activity.state.phase, .working, "Returning to standby must never fold an unrelated normal task's working run")
+        XCTAssertEqual(activity.state.stepCount, 1, "Fast Voice steps must never increment a normal task's stepCount")
+
+        voice.stop()
+        let endDeadline = ContinuousClock.now + .seconds(2)
+        while voice.isOn || activity.state.voice != nil, ContinuousClock.now < endDeadline {
+            await Task.yield()
+        }
+
+        XCTAssertFalse(voice.isOn)
+        XCTAssertNil(activity.state.voice)
+        XCTAssertEqual(activity.state.phase, .working, "Manual Fast Voice stop must never fold an unrelated normal task's working run")
+        XCTAssertEqual(activity.state.stepCount, 1, "Fast Voice steps must never increment a normal task's stepCount")
+        XCTAssertEqual(activity.state.previous, "Look at Shop")
+    }
+
+    @MainActor
+    func testFastVoiceAppIdlePreservesHandoff() async throws {
+        try XCTSkipUnless(AutomationPath.current == .inProcess, "Poki Runner path")
+        let storage = try IsolatedTestStorage(prefix: "fast-voice-idle-handoff")
+        defer { try? storage.tearDown() }
+        InProcessWDA.gate.withLock { $0 = InProcessWDA.OpenGate() }
+        let session = FakeAutomation()
+        let transport = FastVoiceIdleSpyTransport(session: session)
+        let model = AppModel(
+            launcher: FakeLauncher(),
+            pairer: FakePairing(),
+            automation: session,
+            transport: transport,
+            storage: storage.storage
+        )
+        defer { model.stopSession() }
+
+        model.loopback.simulate(.working(ms: 9))
+        model.setup.loopback = .proxy
+        XCTAssertTrue(model.setRelay("https://relay.invalid"))
+        model.startSession()
+        model.idleStopSeconds = 60
+
+        // Each simulator launch probes the local runner, including a wake after handoff.
+        @MainActor func finishRunnerProbe(by deadline: ContinuousClock.Instant) async throws {
+            while !["failed", "running"].contains(model.runner.state) {
+                guard ContinuousClock.now < deadline else {
+                    return XCTFail("The simulator runner probe did not finish")
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            model.runnerChanged(RunnerStatus(state: "running", code: "local_ddi"))
+        }
+
+        model.wakeRunner()
+        try await finishRunnerProbe(by: ContinuousClock.now + .seconds(5))
+        let openDeadline = ContinuousClock.now + .seconds(5)
+        while !model.hasOpenInProcessSession, ContinuousClock.now < openDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertTrue(session.isOpen && model.hasOpenInProcessSession)
+        _ = await model.runTool("look", arguments: "{}")
+        let closesBeforeHandoff = model.lastInProcessClose?.number ?? 0
+        _ = await model.runTool("do", arguments: #"{"actions":[{"handoff":{"kind":"password","text":"Enter password"}}]}"#)
+        let handoffDeadline = ContinuousClock.now + .seconds(5)
+        while model.handoffText == nil || !model.runnerPaused || (model.lastInProcessClose?.number ?? 0) <= closesBeforeHandoff,
+              ContinuousClock.now < handoffDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotNil(model.handoffText)
+        XCTAssertGreaterThan(try XCTUnwrap(model.lastInProcessClose).number, closesBeforeHandoff)
+        XCTAssertTrue(model.runnerPaused)
+        XCTAssertFalse(model.hasOpenInProcessSession)
+
+        // Leave origin app, simulate Fast Voice waking automation and then idling past 60 s.
+        await transport.leaveOrigin()
+        let preparesBeforeWake = session.prepares
+        model.warmUpForFastVoice()
+        let wakeDeadline = ContinuousClock.now + .seconds(5)
+        try await finishRunnerProbe(by: wakeDeadline)
+        while !model.hasOpenInProcessSession || model.runnerPaused, ContinuousClock.now < wakeDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertGreaterThan(session.prepares, preparesBeforeWake)
+        XCTAssertTrue(session.isOpen && model.hasOpenInProcessSession)
+        XCTAssertFalse(model.runnerPaused)
+        XCTAssertNotNil(model.handoffText)
+        XCTAssertEqual(model.idleStopSeconds, 60)
+        XCTAssertEqual(model.activityText, "Idle")
+        XCTAssertTrue(model.approvals.isEmpty)
+        XCTAssertFalse(model.voice.isOn)
+        model.checkIdle(now: Date().addingTimeInterval(120))
+        try await Task.sleep(for: .milliseconds(150))
+
+        XCTAssertNotNil(model.handoffText, "Idle standby after Fast Voice must never terminate a normal task's active handoff")
+        let activations = await transport.activationCount
+        XCTAssertEqual(activations, 0, "Idle standby during an active handoff must never switch back to the origin app")
+        XCTAssertTrue(model.runnerPaused, "Idle in-process session should still rest quietly")
     }
 
     @MainActor
