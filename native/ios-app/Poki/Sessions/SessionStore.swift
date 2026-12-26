@@ -924,7 +924,7 @@ final class SessionStore {
             switch line.role {
             case .you: entry = ChatEntry(.you(line.text, delivered: true), id: line.id)
             case .poki: entry = ChatEntry(.poki(line.text), id: line.id)
-            case .tool: entry = ChatEntry(.step(line.text, ok: true), id: line.id)
+            case .tool: entry = ChatEntry(.step(line.text, ok: line.ok), id: line.id)
             case .note: entry = ChatEntry(.note(.problem(line.text)), id: line.id)
             }
             entry.at = line.at
