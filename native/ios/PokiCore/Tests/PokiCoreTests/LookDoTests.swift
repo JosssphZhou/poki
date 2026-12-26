@@ -5,6 +5,24 @@ import XCTest
 /// slow drags, no-op actions that looked like success, the picture's scale, collapsed cells, fixed
 /// waits and repeated text.
 final class LookDoTests: XCTestCase {
+    private func onInput(_ wda: FakeWDA, _ route: String, change: @escaping @Sendable (FakeWDA) -> Void) {
+        wda.set(route) { [weak wda] _ in
+            guard let wda else { throw TransportError.refused }
+            change(wda)
+            return (200, ["value": .null])
+        }
+    }
+
+    func testInputRoutesDoNotRetainTheirTransport() {
+        weak var retained: FakeWDA?
+        do {
+            let wda = FakeWDA()
+            retained = wda
+            onInput(wda, "POST /wda/tap") { $0.source([("Button", "Next")]) }
+        }
+        XCTAssertNil(retained)
+    }
+
     func testDuoCompanionKeepsOnlyThePictureProvenForTheSelectedPaneWhenAccessibilityIsHeld() async {
         let (core, wda, _) = makeCore(FakeWDA(dynamicSize: true, paneSelection: true)) { $0.humanize = false }
         wda.set("POST /poki/pane") { _ in
@@ -799,10 +817,9 @@ final class LookDoTests: XCTestCase {
             }
             return (200, ["value": .string(picture.base64EncodedString())])
         }
-        wda.set("POST /wda/tap") { _ in
+        onInput(wda, "POST /wda/tap") { wda in
             taps.update { $0 += 1 }
             wda.tree([Node("StaticText", "7", [16, 130, 358, 70]), key], app: "Calculator")
-            return (200, ["value": .null])
         }
 
         _ = await core.call("look", ["full": true], local: true)
@@ -1102,10 +1119,9 @@ final class LookDoTests: XCTestCase {
             }
             return (500, ["value": ["error": "unable to capture screen", "message": "no new screenshot"]])
         }
-        wda.set("POST /wda/tap") { _ in
+        onInput(wda, "POST /wda/tap") { wda in
             taps.update { $0 += 1 }
             wda.source([("StaticText", "7"), ("Button", "7")], app: "Calculator")
-            return (200, ["value": .null])
         }
 
         _ = await core.call("look", ["full": true], local: true)
@@ -1129,10 +1145,9 @@ final class LookDoTests: XCTestCase {
             }
             return (200, ["value": .string(oldPicture.base64EncodedString())])
         }
-        wda.set("POST /wda/pressAndDragWithVelocity") { [wda] _ in
+        onInput(wda, "POST /wda/pressAndDragWithVelocity") { wda in
             scrolled.value = true
             wda.source((18...23).map { ("Cell", "Row \($0)") }, app: "Settings")
-            return (200, ["value": .null])
         }
 
         let initial = await core.call("look", ["full": true], local: true, localTask: "scroll-stale")
@@ -1164,10 +1179,9 @@ final class LookDoTests: XCTestCase {
             let data = n == 1 ? oldPicture : newPicture
             return (200, ["value": .string(data.base64EncodedString())])
         }
-        wda.set("POST /wda/pressAndDragWithVelocity") { [wda] _ in
+        onInput(wda, "POST /wda/pressAndDragWithVelocity") { wda in
             scrolled.value = true
             wda.source((18...23).map { ("Cell", "Row \($0)") }, app: "Settings")
-            return (200, ["value": .null])
         }
 
         _ = await core.call("look", ["full": true], local: true)
@@ -1237,10 +1251,9 @@ final class LookDoTests: XCTestCase {
             let data = scrolled.value ? afterPicture : beforePicture
             return (200, ["value": .string(data.base64EncodedString())])
         }
-        wda.set("POST /wda/pressAndDragWithVelocity") { [wda] _ in
+        onInput(wda, "POST /wda/pressAndDragWithVelocity") { wda in
             scrolled.value = true
             wda.source((18...23).map { ("Cell", "Row \($0)") }, app: "Settings")
-            return (200, ["value": .null])
         }
 
         _ = await core.call("look", ["full": true], local: true)
@@ -1306,10 +1319,9 @@ final class LookDoTests: XCTestCase {
             }
             return (200, ["value": ["bundleId": "com.apple.Preferences", "name": "Settings"]])
         }
-        wda.set("POST /wda/apps/activate") { [wda] _ in
+        onInput(wda, "POST /wda/apps/activate") { wda in
             launched.value = true
             wda.source([("Button", "Continue")], app: "Photos")
-            return (200, ["value": .null])
         }
         wda.source([("Button", "General")], app: "Settings")
         wda.set("GET /screenshot") { _ in
@@ -1344,10 +1356,9 @@ final class LookDoTests: XCTestCase {
             }
             return (200, ["value": ["bundleId": "com.apple.Preferences", "name": "Settings"]])
         }
-        wda.set("POST /wda/apps/activate") { [wda] _ in
+        onInput(wda, "POST /wda/apps/activate") { wda in
             launched.value = true
             wda.source([("Button", "Continue")], app: "Photos")
-            return (200, ["value": .null])
         }
         wda.source([("Button", "General")], app: "Settings")
         wda.set("GET /screenshot") { _ in
@@ -1524,12 +1535,11 @@ final class LookDoTests: XCTestCase {
             await preActionShotReturned.wait()
             return (200, ["value": .string((latePayload.value ?? oldPicture).base64EncodedString())])
         }
-        wda.set("POST /wda/pressAndDragWithVelocity") { [wda] _ in
+        onInput(wda, "POST /wda/pressAndDragWithVelocity") { wda in
             XCTAssertNotNil(preActionShotStartedAt.value, "pre-action screenshot must already be in flight before scroll input")
             XCTAssertNil(preActionShotReturnedAt.value, "pre-action screenshot must still be in flight during scroll input")
             wda.source((18...23).map { ("Cell", "Row \($0)") }, app: "Settings")
             inputCompletedAt.value = now()
-            return (200, ["value": .null])
         }
 
         let initial = await core.call("look", ["full": true], local: true, localTask: "scroll-inflight")
@@ -1589,13 +1599,12 @@ final class LookDoTests: XCTestCase {
             await preActionShotReturned.wait()
             return (200, ["value": .string((latePayload.value ?? oldPicture).base64EncodedString())])
         }
-        wda.set("POST /wda/apps/activate") { [wda] _ in
+        onInput(wda, "POST /wda/apps/activate") { wda in
             XCTAssertNotNil(preActionShotStartedAt.value, "pre-action screenshot must already be in flight before launch input")
             XCTAssertNil(preActionShotReturnedAt.value, "pre-action screenshot must still be in flight during launch input")
             launched.value = true
             wda.source([("Button", "Continue")], app: "Photos")
             inputCompletedAt.value = now()
-            return (200, ["value": .null])
         }
 
         let initial = await core.call("look", ["full": true], local: true, localTask: "launch-inflight")
@@ -1860,12 +1869,11 @@ final class LookDoTests: XCTestCase {
         let (core, wda, _) = makeCore()
         thread(wda, quotedY: 760)
         _ = await core.call("look", [:])
-        wda.set("POST /wda/pressAndDragWithVelocity") { [wda] _ in
+        onInput(wda, "POST /wda/pressAndDragWithVelocity") { wda in
             wda.tree([
                 Node("Table", nil, [0, 0, 390, 844], [Node("Cell", "Quoted post", [0, 300, 390, 120])]),
                 Node("Other", nil, [0, 744, 390, 100], [Node("TextView", "Post your reply", [16, 760, 300, 40])]),
             ])
-            return (200, ["value": .null])
         }
         let result = await core.call("do", ["actions": [["scroll_to": "Quoted"]]])
         XCTAssertTrue(result.text.contains("scroll_to \"Quoted\": 1 swipes, found at [0,300,390,120]"), result.text)
