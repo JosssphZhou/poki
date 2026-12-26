@@ -34,9 +34,8 @@ final class ChatHarnessTests: XCTestCase {
     private func chat(on server: FakeCompletions, transport: HTTPTransport? = nil,
                       automation: InProcessAutomation = PKInProcess.shared(), kind: SavedSession.Kind = .handoff, readyForProbe: Bool = true,
                       store: SessionStore? = nil) -> ChatModel {
-        ModelKeys.customURL = "http://127.0.0.1:\(server.port)/v1"
-        ModelKeys.customModel = "fake-model"
-        ModelKeys.selectedProvider = .custom
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:\(server.port)/v1")
+        addTeardownBlock { @MainActor in provider.restore() }
         let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: automation, transport: transport)
         if readyForProbe { app.inProcessReadyForProbe() }
         self.app = app

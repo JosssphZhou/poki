@@ -771,13 +771,11 @@ final class InProcessPasscodeTests: XCTestCase {
     private enum ChatEntryPoint: String { case focus, dictation, shortcut, send }
 
     private func exerciseChatEntry(_ entry: ChatEntryPoint) async throws {
-        let keys = ["chat.provider", "chat.customURL", "chat.customModel", "custom.providers", "chat.customProvider", "chat.model.custom", "pokiDraft", "pokiDictationButton"]
-        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
-        defer { for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) } }
+        let saved = DefaultsSnapshot(keys: ["pokiDraft", "pokiDictationButton"])
+        defer { saved.restore() }
         let server = try FakeCompletions(replies: Array(repeating: FakeCompletions.text("The answer is four."), count: 3))
-        ModelKeys.customURL = "http://127.0.0.1:\(server.port)/v1"
-        ModelKeys.customModel = "fake-model"
-        ModelKeys.selectedProvider = .custom
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:\(server.port)/v1")
+        defer { provider.restore() }
         UserDefaults.standard.set(entry == .send ? "What is two plus two?" : "", forKey: "pokiDraft")
         UserDefaults.standard.set(true, forKey: "pokiDictationButton")
         await prepareWithoutPhoneTask()
@@ -951,13 +949,9 @@ final class InProcessPasscodeTests: XCTestCase {
     /// reply comes in, staying on the chat. The late reply must not bring it back, and the chat moves on
     /// to a new conversation. (Archiving waits: a conversation whose task runs is not archived.)
     func testAConversationDeletedBeforeItsFirstReplyStaysDeleted() async throws {
-        let keys = ["chat.provider", "chat.customURL", "chat.customModel", "custom.providers", "chat.customProvider", "chat.model.custom"]
-        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
-        defer { for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) } }
         let server = try FakeCompletions(replies: [FakeCompletions.text("Four.")], holdAfter: 0)
-        ModelKeys.customURL = "http://127.0.0.1:\(server.port)/v1"
-        ModelKeys.customModel = "fake-model"
-        ModelKeys.selectedProvider = .custom
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:\(server.port)/v1")
+        defer { provider.restore() }
         await prepareWithoutPhoneTask()
         model.becameActive()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DeletedWhileWaiting-\(UUID().uuidString)", isDirectory: true)
@@ -989,12 +983,8 @@ final class InProcessPasscodeTests: XCTestCase {
     }
 
     private func chatWithoutAutomation(on server: FakeCompletions, request: String) async throws -> ChatModel {
-        let keys = ["chat.provider", "chat.customURL", "chat.customModel", "custom.providers", "chat.customProvider", "chat.model.custom"]
-        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
-        defer { for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) } }
-        ModelKeys.customURL = "http://127.0.0.1:\(server.port)/v1"
-        ModelKeys.customModel = "fake-model"
-        ModelKeys.selectedProvider = .custom
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:\(server.port)/v1")
+        defer { provider.restore() }
         let opened = expectation(description: "A task without phone tools leaves Automation Mode off")
         opened.isInverted = true
         session.onPrepare = { opened.fulfill() }
@@ -1187,17 +1177,13 @@ final class InProcessPasscodeTests: XCTestCase {
     }
 
     func testOwnerCancellationEndsTheChatBeforeTheModelCanRequestAnotherTool() async throws {
-        let keys = ["chat.provider", "chat.customURL", "chat.customModel"]
-        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
-        defer { for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) } }
         let server = try FakeCompletions(replies: [
             FakeCompletions.tool("look", [:]),
             FakeCompletions.tool("look", [:]),
             FakeCompletions.text("The model continued after cancellation."),
         ])
-        ModelKeys.customURL = "http://127.0.0.1:\(server.port)/v1"
-        ModelKeys.customModel = "fake-model"
-        ModelKeys.selectedProvider = .custom
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:\(server.port)/v1")
+        defer { provider.restore() }
         let transport = SessionScreenTransport(session: session)
         useSystem(27, transport: transport)
         await prepareWithoutPhoneTask()
@@ -2250,13 +2236,11 @@ final class InProcessPasscodeTests: XCTestCase {
         try XCTSkipUnless(UserDefaults.standard.bool(forKey: "sessionTiming"), "explicit simulator timing run only")
         let entry = try XCTUnwrap(ChatEntryPoint(rawValue: UserDefaults.standard.string(forKey: "sessionTimingEntry") ?? "focus"))
         let baseline = UserDefaults.standard.bool(forKey: "sessionTimingBaseline")
-        let keys = ["chat.provider", "chat.customURL", "chat.customModel", "custom.providers", "chat.customProvider", "chat.model.custom", "pokiDraft", "pokiDictationButton"]
-        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
-        defer { for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) } }
+        let saved = DefaultsSnapshot(keys: ["pokiDraft", "pokiDictationButton"])
+        defer { saved.restore() }
         let server = try FakeCompletions(replies: [FakeCompletions.tool("look", [:]), FakeCompletions.text("The screen was read.")])
-        ModelKeys.customURL = "http://127.0.0.1:\(server.port)/v1"
-        ModelKeys.customModel = "fake-model"
-        ModelKeys.selectedProvider = .custom
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:\(server.port)/v1")
+        defer { provider.restore() }
         UserDefaults.standard.set("", forKey: "pokiDraft")
         UserDefaults.standard.set(true, forKey: "pokiDictationButton")
         model.stopSession()
@@ -2666,9 +2650,7 @@ final class FrontendSubtractionTests: XCTestCase {
 
     /// Every setup step done and a connection chosen, with the loopback not yet checked.
     private func modelWithLoopbackChosen(launcher: FakeLauncher, imageMounted: @escaping () -> Bool = { AppModel.localDDIMounted }) throws -> (model: AppModel, restore: () -> Void) {
-        let keys = ["chat.provider", "chat.customURL", "chat.customModel", "custom.providers", "chat.customProvider", "chat.model.custom", "relayAddress", "relayEnabled", "wantsOn"]
-        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
-
+        let saved = DefaultsSnapshot(keys: ["relayAddress", "relayEnabled", "wantsOn"])
         let pairing = AppFiles.phonePairingFile
         if !FileManager.default.fileExists(atPath: pairing.path) {
             try Data("pairing".utf8).write(to: pairing)
@@ -2676,9 +2658,7 @@ final class FrontendSubtractionTests: XCTestCase {
         }
         UserDefaults.standard.removeObject(forKey: "relayAddress")
         UserDefaults.standard.set(false, forKey: "relayEnabled")
-        ModelKeys.customURL = "http://127.0.0.1:9/v1"
-        ModelKeys.customModel = "fake-model"
-        ModelKeys.selectedProvider = .custom
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:9/v1")
 
         let model = AppModel(launcher: launcher, pairer: FakePairing(), automation: FakeAutomation(), imageMounted: imageMounted)
         model.setup.runnerInstalled = true
@@ -2687,7 +2667,8 @@ final class FrontendSubtractionTests: XCTestCase {
         model.setup.loopback = .proxy
         return (model, {
             model.stopSession()
-            for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) }
+            provider.restore()
+            saved.restore()
         })
     }
 
@@ -2998,4 +2979,36 @@ private final class DelayedSimulatorAutomation: InProcessAutomation, @unchecked 
     }
     func close() -> [String: Any] { PKInProcess.shared().close() }
     func pauseAutomation() -> [String: Any] { PKInProcess.shared().pauseAutomation() }
+}
+
+@MainActor
+final class AppModelProviderFixtureTests: XCTestCase {
+    func testFakeProviderDoesNotEditExistingProviderOrInvalidateItsCatalog() throws {
+        let suite = try IsolatedDefaultsSuite(prefix: "AppModelProvider")
+        defer { suite.tearDown() }
+        let defaults = suite.defaults
+        let storage = PokiStorage(defaults: defaults, appGroupDefaults: defaults, keychainService: suite.suiteName,
+                                  codexService: suite.suiteName, codexHome: .temporaryDirectory, pairingFileURL: .temporaryDirectory)
+        let original = CustomProvider(endpoints: [CustomEndpoint(url: "https://example.invalid")], model: "original")
+        CustomProviders.setAll([original], in: storage)
+        let listed = "models.listed.custom.\(original.id.uuidString)"
+        defaults.set(["original"], forKey: listed)
+        let data = defaults.data(forKey: CustomProviders.storeKey)
+        let saved = installFakeChatProvider(url: "http://127.0.0.1:9/v1", storage: storage)
+        let id = try XCTUnwrap(CustomProviders.current(in: storage)?.id)
+        XCTAssertNotEqual(id, original.id)
+        XCTAssertEqual(ModelKeys.customModel(in: storage), "fake-model")
+        // ChatHarnessTests switches endpoints mid-conversation without changing the model.
+        let revision = "models.revision.custom.\(id.uuidString)"
+        ModelKeys.setCustomURL("http://127.0.0.1:10/v1", in: storage)
+        XCTAssertEqual(CustomProviders.current(in: storage)?.id, id)
+        XCTAssertEqual(ModelKeys.customURL(in: storage), "http://127.0.0.1:10/v1")
+        XCTAssertNotNil(defaults.string(forKey: revision))
+        saved.restore()
+        XCTAssertNil(defaults.object(forKey: revision))
+        XCTAssertEqual(defaults.data(forKey: CustomProviders.storeKey), data)
+        XCTAssertEqual(defaults.stringArray(forKey: listed), ["original"])
+        XCTAssertNil(defaults.object(forKey: CustomProviders.selectedKey))
+        XCTAssertNil(defaults.object(forKey: "models.enabled.custom"))
+    }
 }
