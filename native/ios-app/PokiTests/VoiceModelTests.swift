@@ -543,10 +543,12 @@ final class VoiceModelTests: XCTestCase {
         }
     }
 
+    nonisolated private static let generalSettingsLabels = ["General", "通用", "一般"]
+
     private static func isOnGeneralSettingsPage(rawScreenText: String) -> Bool {
         let navBars = navigationBarTitles(in: rawScreenText)
-        let hasGeneral = navBars.contains("General") || navBars.contains("通用")
-        let hasRootSettings = navBars.contains("Settings") || navBars.contains("设置")
+        let hasGeneral = navBars.contains(where: generalSettingsLabels.contains)
+        let hasRootSettings = navBars.contains("Settings") || navBars.contains("设置") || navBars.contains("設定")
         return hasGeneral && !hasRootSettings
     }
 
@@ -569,7 +571,7 @@ final class VoiceModelTests: XCTestCase {
         static func classify(_ utterance: String) -> UtteranceIntent {
             let t = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
             if ["你好", "在吗", "嗨", "hello", "hi"].contains(t.lowercased()) { return .greeting }
-            if t.contains("点一下") || t.contains("帮我点") || t.localizedCaseInsensitiveContains("tap ") { return .tapOnCurrentScreen(labels: ["General", "通用"]) }
+            if t.contains("点一下") || t.contains("帮我点") || t.localizedCaseInsensitiveContains("tap ") { return .tapOnCurrentScreen(labels: VoiceModelTests.generalSettingsLabels) }
             return .screenQuestion
         }
 
@@ -710,7 +712,7 @@ final class VoiceModelTests: XCTestCase {
                 var tappedRef: Int?
                 Self.installLiveWireContinuation(
                     on: h.link, delegationID: "d-act-general", lookCallID: "act-look", doCallID: "act-do",
-                    targetLabels: ["General", "通用"],
+                    targetLabels: VoiceModelTests.generalSettingsLabels,
                     beforeDo: { BridgeStub.setScreenDescription("STUB_VISUAL_DESCRIPTION_AFTER_TAP") },
                     onFinished: { ref in tappedRef = ref; actionFinished.fulfill() }
                 )
@@ -740,6 +742,22 @@ final class VoiceModelTests: XCTestCase {
                 }
                 h.voice.stop()
             }
+        }
+    }
+
+    func testLiveReplayRecognizesLocalizedGeneralSettings() {
+        guard case .tapOnCurrentScreen(let labels) = PromptDrivenLiveReplay.classify("帮我点一下通用") else {
+            return XCTFail("Expected a General settings action")
+        }
+        for (settings, general) in [("Settings", "General"), ("设置", "通用"), ("設定", "一般")] {
+            let root = """
+            1 NavigationBar "\(settings)" [0,62,402,54]
+            2 Button "\(general)" [16,381,370,52]
+            """
+            let page = "3 NavigationBar \"\(general)\" [0,62,402,54]"
+            XCTAssertEqual(Self.numberedElement(matching: labels, in: root), 2, settings)
+            XCTAssertTrue(Self.isOnGeneralSettingsPage(rawScreenText: page), general)
+            XCTAssertFalse(Self.isOnGeneralSettingsPage(rawScreenText: root + "\n" + page), settings)
         }
     }
 
@@ -800,7 +818,7 @@ final class VoiceModelTests: XCTestCase {
             var tappedRef: Int?
             Self.installLiveWireContinuation(
                 on: h.link, delegationID: "d-sim-act", lookCallID: "sim-act-look", doCallID: "sim-act-do",
-                targetLabels: ["General", "通用"],
+                targetLabels: VoiceModelTests.generalSettingsLabels,
                 beforeDo: { BridgeStub.setScreenDescription("STUB_VISUAL_DESCRIPTION_AFTER_TAP") },
                 onFinished: { ref in tappedRef = ref; simActionFinished.fulfill() }
             )
