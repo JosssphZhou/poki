@@ -3975,22 +3975,13 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testCustomResponsesEndpointRejectingPromptCacheKeyStillCompletesTask() async throws {
-        let rejectCacheFields: @Sendable ([String: String], [String: Any]) -> (status: String, body: String)? = { headers, json in
-            if json["prompt_cache_key"] != nil {
-                return ("400 Bad Request", #"{"error":{"code":"unsupported_parameter","message":"Unknown parameter: prompt_cache_key"}}"#)
-            }
-            if headers["session_id"] != nil || headers["x-client-request-id"] != nil {
-                return ("400 Bad Request", #"{"error":{"code":"unsupported_header","message":"Unsupported session header"}}"#)
-            }
-            return nil
-        }
         let server = try FakeCompletions(
             replies: [
                 FakeCompletions.responsesText("OK"),
                 FakeCompletions.responsesText("First reply without cache key."),
                 FakeCompletions.responsesText("Second reply without cache key."),
             ],
-            rejectRequest: rejectCacheFields
+            rejectRequest: FakeCompletions.rejectCacheFields
         )
         let url = "http://127.0.0.1:\(server.port)/v1"
         let check = await ConnectionCheck.runCustom(url: url, key: "", modelID: "strict-responses-model", api: .responses, reasoning: false)
@@ -4042,10 +4033,9 @@ final class ChatHarnessTests: XCTestCase {
                 let urlString = request.url?.absoluteString ?? ""
                 let json = request.httpBody.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
                 let hasCacheKey = json["prompt_cache_key"] != nil
-                let trackedHeaders: Set<String> = ["session_id", "session-id", "x-client-request-id", "x-session-affinity"]
                 let routingHeaders = (request.allHTTPHeaderFields ?? [:]).keys
                     .map { $0.lowercased() }
-                    .filter { trackedHeaders.contains($0) }
+                    .filter { FakeCompletions.sessionHeaders.contains($0) }
                     .sorted()
 
                 let response: ProviderHTTPResponse
@@ -5018,7 +5008,31 @@ private actor ChatTransportGate {
     }
 }
 
+final class StrictResponsesHeaderTests: XCTestCase {
+    func testRejectsEachSessionHeaderIndependently() {
+        for name in ["session_id", "session-id", "x-session-id", "x-client-request-id", "x-session-affinity"] {
+            XCTAssertEqual(FakeCompletions.rejectCacheFields([name: "fixture"], [:])?.status, "400 Bad Request", name)
+        }
+        XCTAssertNil(FakeCompletions.rejectCacheFields(["content-type": "application/json"], [:]))
+        XCTAssertNotNil(FakeCompletions.rejectCacheFields([:], ["prompt_cache_key": "fixture"]))
+    }
+}
+
 final class FakeCompletions: @unchecked Sendable {
+    fileprivate static let sessionHeaders: Set<String> = [
+        "session_id", "session-id", "x-session-id", "x-client-request-id", "x-session-affinity",
+    ]
+
+    fileprivate static let rejectCacheFields: @Sendable ([String: String], [String: Any]) -> (status: String, body: String)? = { headers, json in
+        if json["prompt_cache_key"] != nil {
+            return ("400 Bad Request", #"{"error":{"code":"unsupported_parameter","message":"Unknown parameter: prompt_cache_key"}}"#)
+        }
+        if !FakeCompletions.sessionHeaders.isDisjoint(with: headers.keys) {
+            return ("400 Bad Request", #"{"error":{"code":"unsupported_header","message":"Unsupported session header"}}"#)
+        }
+        return nil
+    }
+
     private let listener: NWListener
     private let queue = DispatchQueue(label: "fake-completions")
     private let lock = NSLock()
