@@ -18,7 +18,6 @@ final class HandoffTests: XCTestCase {
 
     override func tearDown() async throws {
         PokiHandoff.forget()
-        try? FileManager.default.removeItem(at: SelfSigner.handedIdentity)
         defaultsSnapshot?.restore()
         defaultsSnapshot = nil
         if let key = savedOpenAIKey { try ModelKeys.save(key, for: .openai) } else { ModelKeys.remove(.openai) }
@@ -98,15 +97,71 @@ final class HandoffTests: XCTestCase {
     /// Installed by Poki Setup (its signing key waits in the container) and never turned on or off: Poki
     /// turns on by itself. Without Poki Setup's install, a new Poki waits for the owner.
     func testAPokiSetupInstallTurnsPokiOnByItself() throws {
+        try XCTSkipIf(FileManager.default.fileExists(atPath: SelfSigner.handedIdentity.path), "Pending Poki Setup identity")
         UserDefaults.standard.removeObject(forKey: "wantsOn")
         XCTAssertFalse(TestAppFactory.makeApp().wantsOn)
 
-        try FileManager.default.createDirectory(at: SelfSigner.handedIdentity.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("{}".utf8).write(to: SelfSigner.handedIdentity)
+        try installSetupIdentityFixture(at: SelfSigner.handedIdentity)
         UserDefaults.standard.removeObject(forKey: "wantsOn")
         XCTAssertTrue(TestAppFactory.makeApp().wantsOn)
 
         UserDefaults.standard.set(false, forKey: "wantsOn")
         XCTAssertFalse(TestAppFactory.makeApp().wantsOn, "an owner who turned Poki off keeps it off")
+    }
+}
+
+extension XCTestCase {
+    func installSetupIdentityFixture(at url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fixture = Data("{}".utf8)
+        try fixture.write(to: url, options: .withoutOverwriting)
+        let created = try FileManager.default.attributesOfItem(atPath: url.path)
+        let number = try XCTUnwrap(created[.systemFileNumber] as? NSNumber)
+        let modified = try XCTUnwrap(created[.modificationDate] as? Date)
+        addTeardownBlock {
+            guard let current = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  current[.systemFileNumber] as? NSNumber == number,
+                  current[.modificationDate] as? Date == modified,
+                  current[.size] as? Int == fixture.count else { return }
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+}
+
+final class SetupIdentityFixtureTests: XCTestCase {
+    func testExistingIdentitySurvivesFixtureSetupAndCleanup() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("identity.json")
+        let original = Data("existing fixture".utf8)
+        try original.write(to: file)
+        addTeardownBlock {
+            defer { try? FileManager.default.removeItem(at: folder) }
+            XCTAssertEqual(try Data(contentsOf: file), original)
+        }
+        XCTAssertThrowsError(try installSetupIdentityFixture(at: file))
+    }
+
+    func testReplacementSurvivesCleanup() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = folder.appendingPathComponent("identity.json")
+        let replacement = Data("replacement".utf8)
+        addTeardownBlock {
+            defer { try? FileManager.default.removeItem(at: folder) }
+            XCTAssertEqual(try Data(contentsOf: file), replacement)
+        }
+        try installSetupIdentityFixture(at: file)
+        try replacement.write(to: file, options: .atomic)
+    }
+
+    func testTemporaryIdentityIsRemovedAfterUse() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = folder.appendingPathComponent("identity.json")
+        addTeardownBlock {
+            defer { try? FileManager.default.removeItem(at: folder) }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        }
+        try installSetupIdentityFixture(at: file)
+        XCTAssertEqual(try Data(contentsOf: file), Data("{}".utf8))
     }
 }
