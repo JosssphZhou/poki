@@ -148,6 +148,25 @@ final class ScreenHistoryTests: XCTestCase {
         XCTAssertNil(HistoryBridge.Read(line).tree)
     }
 
+    func testExcludingAnAppPersistsOnlyInTheInjectedDefaults() throws {
+        let suite = "history.capture.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = "com.example.bank"
+        defaults.set([app], forKey: "history.included")
+        defaults.set([String](), forKey: "history.excluded")
+        let standard = UserDefaults.standard
+        let included = standard.stringArray(forKey: "history.included")
+        let excluded = standard.stringArray(forKey: "history.excluded")
+
+        HistoryCapture(defaults: defaults).exclude(app)
+        let reopened = HistoryCapture(defaults: defaults)
+        XCTAssertEqual(reopened.included, [])
+        XCTAssertEqual(reopened.excluded, [app])
+        XCTAssertEqual(standard.stringArray(forKey: "history.included"), included)
+        XCTAssertEqual(standard.stringArray(forKey: "history.excluded"), excluded)
+    }
+
     func testALeftOutAppAndTheHomeScreenLeaveNothingInTheStore() async {
         let capture = HistoryCapture()
         capture.exclude("com.example.bank")
