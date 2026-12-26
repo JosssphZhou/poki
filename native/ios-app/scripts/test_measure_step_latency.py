@@ -116,6 +116,18 @@ class MeasureStepLatencyIsolationTests(unittest.TestCase):
         self.assertEqual(verbs, ["create", "boot", "bootstatus", "shutdown", "delete"])
         self.assertEqual(calls[-1][1], "NEW-TEMP-UDID")
 
+    def test_builtin_memory_profiles_use_the_skill_store_backup_schema(self):
+        for profile in MOD.BUILTIN_PROFILES:
+            with self.subTest(profile=profile):
+                self.assertEqual(MOD.make_memory_file(profile)["schema"], "poki.agent-backup/2")
+
+    def test_custom_memory_file_keeps_its_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "custom.json"
+            payload = {"schema": "custom/1", "notes": []}
+            path.write_text(json.dumps(payload))
+            self.assertEqual(MOD.make_memory_file("light", path), payload)
+
     def test_unknown_memory_profile_raises_value_error(self):
         with self.assertRaises(ValueError):
             MOD.make_memory_file("phone_shape")

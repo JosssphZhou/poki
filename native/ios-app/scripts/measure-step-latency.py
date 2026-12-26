@@ -46,6 +46,7 @@ TASKS = {
 
 OWNED_SIMULATORS: set[str] = set()
 BUILTIN_PROFILES = ("empty", "light", "heavy")
+MEMORY_SCHEMA = "poki.agent-backup/2"
 
 
 def resolve_developer_dir() -> str:
@@ -73,10 +74,10 @@ def make_memory_file(profile: str, memory_file: Path | None = None) -> dict:
         )
     now = "2026-11-20T10:00:00Z"
     if profile == "empty":
-        return {"schema": "poki.agent-memory/2", "skills": [], "notes": [], "runs": []}
+        return {"schema": MEMORY_SCHEMA, "skills": [], "notes": [], "runs": []}
     if profile == "light":
         return {
-            "schema": "poki.agent-memory/2",
+            "schema": MEMORY_SCHEMA,
             "skills": [
                 {
                     "name": "查看系统版本",
@@ -160,7 +161,7 @@ def make_memory_file(profile: str, memory_file: Path | None = None) -> dict:
         mk_skill("点评搜索附近餐厅", "打开大众点评按好评排序查找附近餐厅。", "com.dianping.dpscope", "com.dianping.dpscope"),
         mk_skill("备忘录新建清单", "打开备忘录新建一条待办事项并保存。", "com.apple.mobilenotes", "com.apple.mobilenotes"),
     ]
-    return {"schema": "poki.agent-memory/2", "skills": skills, "notes": notes, "runs": []}
+    return {"schema": MEMORY_SCHEMA, "skills": skills, "notes": notes, "runs": []}
 
 
 def split_system_prompt(text: str) -> dict:
