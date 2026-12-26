@@ -1302,25 +1302,25 @@ final class FastVoiceEndToEndTests: XCTestCase {
 
         var prepareCalls = 0
         var toolLog: [(name: String, args: String)] = []
-        var uptimeNow: TimeInterval = 500.0
+        let uptime = LockedClock(500)
 
         let voice = VoiceModel(
             clearTap: { _, _, _ in .clear },
             phoneTool: { _, _, _ in ("ok", false, nil) },
             phoneToolResult: { name, args, _ in
                 toolLog.append((name, args))
-                uptimeNow += 0.14
+                uptime.now += 0.14
                 return VoicePhoneResult(
                     text: "app: Calculator (com.apple.calculator)\ndid: launch com.apple.calculator (sent, 140 ms)",
                     failed: false,
                     screen: nil,
                     readApp: "com.apple.calculator",
                     actionFinishedAt: Date(),
-                    actionFinishedUptime: uptimeNow
+                    actionFinishedUptime: uptime.read()
                 )
             },
             readyCue: {},
-            monotonicUptime: { uptimeNow },
+            monotonicUptime: { uptime.read() },
             storage: storage.storage,
             fastVoiceAudioFactory: {
                 FastVoiceAudio(
