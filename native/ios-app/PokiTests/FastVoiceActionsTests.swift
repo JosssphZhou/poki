@@ -6,6 +6,29 @@ import XCTest
 @testable import Poki
 
 final class FastVoiceActionsTests: XCTestCase {
+    @MainActor
+    func testDiagnosticPointsSkipUnrepresentableCoordinates() throws {
+        var parser = SingleLineActionParser()
+        guard case let .action(_, tap, _) = parser.feed("tap 1e30 12\n").first else {
+            return XCTFail("Expected a parsed coordinate tap")
+        }
+        func check(_ action: JSON, row: String, location: String, x: Int? = nil, y: Int? = nil) {
+            let screen = PokiCore.ToolAnswer(text: row, jpeg: nil, isError: false)
+            XCTAssertEqual(FastVoiceActions.decisionLocation(action, screen: screen), location)
+            let diagnostic = FastVoiceActions.buildActionTargetDiagnostic(
+                round: 1, actionKind: "tap", action: action, decisionScreen: screen,
+                isStaleDecisionScreen: false, reason: "not_sent"
+            )
+            XCTAssertEqual(diagnostic.point?.x, x)
+            XCTAssertEqual(diagnostic.point?.y, y)
+        }
+        check(tap, row: "", location: "")
+        check(["tap": ["x": 2, "y": .number(Double(Int.max))]], row: "", location: "")
+        check(["tap": 7], row: "7 Button \"Example\" [1e30,0,4,8]", location: " ref=7")
+        check(["tap": 7], row: "7 Button \"Example\" (0,nan)", location: " ref=7")
+        check(["tap": 7], row: "7 Button \"Example\" [1,2,5,8]", location: " ref=7 pt=4,6", x: 4, y: 6)
+    }
+
     private static func makeStubModel(id: String, reasoning: Bool, input: [ModelInput] = [.text, .image]) -> PiSwiftAI.Model {
         PiSwiftAI.Model(
             id: id,
