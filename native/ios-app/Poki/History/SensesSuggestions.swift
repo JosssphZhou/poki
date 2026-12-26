@@ -57,16 +57,16 @@ final class SensesSuggestions {
             clear()
             return
         }
-        let part = SensesPartOfDay.of(Date())
-        guard !running, Date().timeIntervalSince(last) > Self.every || part != lastPart else {
+        guard !Task.isCancelled else { return }
+        let started = Date()
+        let part = SensesPartOfDay.of(started)
+        guard !running, started.timeIntervalSince(last) > Self.every || part != lastPart else {
             publish()
             return
         }
         let requested = epoch
         running = true
         defer { if epoch == requested { running = false } }
-        last = Date()
-        lastPart = part
         let pills: [HomeShortcut]
         if let produce {
             pills = await produce()
@@ -80,6 +80,9 @@ final class SensesSuggestions {
             pills = generated
         }
         guard epoch == requested, enabled(), !Task.isCancelled else { return }
+        // Only a completed refresh consumes the interval when Home disappears mid-request.
+        last = started
+        lastPart = part
         AppLog.shared.add("history", "suggestions: \(pills.count) kept")
         kept = pills.prefix(Self.shown).map { ($0, Date()) }
         publish()
