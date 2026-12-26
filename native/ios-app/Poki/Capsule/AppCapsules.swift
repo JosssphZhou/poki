@@ -102,8 +102,9 @@ enum CapsuleText {
                 out.append(.app(hit.app, text.substring(with: NSRange(location: i, length: hit.text.length))))
                 i += hit.text.length
                 run = i
+                // Match AppIconStore's 48 characters even when a name contains surrogate pairs.
                 if hit.app.id == weChatID,
-                   let miniProgram = weChatMiniProgramPrefix(in: text.substring(with: NSRange(location: i, length: min(48, text.length - i)))) {
+                   let miniProgram = weChatMiniProgramPrefix(in: String(plain[String.Index(utf16Offset: i, in: plain)...].prefix(48))) {
                     i += miniProgram.utf16.count
                 }
             } else {
