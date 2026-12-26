@@ -17,7 +17,16 @@ final class ASWebAuthenticationSession {
   let error=MCPConnectorError.cancelled
   switch Self.mode {
   case .callbackBeforeFalse: completion(nil,error);return false
-  case .backgroundBeforeFalse: DispatchQueue.global().sync {completion(nil,error)};return false
+  case .backgroundBeforeFalse:
+   // A synchronous dispatch can execute on the calling thread.
+   let finished = DispatchSemaphore(value: 0)
+   DispatchQueue.global().async { [completion] in
+    precondition(!Thread.isMainThread, "Expected a background callback")
+    completion(nil, error)
+    finished.signal()
+   }
+   precondition(finished.wait(timeout: .now() + 2) == .success, "Callback did not finish before start returned")
+   return false
   case .callbackAfterFalse: DispatchQueue.main.asyncAfter(deadline:.now()+0.03) {self.completion(nil,error)};return false
   case .falseWithoutCallback: return false
   case .success: completion(URL(string:"poki://connector/callback?code=fixture"),nil);return true
