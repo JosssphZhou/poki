@@ -468,9 +468,9 @@ final class OpeningAudioProbe: NSObject, RTCAudioDeviceDelegate, @unchecked Send
             uptime: uptime,
             sleep: sleep,
             isInputMuted: { false },
-            isInBackground: { self.isInBackground },
-            queryAudioUnitRunState: { self.queryAudioUnitRunState($0) },
-            onLifecycleHandled: { self.onLifecycleHandled?($0) }
+            isInBackground: { [weak self] in self?.isInBackground ?? false },
+            queryAudioUnitRunState: { [weak self] in self?.queryAudioUnitRunState($0) ?? .stopped },
+            onLifecycleHandled: { [weak self] in self?.onLifecycleHandled?($0) }
         )
         if startRealCapture { try audio.startCapture() }
         self.audio = audio

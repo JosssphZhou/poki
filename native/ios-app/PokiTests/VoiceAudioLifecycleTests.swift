@@ -82,6 +82,17 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         if let caught { throw caught }
     }
 
+    func testStoppedOpeningCaptureReleasesItsProbe() throws {
+        weak var releasedProbe: OpeningAudioProbe?
+        do {
+            let probe = OpeningAudioProbe()
+            releasedProbe = probe
+            let capture = try probe.makeCapture(session: 1)
+            _ = capture.audio.stopCapture(session: 1)
+        }
+        XCTAssertNil(releasedProbe)
+    }
+
     func testExpiredStatsCallbackDoesNotChangePlaybackBaseline() async throws {
         let link = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
         var expiredCallback: ((RemoteAudioStatsSample?) -> Void)?
