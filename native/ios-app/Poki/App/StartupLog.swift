@@ -112,6 +112,17 @@ final class FramePacingProbe {
     private static let retainedLineCount = 120
     private(set) var lines: [String] = []
 
+    // All probes target the same file. Commit snapshots in the order they were recorded.
+    private static let writes = DispatchQueue(label: "nz.zheha.poki.frame-probe", qos: .utility)
+    private let writeSnapshot: @Sendable (String) -> Void
+
+    init(writeSnapshot: @escaping @Sendable (String) -> Void = { snapshot in
+        let file = AppFiles.support.appendingPathComponent("frame-probe.log")
+        try? snapshot.write(to: file, atomically: true, encoding: .utf8)
+    }) {
+        self.writeSnapshot = writeSnapshot
+    }
+
     func startIfRequested() {
         guard link == nil, UserDefaults.standard.bool(forKey: "pokiFrameProbe") else { return }
         start(notificationCenter: .default)
@@ -228,10 +239,8 @@ final class FramePacingProbe {
         }
         guard flush else { return }
         let snapshot = lines.joined(separator: "\n") + "\n"
-        Task.detached(priority: .utility) {
-            let file = AppFiles.support.appendingPathComponent("frame-probe.log")
-            try? snapshot.write(to: file, atomically: true, encoding: .utf8)
-        }
+        let writeSnapshot = self.writeSnapshot
+        Self.writes.async { writeSnapshot(snapshot) }
     }
 
     private func flushWindow(elapsed: CFTimeInterval) {
