@@ -5427,6 +5427,29 @@ private final class RotatingWorkspace: HTTPTransport, @unchecked Sendable {
     }
 }
 
+final class MessageListTransportTests: XCTestCase {
+    func testShortListsStayOnTheirFirstPageAfterScrolling() async throws {
+        let source = try XCTUnwrap(URL(string: "http://127.0.0.1/session/message-list/source"))
+        let drag = try XCTUnwrap(URL(string: "http://127.0.0.1/session/message-list/actions"))
+        for messages in [[], ["First", "Last"]] {
+            let transport = MessageListTransport(messages: messages)
+            for scroll in [false, true] {
+                if scroll {
+                    _ = try await transport.send(method: "POST", url: drag, body: nil, timeout: 1)
+                }
+                guard transport.topMessage == 1 else {
+                    XCTFail("Unexpected first row: \(transport.topMessage)")
+                    break
+                }
+                let response = try await transport.send(method: "GET", url: source, body: nil, timeout: 1)
+                let xml = try XCTUnwrap(try JSON.parse(response.body)["value"]?.string)
+                XCTAssertEqual(xml.components(separatedBy: "<XCUIElementTypeStaticText").count - 1, messages.count)
+                for message in messages { XCTAssertTrue(xml.contains("label=\"\(message)\"")) }
+            }
+        }
+    }
+}
+
 private final class MessageListTransport: HTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private let messages: [String]
@@ -5443,13 +5466,13 @@ private final class MessageListTransport: HTTPTransport, @unchecked Sendable {
          visibleCount: Int = 4, step: Int = 2, spacing: Int = 100, failsDrag: Bool = false,
          identifiesMessages: Bool = false, dragSteps: [Int] = []) {
         self.messages = messages
-        self.visibleCount = visibleCount
+        self.visibleCount = min(messages.count, max(0, visibleCount))
         self.step = step
         self.spacing = spacing
         self.failsDrag = failsDrag
         self.identifiesMessages = identifiesMessages
         self.dragSteps = dragSteps[...]
-        top = messages.count - visibleCount + 1
+        top = messages.count - self.visibleCount + 1
     }
 
     func send(method: String, url: URL, body: Data?, timeout: Double) async throws -> (status: Int, body: Data) {
