@@ -33,7 +33,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: desktop, save-if: false }
-      - run: cargo test --locked -p poki-setup-core --manifest-path desktop/Cargo.toml apple::
+      - run: |
+          cargo test --locked -p poki-setup-core --manifest-path desktop/Cargo.toml apple::
 
   installer:
     runs-on: ubuntu-24.04
