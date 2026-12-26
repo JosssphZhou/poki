@@ -1672,7 +1672,7 @@ final class VoiceModel {
                     }
                     guard let bridge else { throw VoiceError.noBridge }
                     let answer = try await bridge.exchangeLiveOffer(sdp)
-                    if let reported = answer.templateVersion {
+                    if self.session == number, self.link === link, let reported = answer.templateVersion {
                         self.startupTemplateVersion = reported
                     }
                     return answer.sdp
