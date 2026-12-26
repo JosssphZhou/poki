@@ -1743,10 +1743,13 @@ final class VoiceModelTests: XCTestCase {
     func testCodexVoiceSynchronizesSpokenReplyWithActionAndTurnCompletion() async throws {
         try await withChatGPTSelected { chatGPTStorage in
             let mock = CodexBridgeMock(storage: chatGPTStorage, threadID: "sync-thread")
+            let firstStarted = expectation(description: "First phone tool started")
+            let secondStarted = expectation(description: "Second phone tool started")
             var toolGates: [AsyncStream<Void>.Continuation] = []
             let h = Harness(codex: mock.codex, storage: chatGPTStorage, phoneTool: { name, _ in
                 let (stream, continuation) = AsyncStream<Void>.makeStream()
                 toolGates.append(continuation)
+                (toolGates.count == 1 ? firstStarted : secondStarted).fulfill()
                 for await _ in stream { break }
                 return ("Finished \(name)", false, nil)
             })
@@ -1775,11 +1778,11 @@ final class VoiceModelTests: XCTestCase {
             XCTAssertEqual(mock.speechAppends(), [], "Pre-tool messages must not be spoken before turn completion")
 
             mock.pushEvent("item/tool/call", ["tool": "open_app", "arguments": ["app": "12306"]], id: 501)
-            await h.time.settle()
+            await fulfillment(of: [firstStarted], timeout: 2)
             XCTAssertEqual(toolGates.count, 1)
             XCTAssertEqual(mock.speechAppends(), [], "No speech while phone action is still running")
 
-            toolGates[0].finish()
+            try XCTUnwrap(toolGates.first).finish()
             await h.time.settle()
             mock.pushEvent("poki/backend/agentMessage", ["turnId": "turn-1", "itemId": "m3", "phase": "commentary", "text": "Intermediate status."])
             mock.pushEvent("poki/backend/agentMessage", ["turnId": "turn-1", "itemId": "m4", "phase": "final_answer", "text": "G1026 departs at 06:30 and the message has been sent."])
@@ -1800,7 +1803,7 @@ final class VoiceModelTests: XCTestCase {
             // Turn 2: turnCompleted arriving while a phone action is still running holds speech until tool returns.
             mock.pushEvent("poki/backend/turnStarted", ["turnId": "turn-2"])
             mock.pushEvent("item/tool/call", ["tool": "do", "arguments": ["actions": [["tap": 1]]]], id: 502)
-            await h.time.settle()
+            await fulfillment(of: [secondStarted], timeout: 2)
             XCTAssertEqual(toolGates.count, 2)
 
             mock.pushEvent("poki/backend/agentMessage", ["turnId": "turn-2", "itemId": "m5", "phase": "final_answer", "text": "Departure time sent to File Transfer."])
@@ -1809,7 +1812,7 @@ final class VoiceModelTests: XCTestCase {
             XCTAssertEqual(mock.speechAppends().count, 1, "Speech must not fire while an in-flight phone tool has not finished")
             XCTAssertTrue(h.voice.midTurn)
 
-            toolGates[1].finish()
+            try XCTUnwrap(toolGates.dropFirst().first).finish()
             await h.time.settle()
             XCTAssertEqual(mock.speechAppends(), ["G1026 departs at 06:30 and the message has been sent.", "Departure time sent to File Transfer."],
                            "Held completion speech must flush immediately once the last in-flight tool returns")
