@@ -3110,14 +3110,10 @@ final class LookDoTests: XCTestCase {
         }
         for failActivation in [false, true] {
             let wda = FakeWDA()
-            let activeAppCalls = LockedBox(0)
-            let sourceCalls = LockedBox(0)
             wda.set("GET /wda/activeAppInfo") { _ in
-                activeAppCalls.update { $0 += 1 }
                 return (200, ["value": ["bundleId": "nz.zheha.poki", "name": "Poki"]])
             }
             wda.set("GET /source") { _ in
-                sourceCalls.update { $0 += 1 }
                 return (200, ["value": ["type": "XCUIElementTypeApplication", "label": "Calculator", "rect": ["x": 0, "y": 0, "width": 390, "height": 844], "children": []]])
             }
             wda.set("POST /wda/apps/activate") { _ in
@@ -3133,18 +3129,18 @@ final class LookDoTests: XCTestCase {
                 arguments: #"{"actions":[{"launch":{"bundle":"com.apple.calculator"}}],"light":true,"picture":false,"verify_launch":true}"#,
                 localTask: "owner-voice"
             )
+            let requests = wda.sent
+            let activation = try XCTUnwrap(requests.firstIndex(of: "POST /wda/apps/activate"))
+            let lookup = "GET /wda/activeAppInfo"
+            XCTAssertLessThanOrEqual(requests[..<activation].filter { $0 == lookup }.count, 1)
+            XCTAssertFalse(requests[activation...].contains(lookup), "Unexpected post-launch poll: \(requests)")
+            XCTAssertFalse(requests.contains("GET /source"), "verify_launch must not fetch a tree")
             if failActivation {
                 XCTAssertTrue(result.isError, result.text)
-                XCTAssertTrue(wda.sent.contains("POST /wda/apps/activate"))
-                XCTAssertEqual(sourceCalls.value, 0, "Failed activation must not fetch a trailing tree")
-                XCTAssertLessThanOrEqual(activeAppCalls.value, 1)
                 continue
             }
             XCTAssertFalse(result.isError, result.text)
             XCTAssertEqual(result.readApp, "com.apple.calculator")
-            XCTAssertEqual(sourceCalls.value, 0, "In-process verify_launch must never read trailing AX tree")
-            // Only the task-origin lookup before the launch may query activeAppInfo; zero post-launch polling.
-            XCTAssertLessThanOrEqual(activeAppCalls.value, 1, "In-process verify_launch must not poll activeAppInfo after activate")
         }
 
         // 2. Fast Voice `finishTask(switching: false, ifNoLocalWorkspace: true, localTask: "owner-voice")`
