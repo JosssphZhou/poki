@@ -220,6 +220,7 @@ final class RelayClient: @unchecked Sendable {
         defer { pinger.cancel() }
         while state.value.running {
             let text = try await socket.receive()
+            guard state.value.running, !Task.isCancelled else { return }
             state.update { $0.lastHeard = now() }
             if text == "pong" { continue }
             guard let frame = try? JSON.parse(text) else { continue }
@@ -234,7 +235,9 @@ final class RelayClient: @unchecked Sendable {
                 let answerBy = state.value.requestTimeout.map { now() + $0 }
                 let request = RelayRequest(id: id, method: frame["method"]?.string ?? "POST", headers: headers, body: frame["body"]?.string ?? "", answerBy: answerBy)
                 let token = UUID()
-                let replaced = state.update { state in
+                let replaced = state.update { state -> Task<Void, Never>? in
+                    // stop() may have drained the registry while we parsed the frame.
+                    guard state.running, !Task.isCancelled else { return nil }
                     // Completion takes this lock too: an immediate answer cannot outrun registration,
                     // and a response from an old connection cannot remove a reused request ID.
                     let task = Task { [weak self] in
