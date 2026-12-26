@@ -250,6 +250,7 @@ enum ConnectorTools {
                 } else {
                     deleteCredentials(attemptID)
                 }
+                guard store.connector(connector.id) != nil else { continue }
                 let words = MCPConnectorError.words(error)
                 if case MCPConnectorError.cancelled = error {
                     outcome.cancelledConnectors.append(connector.id)
