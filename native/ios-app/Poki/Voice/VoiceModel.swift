@@ -5996,9 +5996,6 @@ extension VoiceModel {
                 openLink: openLinkHandler,
                 onCancelOperation: { cancellation.cancel() }
             )
-        actions.decisionLog = { [weak self] decision in
-            self?.log.add("voice", "fast voice decision turn=\(number) \(decision)")
-        }
         fastVoiceActions = actions
 
         audio.setBackgroundRecordingGrant(grant)
@@ -6268,7 +6265,7 @@ extension VoiceModel {
         let turnFirstPartialMs = fastVoiceFirstPartialMs
         log.add("voice", "fast transcription final_ms=\(finalMs)")
 
-        log.add("voice", "fast voice timing turn=\(number) step=0 kind=final endpoint_ms=0")
+        log.add("voice", "fast voice timing turn=\(turn) step=0 kind=final endpoint_ms=0")
         fastVoiceStatus = .working
         phase = .thinking
 
@@ -6278,6 +6275,10 @@ extension VoiceModel {
             guard fastVoiceSession == number else { return }
         } else {
             retireFastVoiceTranscriber()
+        }
+        actions.decisionLog = { [weak self] decision in
+            guard let self, self.fastVoiceSession == number, self.fastVoiceExecutingTurn == turn else { return }
+            self.log.add("voice", "fast voice decision turn=\(turn) \(decision)")
         }
         actions.onTurnGoalResolved = { [weak self] modelGoalSent, modelRemainingGoal, fastPathKind, forceRedact in
             guard let self, self.fastVoiceSession == number, self.fastVoiceExecutingTurn == turn else { return }
@@ -6357,7 +6358,7 @@ extension VoiceModel {
                     if let input, input.uptime == completedAtUptime, input.uptime >= endpointAt,
                        let ms = Int(exactly: ((input.uptime - endpointAt) * 1000).rounded()) {
                         confirmedSteps += 1
-                        self.log.add("voice", "fast voice timing turn=\(number) step=\(confirmedSteps) kind=\(input.kind) endpoint_ms=\(ms)")
+                        self.log.add("voice", "fast voice timing turn=\(turn) step=\(confirmedSteps) kind=\(input.kind) endpoint_ms=\(ms)")
                     }
                     if !recordedFirstAction {
                         recordedFirstAction = true
