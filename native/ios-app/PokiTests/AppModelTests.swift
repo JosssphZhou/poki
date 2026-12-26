@@ -774,7 +774,7 @@ final class InProcessPasscodeTests: XCTestCase {
         let saved = DefaultsSnapshot(keys: ["pokiDraft", "pokiDictationButton"])
         defer { saved.restore() }
         let server = try FakeCompletions(replies: Array(repeating: FakeCompletions.text("The answer is four."), count: 3))
-        let provider = installAppModelProvider(url: "http://127.0.0.1:\(server.port)/v1")
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:\(server.port)/v1")
         defer { provider.restore() }
         UserDefaults.standard.set(entry == .send ? "What is two plus two?" : "", forKey: "pokiDraft")
         UserDefaults.standard.set(true, forKey: "pokiDictationButton")
@@ -950,7 +950,7 @@ final class InProcessPasscodeTests: XCTestCase {
     /// to a new conversation. (Archiving waits: a conversation whose task runs is not archived.)
     func testAConversationDeletedBeforeItsFirstReplyStaysDeleted() async throws {
         let server = try FakeCompletions(replies: [FakeCompletions.text("Four.")], holdAfter: 0)
-        let provider = installAppModelProvider(url: "http://127.0.0.1:\(server.port)/v1")
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:\(server.port)/v1")
         defer { provider.restore() }
         await prepareWithoutPhoneTask()
         model.becameActive()
@@ -983,7 +983,7 @@ final class InProcessPasscodeTests: XCTestCase {
     }
 
     private func chatWithoutAutomation(on server: FakeCompletions, request: String) async throws -> ChatModel {
-        let provider = installAppModelProvider(url: "http://127.0.0.1:\(server.port)/v1")
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:\(server.port)/v1")
         defer { provider.restore() }
         let opened = expectation(description: "A task without phone tools leaves Automation Mode off")
         opened.isInverted = true
@@ -1182,7 +1182,7 @@ final class InProcessPasscodeTests: XCTestCase {
             FakeCompletions.tool("look", [:]),
             FakeCompletions.text("The model continued after cancellation."),
         ])
-        let provider = installAppModelProvider(url: "http://127.0.0.1:\(server.port)/v1")
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:\(server.port)/v1")
         defer { provider.restore() }
         let transport = SessionScreenTransport(session: session)
         useSystem(27, transport: transport)
@@ -2239,7 +2239,7 @@ final class InProcessPasscodeTests: XCTestCase {
         let saved = DefaultsSnapshot(keys: ["pokiDraft", "pokiDictationButton"])
         defer { saved.restore() }
         let server = try FakeCompletions(replies: [FakeCompletions.tool("look", [:]), FakeCompletions.text("The screen was read.")])
-        let provider = installAppModelProvider(url: "http://127.0.0.1:\(server.port)/v1")
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:\(server.port)/v1")
         defer { provider.restore() }
         UserDefaults.standard.set("", forKey: "pokiDraft")
         UserDefaults.standard.set(true, forKey: "pokiDictationButton")
@@ -2658,7 +2658,7 @@ final class FrontendSubtractionTests: XCTestCase {
         }
         UserDefaults.standard.removeObject(forKey: "relayAddress")
         UserDefaults.standard.set(false, forKey: "relayEnabled")
-        let provider = installAppModelProvider(url: "http://127.0.0.1:9/v1")
+        let provider = installFakeChatProvider(url: "http://127.0.0.1:9/v1")
 
         let model = AppModel(launcher: launcher, pairer: FakePairing(), automation: FakeAutomation(), imageMounted: imageMounted)
         model.setup.runnerInstalled = true
@@ -2981,23 +2981,6 @@ private final class DelayedSimulatorAutomation: InProcessAutomation, @unchecked 
     func pauseAutomation() -> [String: Any] { PKInProcess.shared().pauseAutomation() }
 }
 
-// Editing the selected provider in place also invalidates its per-provider model list.
-@MainActor
-private func installAppModelProvider(url: String, storage: PokiStorage = .live) -> DefaultsSnapshot {
-    let saved = DefaultsSnapshot(keys: [
-        "chat.provider", "chat.customURL", "chat.customModel", CustomProviders.storeKey,
-        CustomProviders.selectedKey, "chat.model.custom", "models.enabled.custom",
-    ], defaults: storage.defaults, clear: true)
-    let provider = CustomProvider(endpoints: [CustomEndpoint(url: url)], model: "fake-model")
-    CustomProviders.setAll([provider], in: storage)
-    let choice = CustomProviders.choiceID(provider.id, provider.model)
-    storage.defaults.set(provider.id.uuidString, forKey: CustomProviders.selectedKey)
-    storage.defaults.set([choice], forKey: "models.enabled.custom")
-    storage.defaults.set(choice, forKey: "chat.model.custom")
-    ModelKeys.setSelectedProvider(.custom, in: storage)
-    return saved
-}
-
 @MainActor
 final class AppModelProviderFixtureTests: XCTestCase {
     func testFakeProviderDoesNotEditExistingProviderOrInvalidateItsCatalog() throws {
@@ -3011,10 +2994,18 @@ final class AppModelProviderFixtureTests: XCTestCase {
         let listed = "models.listed.custom.\(original.id.uuidString)"
         defaults.set(["original"], forKey: listed)
         let data = defaults.data(forKey: CustomProviders.storeKey)
-        let saved = installAppModelProvider(url: "http://127.0.0.1:9/v1", storage: storage)
-        XCTAssertNotEqual(CustomProviders.current(in: storage)?.id, original.id)
+        let saved = installFakeChatProvider(url: "http://127.0.0.1:9/v1", storage: storage)
+        let id = try XCTUnwrap(CustomProviders.current(in: storage)?.id)
+        XCTAssertNotEqual(id, original.id)
         XCTAssertEqual(ModelKeys.customModel(in: storage), "fake-model")
+        // ChatHarnessTests switches endpoints mid-conversation without changing the model.
+        let revision = "models.revision.custom.\(id.uuidString)"
+        ModelKeys.setCustomURL("http://127.0.0.1:10/v1", in: storage)
+        XCTAssertEqual(CustomProviders.current(in: storage)?.id, id)
+        XCTAssertEqual(ModelKeys.customURL(in: storage), "http://127.0.0.1:10/v1")
+        XCTAssertNotNil(defaults.string(forKey: revision))
         saved.restore()
+        XCTAssertNil(defaults.object(forKey: revision))
         XCTAssertEqual(defaults.data(forKey: CustomProviders.storeKey), data)
         XCTAssertEqual(defaults.stringArray(forKey: listed), ["original"])
         XCTAssertNil(defaults.object(forKey: CustomProviders.selectedKey))

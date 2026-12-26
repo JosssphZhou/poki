@@ -165,3 +165,21 @@ enum TestKeychain {
         return try TestJSON.encodeObject(json)
     }
 }
+
+// Editing the selected provider in place also invalidates its per-provider model list.
+@MainActor
+func installFakeChatProvider(url: String, storage: PokiStorage = .live) -> DefaultsSnapshot {
+    let provider = CustomProvider(endpoints: [CustomEndpoint(url: url)], model: "fake-model")
+    let saved = DefaultsSnapshot(keys: [
+        "chat.provider", "chat.customURL", "chat.customModel", CustomProviders.storeKey,
+        CustomProviders.selectedKey, "chat.model.custom", "models.enabled.custom",
+        "models.revision.custom.\(provider.id.uuidString)",
+    ], defaults: storage.defaults, clear: true)
+    CustomProviders.setAll([provider], in: storage)
+    let choice = CustomProviders.choiceID(provider.id, provider.model)
+    storage.defaults.set(provider.id.uuidString, forKey: CustomProviders.selectedKey)
+    storage.defaults.set([choice], forKey: "models.enabled.custom")
+    storage.defaults.set(choice, forKey: "chat.model.custom")
+    ModelKeys.setSelectedProvider(.custom, in: storage)
+    return saved
+}
