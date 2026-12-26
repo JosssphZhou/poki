@@ -2,6 +2,7 @@ import ActivityKit
 import AudioToolbox
 import AVFoundation
 import Foundation
+import os
 import PokiCore
 import Security
 import Speech
@@ -640,17 +641,56 @@ private func awaitWithTimeout<Result: Sendable>(
     remove: @escaping @Sendable (UUID) -> CheckedContinuation<Result, Never>?
 ) async -> Result {
     let id = UUID()
-    let timeoutTask = Task {
-        try? await Task.sleep(for: timeout)
-        if !Task.isCancelled { remove(id)?.resume(returning: timedOutValue) }
-    }
+    let deadline = ContinuousClock.now + timeout
+    var timeoutTask: Task<Void, Never>?
     let result = await withTaskCancellationHandler {
         await withCheckedContinuation { (c: CheckedContinuation<Result, Never>) in
-            if case .immediate(let value) = register(id, c) { c.resume(returning: value) }
+            switch register(id, c) {
+            case .immediate(let value):
+                c.resume(returning: value)
+            case .registered:
+                // Arm only after registration, keeping time spent registering in the deadline.
+                timeoutTask = Task {
+                    try? await Task.sleep(until: deadline, clock: .continuous)
+                    if !Task.isCancelled { remove(id)?.resume(returning: timedOutValue) }
+                }
+            }
         }
     } onCancel: { remove(id)?.resume(returning: cancelledValue) }
-    timeoutTask.cancel()
+    timeoutTask?.cancel()
     return result
+}
+
+final class VoiceWaiterTests: XCTestCase {
+    func testTimeoutCannotRunBeforeWaiterRegistration() async {
+        let pending = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        let removal = DispatchSemaphore(value: 0)
+        let task = Task {
+            await awaitWithTimeout(timeout: .zero, timedOutValue: "timeout", cancelledValue: "cancelled", register: { _, continuation in
+                // Give a prematurely armed timer a chance to consume its only wakeup.
+                _ = removal.wait(timeout: .now() + .milliseconds(100))
+                return pending.withLock { slot in
+                    if Task.isCancelled { return .immediate("cancelled") }
+                    slot = continuation
+                    return .registered
+                }
+            }, remove: { _ in
+                let waiter = pending.withLock { slot in
+                    defer { slot = nil }
+                    return slot
+                }
+                removal.signal()
+                return waiter
+            })
+        }
+        let fallback = Task {
+            try await Task.sleep(for: .seconds(1))
+            task.cancel()
+        }
+        defer { fallback.cancel() }
+        let result = await task.value
+        XCTAssertEqual(result, "timeout")
+    }
 }
 
 final class AsyncThresholdWaiter<Value: Comparable & Sendable>: @unchecked Sendable {
