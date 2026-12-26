@@ -797,6 +797,23 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         XCTAssertEqual(stopHarness.microphone, [true, false])
     }
 
+    func testLevelOnlyReportPreservesCountersAndRejectsOlderProgress() {
+        var tracker = RemoteAudioPlaybackTracker()
+        func sample(_ timestamp: Double, packets: UInt64? = nil) -> RemoteAudioStatsSample {
+            var values: [String: Any] = ["audioLevel": 0.08]
+            values["packetsReceived"] = packets
+            return .from(inboundAudioValues: values, timestampUS: timestamp)
+        }
+
+        XCTAssertEqual(tracker.evaluate(sample(100, packets: 10), at: 1), .active(freshMedia: true))
+        XCTAssertEqual(tracker.evaluate(sample(200), at: 1.4), .active(freshMedia: false))
+        XCTAssertEqual(tracker.evaluate(sample(150, packets: 11), at: 1.5), .active(freshMedia: false))
+        XCTAssertEqual(tracker.evaluate(sample(300, packets: 10), at: 2), .stale)
+        XCTAssertEqual(tracker.evaluate(sample(400, packets: 11), at: 3), .active(freshMedia: true))
+        tracker.reset()
+        XCTAssertEqual(tracker.evaluate(sample(100, packets: 10), at: 4), .active(freshMedia: true))
+    }
+
     func testMissingAudioStatsDoNotMakeFrozenCountersFresh() {
         var tracker = RemoteAudioPlaybackTracker()
         func sample(packets: UInt64, timestamp: Double) -> RemoteAudioStatsSample {
