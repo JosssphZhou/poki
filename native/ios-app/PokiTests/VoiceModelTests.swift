@@ -18,6 +18,28 @@ final class VoiceModelTests: XCTestCase {
         XCTAssertTrue(TalkHereIntent.isDiscoverable)
     }
 
+    func testCancelledTalkDoesNotReplayStartupOnTheLastConnection() async throws {
+        let h = Harness()
+        await h.connect()
+        let previous = try XCTUnwrap(h.links.last)
+        h.voice.stop()
+        var events: [String] = []
+        previous.onEvent = { event in events.append(event["type"] as? String ?? "") }
+
+        let fresh = Harness()
+        let attempt = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            for harness in [h, fresh] {
+                await harness.talk()
+                await harness.liveTalk()
+            }
+        }
+        await attempt.value
+        XCTAssertTrue(fresh.links.isEmpty)
+        XCTAssertEqual(h.links.count, 1)
+        XCTAssertTrue(events.isEmpty, "Unexpected startup events: \(events)")
+    }
+
     func testAnEventFromTheFailedNetworkAttemptCannotInterruptTheRetrysReply() async throws {
         let h = Harness(failFirstNetworkPath: true)
         await h.talk()

@@ -815,7 +815,13 @@ final class VoiceHarness {
     private(set) var links: [FakeConnection] = []
     private(set) var microphone: [Bool] = []
     private(set) var readyCues = 0
-    var link: FakeConnection { links.last! }
+    var link: FakeConnection {
+        guard let link = links.last else {
+            XCTFail("Expected a voice connection before playing or inspecting events")
+            return FakeConnection()
+        }
+        return link
+    }
 
     @MainActor init(
         time: FakeTime? = nil, failFirstNetworkPath: Bool = false, openingAudio: OpeningAudioProbe? = nil,
@@ -860,8 +866,20 @@ final class VoiceHarness {
     }
 
     @MainActor func connect() async { await voice.start() }
-    @MainActor func liveTalk(address: String = BridgeStub.liveAddress) async { _ = voice.setBridge(address); await connect(); link.play(["type": "session.started"]) }
-    @MainActor func talk() async { await voice.start(); link.play(["type": "session.created"]) }
+    @MainActor func liveTalk(address: String = BridgeStub.liveAddress) async {
+        guard !Task.isCancelled else { return }
+        _ = voice.setBridge(address)
+        await startTalk(event: "session.started")
+    }
+
+    @MainActor func talk() async { await startTalk(event: "session.created") }
+
+    @MainActor private func startTalk(event: String) async {
+        let previousCount = links.count
+        guard await voice.start() != nil, links.count > previousCount, !Task.isCancelled else { return }
+        link.play(["type": event])
+    }
+
     @MainActor func turn(_ said: String, _ answer: String, id: String) { link.playUserSpeech(said); link.playSpokenReply(id: id, transcript: answer) }
     @MainActor func enterBackground() { NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil) }
     @MainActor func enterForeground() { NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil) }
