@@ -8,6 +8,45 @@ import UIKit
 import XCTest
 @testable import Poki
 
+@MainActor
+private func withQuestionPaste(_ text: String, on board: UIPasteboard,
+                               perform: (_ changeCount: Int) async throws -> Void) async throws {
+    try XCTSkipUnless(board.numberOfItems == 0, "The question UI test needs an empty pasteboard")
+    board.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
+    let written = board.changeCount
+    defer {
+        if board.changeCount == written { board.items = [] }
+    }
+    try await perform(written)
+}
+
+@MainActor
+final class QuestionPasteTests: XCTestCase {
+    func testQuestionPasteOnlyClearsItsOwnText() async throws {
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        board.string = "existing"
+        do {
+            try await withQuestionPaste("fixture", on: board) { _ in XCTFail("Occupied board") }
+            XCTFail("Expected a skip")
+        } catch is XCTSkip {}
+        XCTAssertEqual(board.string, "existing")
+        board.items = []
+        try await withQuestionPaste("fixture", on: board) { _ in
+            XCTAssertEqual(board.string, "fixture")
+            board.string = "replacement"
+        }
+        XCTAssertEqual(board.string, "replacement")
+        board.items = []
+        try await withQuestionPaste("fixture", on: board) { _ in }
+        XCTAssertEqual(board.numberOfItems, 0)
+        do {
+            try await withQuestionPaste("fixture", on: board) { _ in throw CancellationError() }
+        } catch is CancellationError {}
+        XCTAssertEqual(board.numberOfItems, 0)
+    }
+}
+
 /// The chat's agent as the model sees it: a task handed to Poki runs on a custom endpoint (an OpenAI
 /// chat completions server on 127.0.0.1 that answers with scripted turns), so each request the model
 /// gets and each answer Poki gives back are the real ones.
@@ -2959,6 +2998,7 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testQuestionCanBeAnsweredOrStoppedFromTheChatScreen() async throws {
+        try XCTSkipUnless(UIPasteboard.general.numberOfItems == 0, "The question UI test needs an empty pasteboard")
         let language = AppLocalization.shared.preference
         let sample = UserDefaults.standard.object(forKey: "pokiChat")
         AppLocalization.shared.preference = "en"
@@ -2966,7 +3006,6 @@ final class ChatHarnessTests: XCTestCase {
         defer {
             AppLocalization.shared.preference = language
             UserDefaults.standard.set(sample, forKey: "pokiChat")
-            UIPasteboard.general.items = []
         }
         let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("AskUserEvidence", isDirectory: true)
@@ -3023,17 +3062,20 @@ final class ChatHarnessTests: XCTestCase {
             XCTAssertEqual(delivery, .sent)
         }
         func paste(_ text: String) async throws {
-            UIPasteboard.general.string = text
-            // The field takes focus a moment after its tap is reported sent (simulator: within 25 ms).
-            var accepted = false
-            let end = ContinuousClock.now + .seconds(2)
-            repeat {
-                accepted = UIApplication.shared.sendAction(#selector(UIResponder.paste(_:)), to: nil, from: nil, for: nil)
-                if !accepted { try await Task.sleep(for: .milliseconds(20)) }
-            } while !accepted && ContinuousClock.now < end
-            XCTAssertTrue(accepted, "the focused chat field must accept the system paste action")
-            let read = try await screen("pasted-text")
-            XCTAssertTrue(read.source.contains("value=\"\(text)\""), "the complete text must reach the field: \(read.source)")
+            let board = UIPasteboard.general
+            try await withQuestionPaste(text, on: board) { written in
+                // The field takes focus a moment after its tap is reported sent (simulator: within 25 ms).
+                var accepted = false
+                let end = ContinuousClock.now + .seconds(2)
+                repeat {
+                    try XCTSkipUnless(board.changeCount == written, "Pasteboard changed before paste")
+                    accepted = UIApplication.shared.sendAction(#selector(UIResponder.paste(_:)), to: nil, from: nil, for: nil)
+                    if !accepted { try await Task.sleep(for: .milliseconds(20)) }
+                } while !accepted && ContinuousClock.now < end
+                XCTAssertTrue(accepted, "the focused chat field must accept the system paste action")
+                let read = try await screen("pasted-text")
+                XCTAssertTrue(read.source.contains("value=\"\(text)\""), "the complete text must reach the field: \(read.source)")
+            }
         }
         func capture(_ name: String) async throws {
             _ = try await screen(name)
