@@ -110,7 +110,7 @@ enum PageReader {
         try { doc = el.contentDocument; } catch (_) { doc = null; }
         const src = el.src || '';
         if (HUMAN_CHECK.test(src)) frames.push(src);
-        if (doc && doc.body) visit(doc.body, { parts: [] });
+        if (doc && doc.body) visitRoot(doc.body);
         else if (src && r.width * r.height > 400) lines.push({ kind: 'frame', node: el, text: 'frame (another site, cannot be read) ' + cut(src, 80) });
         return;
       }
@@ -158,11 +158,14 @@ enum PageReader {
       own.text = cut(squash(own.parts.join('')), 300);
       delete own.parts;
     };
-    const root = { parts: [] };
-    lines.push(Object.assign(root, { kind: 'text' }));
-    visit(document.body || document.documentElement, root);
-    root.text = cut(squash(root.parts.join('')), 300);
-    delete root.parts;
+    function visitRoot(body) {
+      const root = { kind: 'text', parts: [] };
+      lines.push(root);
+      visit(body, root);
+      root.text = cut(squash(root.parts.join('')), 300);
+      delete root.parts;
+    }
+    visitRoot(document.body || document.documentElement);
     return { lines: lines.filter((l) => l.kind !== 'text' && l.kind !== 'heading' || l.text), interactive, frames };
   }
 
