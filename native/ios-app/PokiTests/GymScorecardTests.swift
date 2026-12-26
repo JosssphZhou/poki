@@ -40,4 +40,32 @@ final class GymScorecardTests: XCTestCase {
         let saved = (try? FileManager.default.contentsOfDirectory(atPath: pictures.path)) ?? []
         XCTAssertTrue(saved.isEmpty)
     }
+
+    func testListDragNeedsTwoVisibleRowsToProveMovement() async {
+        let first = #"1 Button "Row 10" [0, 100, 390, 44]"#
+        let next = #"1 Button "Row 18" [0, 100, 390, 44]"#
+        let missing = "app: Poki Gym   read: failed"
+        for (before, changed, after, moved) in [
+            (first, false, first, false),
+            (first, true, missing, false),
+            (missing, true, next, false),
+            (first, true, first, false),
+            (first, true, "~2 Button \"Row 10\" [0, 50, 390, 44]", false),
+            (first, true, "did: tap Button \"Row 18\"", false),
+            (first, true, next, true),
+        ] {
+            var reads = 0
+            let card = GymScorecard(env: GymEnvironment(call: { name, args in
+                if name == "do" {
+                    return ("did: drag\nscreen_changed: \(changed)", [Data([1])])
+                }
+                XCTAssertEqual(name, "look")
+                XCTAssertEqual(args["full"]?.bool, true)
+                reads += 1
+                return (reads == 1 ? before : after, [Data([1])])
+            }, log: { _ in }))
+            await card.checkListDrag()
+            XCTAssertEqual(card.failures.isEmpty, moved, "\(before) -> \(after), changed: \(changed)")
+        }
+    }
 }

@@ -283,6 +283,24 @@ public final class GymScorecard {
         return String(answer[r])
     }
 
+    func checkListDrag() async {
+        let before = await call("look before the drag", "look", ["full": true])
+        let dragged = await call("drag the list up by 400 pt", "do", ["actions": [["drag": ["from": [200, 700], "to": [200, 300], "ms": 500]]]], budget: 12)
+        check(dragged.contains("did: drag"), "a drag by points is sent")
+        // A delta can omit every unchanged row. Compare numbered buttons from two full reads.
+        let after = await call("look after the drag", "look", ["full": true])
+        func topRow(_ answer: String) -> String? {
+            let pattern = #"(?m)^[ +~]*[0-9]+ Button "Row [0-9]+""#
+            guard let match = answer.range(of: pattern, options: .regularExpression) else { return nil }
+            return answer[match].split(separator: "\"").last.map(String.init)
+        }
+        guard let topBefore = topRow(before), let topAfter = topRow(after) else {
+            check(false, "a top row is visible before and after the drag")
+            return
+        }
+        check(topAfter != topBefore, "the list moved under the drag (top row \(topBefore) -> \(topAfter))")
+    }
+
     /// Runs every scenario; the rows and failures are on the object afterwards.
     public func run() async {
         await call("look (cold)", "look")
@@ -345,13 +363,7 @@ public final class GymScorecard {
         let missing = await call("scroll_to a row that does not exist", "do", ["actions": [["scroll_to": ["text": "Row 9999", "max_swipes": 2]]]], budget: 30)
         check(!missing.contains("HUNG"), "scroll_to for a missing text answers")
         // A drag by points (the content follows the finger: WDA's /actions, in-process the touch path).
-        let before = await call("look before the drag", "look", ["full": true])
-        let dragged = await call("drag the list up by 400 pt", "do", ["actions": [["drag": ["from": [200, 700], "to": [200, 300], "ms": 500]]]], budget: 12)
-        check(dragged.contains("did: drag"), "a drag by points is sent")
-        let topBefore = before.range(of: #"Button "Row [0-9]+""#, options: .regularExpression).map { String(before[$0]) } ?? "?"
-        let after = dragged.contains("screen_changed: false") ? dragged : await call("look after the drag", "look", ["full": true])
-        let topAfter = after.range(of: #"Button "Row [0-9]+""#, options: .regularExpression).map { String(after[$0]) } ?? "?"
-        check(topAfter != topBefore, "the list moved under the drag (top row \(topBefore) -> \(topAfter))")
+        await checkListDrag()
 
         // 5. A half sheet.
         a = await open("sheet")
