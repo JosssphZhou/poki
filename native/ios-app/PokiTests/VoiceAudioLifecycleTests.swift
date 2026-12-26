@@ -82,6 +82,35 @@ final class VoiceAudioLifecycleTests: XCTestCase {
         if let caught { throw caught }
     }
 
+    func testReleasedLinkKeepsRemoteTracksSilent() async throws {
+        let factory = RTCPeerConnectionFactory()
+        let config = RTCConfiguration()
+        config.sdpSemantics = .unifiedPlan
+        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        let peer = try XCTUnwrap(factory.peerConnection(with: config, constraints: constraints, delegate: nil))
+        defer { peer.close() }
+        let receiver = try XCTUnwrap(peer.addTransceiver(of: .audio)?.receiver)
+        let track = try XCTUnwrap(receiver.track as? RTCAudioTrack)
+        let link = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
+        link.peerConnection(peer, didAdd: receiver, streams: [])
+        link.setRemoteVolume(0)
+        XCTAssertFalse(track.isEnabled)
+        link.setRemoteVolume(1)
+        XCTAssertTrue(track.isEnabled)
+
+        link.setRemoteVolume(0)
+        link.releaseAudioCapture()
+        link.setRemoteVolume(1)
+        XCTAssertFalse(track.isEnabled)
+
+        let late = try XCTUnwrap(peer.addTransceiver(of: .audio)?.receiver)
+        let lateTrack = try XCTUnwrap(late.track as? RTCAudioTrack)
+        let released = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
+        released.releaseAudioCapture()
+        released.peerConnection(peer, didAdd: late, streams: [])
+        XCTAssertFalse(lateTrack.isEnabled)
+    }
+
     func testExpiredStatsCallbackDoesNotChangePlaybackBaseline() async throws {
         let link = VoiceLink(onEvent: { _ in }, onClosed: { _ in })
         var expiredCallback: ((RemoteAudioStatsSample?) -> Void)?
