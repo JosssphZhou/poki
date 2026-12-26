@@ -1474,24 +1474,44 @@ final class LookDoTests: XCTestCase {
         @discardableResult
         func wait(timeout seconds: Double? = nil) async -> Bool {
             let id = UUID()
-            let timer: Task<Void, Never>? = seconds.map { seconds in
-                Task {
-                    try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
-                    let waiter = self.state.update { s in s.waiters.removeValue(forKey: id) }
-                    waiter?.resume(returning: false)
-                }
-            }
+            var timer: Task<Void, Never>?
             let opened = await withCheckedContinuation { continuation in
                 let immediate = state.update { s -> Bool in
                     if s.open { return true }
                     s.waiters[id] = continuation
                     return false
                 }
-                if immediate { continuation.resume(returning: true) }
+                if immediate {
+                    continuation.resume(returning: true)
+                } else if let seconds {
+                    // Register first so even an immediate timeout can find its waiter.
+                    timer = Task {
+                        try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+                        let waiter = self.state.update { s in s.waiters.removeValue(forKey: id) }
+                        waiter?.resume(returning: false)
+                    }
+                }
             }
             timer?.cancel()
             return opened
         }
+    }
+
+    func testSignalGateTimeoutDoesNotNeedAnotherScreenshot() async {
+        let gate = SignalGate()
+        let finished = expectation(description: "closed gate timed out")
+        let waiter = Task {
+            let opened = await gate.wait(timeout: 0)
+            finished.fulfill()
+            return opened
+        }
+        await fulfillment(of: [finished], timeout: 1)
+        gate.open() // Release the waiter even on a regression.
+        let result = await waiter.value
+        XCTAssertFalse(result)
+
+        let alreadyOpen = await gate.wait(timeout: 0)
+        XCTAssertTrue(alreadyOpen)
     }
 
     func testScrollToDoesNotUseInFlightPreActionScreenshotForNextCoordinateTap() async throws {
@@ -1504,6 +1524,7 @@ final class LookDoTests: XCTestCase {
         let inputCompletedAt = LockedBox<Double?>(nil)
         let releasePreActionShot = SignalGate()
         let preActionShotReturned = SignalGate()
+        defer { releasePreActionShot.open(); preActionShotReturned.open() }
         let latePayload = LockedBox<Data?>(nil)
         wda.source((1...6).map { ("Cell", "Row \($0)") }, app: "Settings")
         wda.set("GET /screenshot") { _ in
@@ -1563,6 +1584,7 @@ final class LookDoTests: XCTestCase {
         let inputCompletedAt = LockedBox<Double?>(nil)
         let releasePreActionShot = SignalGate()
         let preActionShotReturned = SignalGate()
+        defer { releasePreActionShot.open(); preActionShotReturned.open() }
         let latePayload = LockedBox<Data?>(nil)
         wda.set("GET /wda/activeAppInfo") { _ in
             if launched.value {
@@ -1631,6 +1653,7 @@ final class LookDoTests: XCTestCase {
         let swipe1ShotStarted = SignalGate()
         let releaseSwipe1Shot = SignalGate()
         let swipe1ShotReturned = SignalGate()
+        defer { releaseSwipe1Shot.open(); swipe1ShotReturned.open() }
         wda.set("GET /source") { _ in
             let s = swipes.value
             if s == 1 {
