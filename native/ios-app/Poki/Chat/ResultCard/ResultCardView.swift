@@ -18,8 +18,7 @@ struct ResultCardView: View {
     var actions: ResultCardActions?
 
     var body: some View {
-        if let look = ResultCardLooks.all[card.kind] {
-            let item = card.selected(chosen)
+        if let look = ResultCardLooks.all[card.kind], let item = card.selected(chosen) {
             VStack(alignment: .leading, spacing: 0) {
                 look.body(card, item, actions.map { actions in { actions.choose(entry, $0) } })
                 VStack(spacing: 4) {
