@@ -5018,6 +5018,31 @@ private actor ChatTransportGate {
     }
 }
 
+final class HeldCompletionTests: XCTestCase {
+    func testReleaseWhileRequestCallbackIsRunningDeliversHeldReply() async throws {
+        let received = expectation(description: "Request recorded before reply is held")
+        let resume = DispatchSemaphore(value: 0)
+        let server = try FakeCompletions(replies: [FakeCompletions.text("Released")], holdAfter: 0) { _ in
+            received.fulfill()
+            _ = resume.wait(timeout: .now() + 5)
+        }
+        defer { withExtendedLifetime(server) {} }
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)/v1/chat/completions"))
+        var request = URLRequest(url: url, timeoutInterval: 4)
+        request.httpMethod = "POST"
+        request.httpBody = Data("{}".utf8)
+        let reply = Task { try await session.data(for: request) }
+        await fulfillment(of: [received], timeout: 2)
+        server.release()
+        resume.signal()
+        let (data, _) = try await reply.value
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("Released"))
+        XCTAssertEqual(server.requests.count, 1)
+    }
+}
+
 final class FakeCompletions: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "fake-completions")
@@ -5029,7 +5054,6 @@ final class FakeCompletions: @unchecked Sendable {
     private var responseStatuses: [Int]
     private let responseStatus: String
     private let holdFirstReply: (@Sendable () -> Void)?
-    private var held: [NWConnection] = []
     /// Full HTTP replies held back by holdAfter, sent by release().
     private var waiting: [(NWConnection, String)] = []
     private let holdAfter: Int?
@@ -5066,12 +5090,15 @@ final class FakeCompletions: @unchecked Sendable {
         guard ready.wait(timeout: .now() + 5) == .success else { throw URLError(.cannotConnectToHost) }
     }
 
-    deinit { listener.cancel(); held.forEach { $0.cancel() } }
+    deinit { listener.cancel(); waiting.forEach { $0.0.cancel() } }
 
     /// Sends replies held back by holdAfter (including late answers).
     func release() {
-        let due = lock.withLock { () -> [(NWConnection, String)] in defer { waiting = [] }; return waiting }
-        queue.async {
+        // A request may already be visible while onRequest is still running.
+        // Drain on the listener queue after that request has enqueued its reply.
+        queue.async { [self] in
+            let due = waiting
+            waiting.removeAll()
             for (connection, reply) in due {
                 connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in connection.cancel() })
             }
@@ -5172,7 +5199,7 @@ final class FakeCompletions: @unchecked Sendable {
         onRequest?(json)
         let head = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(payload.utf8.count)\r\nConnection: close\r\n\r\n"
         if let holdAfter, requestNumber > holdAfter {
-            lock.withLock { held.append(connection); waiting.append((connection, head + payload)) }
+            waiting.append((connection, head + payload))
             return
         }
         if requestNumber == 1, let holdFirstReply {
