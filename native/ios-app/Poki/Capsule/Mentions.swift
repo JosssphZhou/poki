@@ -820,7 +820,15 @@ enum MentionLexicon {
             return false
         }
         if let entry = context.structuredLocalToken(covering: range) {
-            return entry.allowsExactExplicit && entry.trimmed == range
+            guard entry.trimmed == range else { return false }
+            if entry.allowsExactExplicit { return true }
+            // Both callers already matched a registered handle. An OAuth account's
+            // handle can be @ followed by its complete email identity.
+            let identity = text[range].dropFirst()
+            guard let at = identity.firstIndex(of: "@"), at != identity.startIndex,
+                  identity[..<at].unicodeScalars.allSatisfy(isFullRFC5322LocalScalar),
+                  !identity.contains(":") else { return false }
+            return isDottedHostAuthority(identity[identity.index(after: at)...])
         }
         return true
     }
