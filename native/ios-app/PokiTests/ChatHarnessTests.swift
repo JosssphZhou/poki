@@ -2563,7 +2563,20 @@ final class ChatHarnessTests: XCTestCase {
         ChatModel.afterTask = nil
     }
 
+    // Unarchiving changes retention timestamps, so temporary archiving cannot restore the original history.
+    private func continuationHistory() throws -> (store: SessionStore, folder: URL, defaults: UserDefaults) {
+        let suite = try IsolatedDefaultsSuite(prefix: "ChatContinuation", withFolder: true)
+        let folder = try XCTUnwrap(suite.folder)
+        let store = SessionStore(folder: folder, defaults: suite.defaults)
+        addTeardownBlock { @MainActor in
+            store.flush()
+            suite.tearDown()
+        }
+        return (store, folder, suite.defaults)
+    }
+
     func testInterruptedConversationReachesModelAfterReload() async throws {
+        let (store, folder, defaults) = try continuationHistory()
         let waiting = expectation(description: "model received the published plan")
         let ended = expectation(description: "stopped task ended")
         let firstEnded = expectation(description: "earlier task completed")
@@ -2575,9 +2588,9 @@ final class ChatHarnessTests: XCTestCase {
                 waiting.fulfill()
             }
         }
-        _ = chat(on: server)
+        _ = chat(on: server, store: store)
         let app = try XCTUnwrap(self.app)
-        let original = ChatModel(app: app)
+        let original = ChatModel(app: app, store: store)
         original.newConversation()
         let request = "Open Settings and inspect Wi-Fi, then report what was found."
         ChatModel.afterTask = { _ in firstEnded.fulfill() }
@@ -2586,13 +2599,13 @@ final class ChatHarnessTests: XCTestCase {
         ChatModel.afterTask = { _ in ended.fulfill() }
         original.send(request)
         await fulfillment(of: [waiting], timeout: 10)
-        SessionStore.shared.flush()
-        let disk = SessionStore(folder: SessionStore.defaultFolder, defaults: .standard)
+        store.flush()
+        let disk = SessionStore(folder: folder, defaults: defaults)
         let saved = try XCTUnwrap(disk.session(original.sessionID))
         original.stop()
         await fulfillment(of: [ended], timeout: 10)
         ChatModel.afterTask = nil
-        SessionStore.shared.flush()
+        store.flush()
 
         XCTAssertEqual(saved.outcome, .interrupted, "an interrupted live task must replace the earlier task's done outcome")
         XCTAssertTrue(saved.entries.contains { if case .you(let text, _) = $0.kind { text == request } else { false } })
@@ -2600,7 +2613,7 @@ final class ChatHarnessTests: XCTestCase {
         let received = expectation(description: "continuation reached model")
         let next = try FakeCompletions(replies: [FakeCompletions.text("Ready to continue.")], onRequest: { _ in received.fulfill() })
         ModelKeys.customURL = "http://127.0.0.1:\(next.port)/v1"
-        let restored = ChatModel(app: app)
+        let restored = ChatModel(app: app, store: store)
         restored.restore(saved)
         restored.send("继续")
         await fulfillment(of: [received], timeout: 10)
@@ -2635,21 +2648,16 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testTimeQualifiedContinuationRequiresTheOwnersChoice() async throws {
-        let store = SessionStore.shared
-        let previous = store.sessions.filter { $0.archived == nil }.map(\.id)
-        previous.forEach { store.archive($0) }
+        let store = try continuationHistory().store
+        XCTAssertFalse(store === SessionStore.shared, "Choosing a task must not archive existing conversations")
         var sessions: [String] = []
-        defer {
-            sessions.forEach { store.delete($0) }
-            previous.forEach { store.unarchive($0) }
-        }
         let tasks = ["Check the afternoon weather", "Draft the morning GitHub issue"]
         for text in tasks {
             let received = expectation(description: "original task received")
             let ended = expectation(description: "original task stopped")
             let server = try FakeCompletions(replies: [], holdAfter: 0, onRequest: { _ in received.fulfill() })
-            _ = chat(on: server)
-            let original = ChatModel(app: try XCTUnwrap(app))
+            _ = chat(on: server, store: store)
+            let original = ChatModel(app: try XCTUnwrap(app), store: store)
             original.newConversation()
             ChatModel.afterTask = { _ in ended.fulfill() }
             original.send(text)
@@ -2661,7 +2669,7 @@ final class ChatHarnessTests: XCTestCase {
 
             for current in [true, false] {
                 for request in ["继续早晨的任务", "继续早上的任务", "繼續早上的任務", "continue this morning’s task"] {
-                    let probe = ChatModel(app: try XCTUnwrap(app))
+                    let probe = ChatModel(app: try XCTUnwrap(app), store: store)
                     if current {
                         probe.restore(try XCTUnwrap(store.session(sessions[0])))
                     } else {
@@ -2679,9 +2687,10 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testUnknownContinuationAsksBeforeStartingTheModel() throws {
+        let store = try continuationHistory().store
         let server = try FakeCompletions(replies: [FakeCompletions.tool("do", ["launch": "com.apple.Preferences"])])
-        _ = chat(on: server)
-        let chat = ChatModel(app: try XCTUnwrap(app))
+        _ = chat(on: server, store: store)
+        let chat = ChatModel(app: try XCTUnwrap(app), store: store)
         chat.newConversation()
         chat.send("继续那个没有记录的任务")
         defer { chat.stop() }
@@ -2692,14 +2701,15 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testAmbiguousContinuationWaitsForTheOwnersChoice() async throws {
+        let store = try continuationHistory().store
         let tasks = ["Draft the clipboard issue on GitHub", "Check tomorrow's weather in Settings"]
         var sessions: [String] = []
         for text in tasks {
             let received = expectation(description: "original task reached model")
             let ended = expectation(description: "original task stopped")
             let server = try FakeCompletions(replies: [], holdAfter: 0, onRequest: { _ in received.fulfill() })
-            _ = chat(on: server)
-            let original = ChatModel(app: try XCTUnwrap(app))
+            _ = chat(on: server, store: store)
+            let original = ChatModel(app: try XCTUnwrap(app), store: store)
             original.newConversation()
             ChatModel.afterTask = { _ in ended.fulfill() }
             original.send(text)
@@ -2712,8 +2722,8 @@ final class ChatHarnessTests: XCTestCase {
         let selected = expectation(description: "chosen task reached model")
         let finished = expectation(description: "chosen task finished")
         let server = try FakeCompletions(replies: [FakeCompletions.text("Ready.")], onRequest: { _ in selected.fulfill() })
-        _ = chat(on: server)
-        let chat = ChatModel(app: try XCTUnwrap(app))
+        _ = chat(on: server, store: store)
+        let chat = ChatModel(app: try XCTUnwrap(app), store: store)
         chat.newConversation()
         chat.send("继续")
         XCTAssertFalse(chat.running, "multiple stopped tasks require a choice before model execution")
