@@ -218,6 +218,37 @@ final class ConnectorTests: XCTestCase {
     }
 
     @MainActor
+    func testSplitViewSkipsDeferredSignInAndAutomaticRefresh() async {
+        let (store, suiteName) = makeIsolatedStore()
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+        let deferred = makeDeferredConnector()
+        store.addCustom(deferred)
+        let automatic = MCPConnectorAccount(id: UUID(), connector: "notion", label: "Work")
+        store.add(automatic)
+        let mentioned = ConnectorTools.Mentioned(deferredConnectors: [deferred.id])
+
+        let outcome = await ConnectorTools.prepare(
+            mentioned, inSplitView: true, store: store,
+            authorize: { _, _ in XCTFail("Split View cannot use connector tools") },
+            identity: { _ in nil }, deleteCredentials: { _ in },
+            refresh: { _, _ in XCTFail("Automatic accounts must also stay idle") }
+        )
+        XCTAssertEqual(outcome, ConnectorTools.PreparationOutcome())
+        XCTAssertTrue(store.accounts(of: deferred).isEmpty)
+
+        var refreshed = Set<UUID>()
+        let normal = await ConnectorTools.prepare(
+            mentioned, store: store, authorize: { _, _ in },
+            identity: { _ in nil }, deleteCredentials: { _ in },
+            refresh: { account, _ in
+                await MainActor.run { _ = refreshed.insert(account.id) }
+            }
+        )
+        XCTAssertEqual(normal.signedInAccounts.count, 1)
+        XCTAssertEqual(refreshed, Set(normal.signedInAccounts + [automatic.id]))
+    }
+
+    @MainActor
     func testDeferredSignInTriggersOnFirstUseAndRefreshesTools() async throws {
         let (store, suiteName) = makeIsolatedStore()
         defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
