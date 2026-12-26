@@ -162,6 +162,28 @@ test('codex-voice build.sh disables cross-crate ThinLTO by default and skips reb
   assert.equal(readFileSync(cargoLog, 'utf8').trim().split('\n').length, 2);
 });
 
+test('a failed rebuild cannot leave the previous stamp on a replacement archive', t => {
+  const { home, binDir, adapterDir, adapterSrc, cargoLog, root } = makeFixtureRepo(t);
+  const target = 'aarch64-apple-ios';
+  const archive = join(root, 'build', 'codex-voice', target, 'target', target, 'release', 'libpoki_codex_voice.a');
+  const build = () => spawnSync('/bin/bash', [join(adapterDir, 'build.sh'), 'build', target], {
+    encoding: 'utf8', env: { HOME: home, PATH: `${binDir}:/usr/bin:/bin` },
+  });
+  const cargo = join(binDir, 'cargo');
+  const original = readFileSync(cargo, 'utf8');
+  assert.equal(build().status, 0);
+  writeFileSync(join(adapterSrc, 'lib.rs'), '// changed\n');
+  writeFileSync(cargo, original + '\nprintf "replacement" > "$out/libpoki_codex_voice.a"\nexit 1\n');
+  assert.equal(build().status, 1);
+  assert.equal(readFileSync(archive, 'utf8'), 'replacement');
+
+  writeFileSync(cargo, original);
+  writeFileSync(join(adapterSrc, 'lib.rs'), '// fixture\n');
+  assert.equal(build().status, 0);
+  assert.equal(readFileSync(archive, 'utf8'), 'fake-archive');
+  assert.equal(readFileSync(cargoLog, 'utf8').trim().split('\n').length, 3);
+});
+
 test('build-ipa and release workflows cache Codex Voice and expose Xcode script phases', () => {
   const buildIpa = readFileSync(join(repoRoot, '.github/actions/build-ipa/action.yml'), 'utf8');
   const prealpha = readFileSync(join(repoRoot, '.github/workflows/prealpha.yml'), 'utf8');
