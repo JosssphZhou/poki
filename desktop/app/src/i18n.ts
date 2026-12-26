@@ -47,6 +47,7 @@ const zh: Record<string, string> = {
   "Sign in again. The verification step has expired.": "验证已过期，请重新登录。",
   "Apple refused the sign-in. Your password may be correct. Check the Apple Account email address before trying again.": "Apple 拒绝了此次登录，但密码可能是正确的。请确认 Apple 账户的电子邮件地址后再试。",
   "Apple refused the sign-in from this device identity. No automatic retry was made.": "Apple 拒绝了使用此设备身份的登录。未自动重试。",
+  "Could not reach an identity server for Apple Account sign-in. Try again in a moment or choose another identity server in Settings.": "无法连接用于 Apple 账户登录的身份验证服务器。请稍后重试，或在设置中选择其他身份验证服务器。",
   "Your Apple session has expired. Sign in again.": "Apple 登录会话已过期。请重新登录。",
   "Apple no longer accepts this sign-in. Sign in again.": "Apple 不再接受此登录会话。请重新登录。",
   "Apple did not accept this sign-in (error -22411). Sign in again.": "Apple 未接受此次登录（错误 -22411）。请重新登录。",

@@ -69,6 +69,7 @@
 "Sign in again. The verification step has expired." = "Sign in again. The verification step has expired.";
 "Apple refused the sign-in. Your password may be correct. Check the Apple Account email address before trying again." = "Apple refused the sign-in. Your password may be correct. Check the Apple Account email address before trying again.";
 "Apple refused the sign-in from this device identity. No automatic retry was made." = "Apple refused the sign-in from this device identity. No automatic retry was made.";
+"Could not reach an identity server for Apple Account sign-in. Try again in a moment or choose another identity server in Settings." = "Could not reach an identity server for Apple Account sign-in. Try again in a moment or choose another identity server in Settings.";
 "Sign in with your Apple ID first." = "Sign in with your Apple ID first.";
 "Your Apple session has expired. Sign in again." = "Your Apple session has expired. Sign in again.";
 "Apple no longer accepts this sign-in. Sign in again." = "Apple no longer accepts this sign-in. Sign in again.";
