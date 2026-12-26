@@ -1402,7 +1402,7 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testFailedTaskCardNamesTheSkillWhenItsEndCheckFails() async throws {
-        let name = "Read the Settings version"
+        let name = replayFixtureName("Read the Settings version")
         let expectedLabel = "Previous version label"
         let fixture = SkillStore(url: nil)
         let skill = Skill(name: name, description: "", app: "com.apple.Preferences",
@@ -1448,7 +1448,7 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testTaskCardOmitsSourcesWhenTheSkillCannotSendItsFirstStep() async throws {
-        let name = "Open the saved Settings version panel"
+        let name = replayFixtureName("Open the saved Settings version panel")
         let bundle = "com.apple.Preferences"
         let target = try JSONDecoder().decode(SkillTarget.self, from: Data(
             #"{"type":"Button","label":"General","x":195,"y":122}"#.utf8
@@ -1508,7 +1508,7 @@ final class ChatHarnessTests: XCTestCase {
         let mode = defaults.object(forKey: ApprovalClassifier.modeKey)
         defaults.set(ApprovalClassifier.Mode.confirm.rawValue, forKey: ApprovalClassifier.modeKey)
         defer { defaults.set(mode, forKey: ApprovalClassifier.modeKey) }
-        let name = "Open Settings to read the version"
+        let name = replayFixtureName("Open Settings to read the version")
         let bundle = "com.apple.Preferences"
         let fixture = SkillStore(url: nil)
         XCTAssertTrue(fixture.save(Skill(name: name, description: "", app: bundle,
@@ -1609,7 +1609,7 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testStoppingDuringSkillReplayKeepsTheSkillOnTheCard() async throws {
-        let name = "Open Settings and Calculator"
+        let name = replayFixtureName("Open Settings and Calculator")
         let settings = "com.apple.Preferences"
         let calculator = "com.apple.calculator"
         let fixture = SkillStore(url: nil)
@@ -1743,7 +1743,7 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testSavedSkillRecordsMemoryOnlyAfterTheStepThatUsesItSucceeds() async throws {
-        let name = "Check Settings and Calculator before opening Safari"
+        let name = replayFixtureName("Check Settings and Calculator before opening Safari")
         let settings = "com.apple.Preferences"
         let calculator = "com.apple.calculator"
         let safari = "com.apple.mobilesafari"
@@ -1776,7 +1776,7 @@ final class ChatHarnessTests: XCTestCase {
 
     func testStoppingBeforeADriverRefusalLeavesNoSourcesOnTheCard() async throws {
         let unavailable = "nz.example.removed-utility"
-        let name = "Open the removed utility"
+        let name = replayFixtureName("Open the removed utility")
         let fixture = SkillStore(url: nil)
         let memory = try XCTUnwrap(fixture.remember("Use the removed utility to check the reading.", by: "Poki"))
         let skill = Skill(name: name, description: "", app: unavailable, steps: [SkillStep(action: ["launch": .string(unavailable)])],
@@ -1796,7 +1796,7 @@ final class ChatHarnessTests: XCTestCase {
 
     func testDriverRefusedSkillLaunchLeavesNoSourcesOnTheCard() async throws {
         let unavailable = "nz.example.removed-settings"
-        let name = "Open the archived device utility"
+        let name = replayFixtureName("Open the archived device utility")
         let fixture = SkillStore(url: nil)
         let memory = try XCTUnwrap(fixture.remember("Use the archived device utility for this check.", by: "Poki"))
         let skill = Skill(name: name, description: "", app: unavailable, steps: [SkillStep(action: ["launch": .string(unavailable)])],
@@ -4995,6 +4995,32 @@ final class ChatHarnessTests: XCTestCase {
         let voiceResult = VoicePhoneResult(result)
         XCTAssertTrue(voiceResult.failed)
         XCTAssertTrue(voiceResult.waitingForOwner, "VoicePhoneResult must treat manualUnlockRequired as waitingForOwner")
+    }
+}
+
+// Skill imports merge by name. Cleanup must only target this run's fixture.
+private func replayFixtureName(_ title: String) -> String {
+    "\(title) \(UUID().uuidString)"
+}
+
+final class ChatReplayFixtureTests: XCTestCase {
+    func testReplayFixtureCleanupPreservesExistingLockedSkill() throws {
+        let title = "Read the Settings version"
+        let store = SkillStore(url: nil)
+        let fixture = SkillStore(url: nil)
+        let original = Skill(name: title, description: "Original", app: "com.apple.Preferences",
+                             steps: [SkillStep(action: ["launch": "com.apple.Preferences"])],
+                             params: [:], expect: [], read: [], runs: 0, ok: 0, failuresInARow: 0,
+                             lastStop: nil, lastMs: nil, savedBy: SkillStore.owner, created: Date(), updated: Date())
+        XCTAssertTrue(store.save(original))
+        store.setLocked(title, true)
+        var sample = original
+        sample.name = replayFixtureName(title)
+        XCTAssertTrue(fixture.save(sample))
+        _ = try store.importData(fixture.exportData(), by: "Poki")
+        XCTAssertTrue(store.forget(sample.name, by: SkillStore.owner))
+        XCTAssertNil(store.skill(named: sample.name))
+        XCTAssertEqual(store.skill(named: title)?.isLocked, true)
     }
 }
 
