@@ -5018,6 +5018,23 @@ private actor ChatTransportGate {
     }
 }
 
+final class FakeCompletionsLengthTests: XCTestCase {
+    func testInvalidLengthsAreRejectedInsteadOfConsumingAReply() {
+        for value in ["-1", "invalid", "", "+2", "999999999999999999999", "0\r\nContent-Length: 2"] {
+            let request = Data("POST / HTTP/1.1\r\nContent-Length: \(value)\r\n\r\n{}".utf8)
+            XCTAssertThrowsError(try FakeCompletions.parseHTTP(request), value)
+        }
+    }
+
+    func testPartialAndCompleteBodiesUseByteCounts() throws {
+        let header = Data("POST / HTTP/1.1\r\ncontent-length: 3\r\n\r\n".utf8)
+        let body = Data("好".utf8)
+        XCTAssertNil(try FakeCompletions.parseHTTP(header + body.prefix(2)))
+        XCTAssertEqual(try FakeCompletions.parseHTTP(header + body + Data([0]))?.body, body)
+        XCTAssertEqual(try FakeCompletions.parseHTTP(Data("GET / HTTP/1.1\r\n\r\n".utf8))?.body, Data())
+    }
+}
+
 final class FakeCompletions: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "fake-completions")
@@ -5087,25 +5104,34 @@ final class FakeCompletions: @unchecked Sendable {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] data, _, done, error in
             guard let self else { return }
             let received = received + (data ?? Data())
-            if let parsed = Self.parseHTTP(received) { return self.answer(connection, parsed.headers, parsed.body) }
+            do {
+                if let parsed = try Self.parseHTTP(received) { return self.answer(connection, parsed.headers, parsed.body) }
+            } catch {
+                return connection.cancel()
+            }
             if done || error != nil { return connection.cancel() }
             self.read(connection, received)
         }
     }
 
     /// The request's lower-cased header names (exact values) and full body once all of it is in.
-    private static func parseHTTP(_ data: Data) -> (headers: [String: String], body: Data)? {
+    fileprivate static func parseHTTP(_ data: Data) throws -> (headers: [String: String], body: Data)? {
         guard let end = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
         let head = String(decoding: data[..<end.lowerBound], as: UTF8.self)
         var headers: [String: String] = [:]
+        var length = 0
         for line in head.split(separator: "\r\n").dropFirst() {
             if let colon = line.firstIndex(of: ":") {
                 let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
                 let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                if key == "content-length" {
+                    guard headers[key] == nil, value.utf8.allSatisfy({ (48...57).contains($0) }),
+                          let count = Int(value) else { throw URLError(.cannotParseResponse) }
+                    length = count
+                }
                 headers[key] = value
             }
         }
-        let length = headers["content-length"].flatMap(Int.init) ?? 0
         let body = data[end.upperBound...]
         return body.count >= length ? (headers, Data(body.prefix(length))) : nil
     }
