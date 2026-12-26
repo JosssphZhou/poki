@@ -43,6 +43,41 @@ final class DictationButtonMigrationTests: XCTestCase {
         second?.resume(returning: false)
     }
 
+    func testInterruptionEndsFieldDictationWithoutStoppingItsReplacement() async throws {
+        let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
+        let field = FieldDictation()
+        defer { field.stop(model) }
+
+        func begin() async throws -> Dictation {
+            let ready = expectation(description: "Field dictation started")
+            var engine: Dictation?
+            field.start(model, after: "Draft", allowed: { true }, listen: {
+                engine = $0
+                ready.fulfill()
+            })
+            await fulfillment(of: [ready], timeout: 2)
+            XCTAssertTrue(field.on)
+            return try XCTUnwrap(engine)
+        }
+
+        let first = try await begin()
+        first.onHeard?("first")
+        let interrupt = first.onAudioInterrupted
+        interrupt?()
+        XCTAssertFalse(field.on)
+        XCTAssertEqual(field.text, "first")
+
+        guard !field.on else { return }
+        let second = try await begin()
+        second.onHeard?("second")
+        interrupt?()
+        first.onHeard?("late")
+        XCTAssertTrue(field.on)
+        XCTAssertEqual(field.text, "second")
+        second.onAudioInterrupted?()
+        XCTAssertFalse(field.on)
+    }
+
     private func launch() { FieldDictation.keepButtonForUpgrade(defaults: defaults, sessionsFolder: folder) }
     private var written: Bool? { defaults.object(forKey: FieldDictation.buttonKey) as? Bool }
 
