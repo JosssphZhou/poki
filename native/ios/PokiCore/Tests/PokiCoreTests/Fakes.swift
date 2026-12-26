@@ -191,10 +191,13 @@ final class FakeSocket: WebSocketConnection, @unchecked Sendable {
     /// Sent after the close: a real socket refuses it, and the test lists it.
     private(set) var late: [String] = []
     func send(_ text: String) async throws {
-        lock.lock()
-        if closed { late.append(text); lock.unlock(); throw RelayFailure("closed") }
-        outbox.append(text)
-        lock.unlock()
+        try lock.withLock {
+            if closed {
+                late.append(text)
+                throw RelayFailure("closed")
+            }
+            outbox.append(text)
+        }
     }
     var sentLate: [String] { lock.lock(); defer { lock.unlock() }; return late }
     func receive() async throws -> String {
