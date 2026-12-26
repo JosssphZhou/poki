@@ -4601,14 +4601,15 @@ extension VoiceModelTests {
             override func stopLoading() {}
         }
 
-        func assertLogs(expected: [String], forbidden: [String] = [], forbiddenSubstrings: [String] = [],
+        func assertLogs(_ capture: VoiceLogCapture, expected: [String], forbidden: [String] = [], forbiddenSubstrings: [String] = [],
                         file: StaticString = #filePath, line: UInt = #line) {
-            let joined = AppLog.shared.lines.joined(separator: "\n")
+            let lines = capture.lines()
+            let joined = lines.joined(separator: "\n")
             for item in expected {
-                XCTAssertTrue(AppLog.shared.lines.contains { $0.hasSuffix("[voice] \(item)") }, joined, file: file, line: line)
+                XCTAssertTrue(lines.contains { $0.hasSuffix("[voice] \(item)") }, joined, file: file, line: line)
             }
             for item in forbidden {
-                XCTAssertFalse(AppLog.shared.lines.contains { $0.hasSuffix("[voice] \(item)") }, joined, file: file, line: line)
+                XCTAssertFalse(lines.contains { $0.hasSuffix("[voice] \(item)") }, joined, file: file, line: line)
             }
             for sub in forbiddenSubstrings {
                 XCTAssertFalse(joined.contains(sub), joined, file: file, line: line)
@@ -4639,24 +4640,26 @@ extension VoiceModelTests {
                   "could not connect: upstream_server_error"],
                  [], ["UPSTREAM_SENTINEL_SECRET_9911"]),
             ]
+            let previous = VoiceLogCapture("before-startup-cases")
             for entry in bridgeCases {
-                AppLog.shared.clear()
+                let capture = VoiceLogCapture("voice-startup")
                 let h = Harness()
                 if let address = entry.address { XCTAssertTrue(h.voice.setBridge(address)) }
                 await entry.run(h)
-                assertLogs(expected: entry.expected, forbidden: entry.forbidden, forbiddenSubstrings: entry.forbiddenSub)
+                assertLogs(capture, expected: entry.expected, forbidden: entry.forbidden, forbiddenSubstrings: entry.forbiddenSub)
             }
 
             try await withChatGPTSelected { chatGPTStorage in
-                AppLog.shared.clear()
+                let capture = VoiceLogCapture("voice-startup")
                 let sub = Harness(codex: FakeSubscriptionVoice(), storage: chatGPTStorage)
                 await sub.connect()
-                assertLogs(expected: [
+                assertLogs(capture, expected: [
                     "voice startup: template=\(VoiceBehaviorSpec.version) mode=codex_live commit_state=submitted",
                     "voice startup: template=\(VoiceBehaviorSpec.version) mode=codex_live commit_state=confirmed",
                 ])
                 sub.voice.stop()
             }
+            XCTAssertTrue(AppLog.shared.lines.contains { $0.hasSuffix(previous.marker) }, "Startup checks must preserve earlier diagnostics")
         }
     }
 
