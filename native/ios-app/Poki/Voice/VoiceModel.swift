@@ -831,7 +831,7 @@ final class VoiceModel {
         var end = 0
         var itemID: String?
         var goalSource: VoiceUtteranceSource?
-        var lastStartEvent: String?
+        var speechStartEvents: Set<String> = []
         var hasSpeechStartEvents = false
         var handledItems: Set<String> = []
         var inputRevision = 0
@@ -3108,6 +3108,10 @@ final class VoiceModel {
             return
         }
         guard liveCloseTimeout == nil else { return }
+        // A replay must not reset idle timers or discard a newer partial transcript.
+        if usesLive, type == "input_audio_buffer.speech_started",
+           let id = event["event_id"] as? String, !id.isEmpty,
+           !liveCallerSpeech.speechStartEvents.insert(id).inserted { return }
         lastActivity = time.now()
         switch type {
         case "session.lost":
@@ -3300,10 +3304,6 @@ final class VoiceModel {
                     activeLivePartialItemID = nil
                 }
                 let eventID = event["event_id"] as? String
-                if let eventID {
-                    guard eventID != liveCallerSpeech.lastStartEvent else { return }
-                    liveCallerSpeech.lastStartEvent = eventID
-                }
                 liveCallerSpeech.hasSpeechStartEvents = true
                 let itemID = event["item_id"] as? String
                 liveCallerSpeech.recordInput(id: itemID ?? eventID)
