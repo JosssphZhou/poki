@@ -733,16 +733,22 @@ final class FastVoiceActions {
         return app + ".unknown_control"
     }
 
+    // A finite model coordinate or row center can still exceed Int after rounding.
+    private static func diagnosticPoint(_ x: Double, _ y: Double) -> (x: Int, y: Int)? {
+        guard let x = Int(exactly: x.rounded()), let y = Int(exactly: y.rounded()) else { return nil }
+        return (x, y)
+    }
+
     /// Emits only numeric element ref and integer logical point coordinates (never labels, text, or private values).
-    private static func decisionLocation(_ action: JSON, screen: PokiCore.ToolAnswer) -> String {
+    static func decisionLocation(_ action: JSON, screen: PokiCore.ToolAnswer) -> String {
         let ref = action["tap"]?.int ?? action["tap"]?["ref"]?.int ?? action["ref"]?.int
         var point: (x: Int, y: Int)?
         if let arr = action["tap"]?.array, arr.count >= 2,
            let x = arr[0].double, let y = arr[1].double {
-            point = (Int(x.rounded()), Int(y.rounded()))
+            point = diagnosticPoint(x, y)
         } else if case .object(let tapObj) = action["tap"],
                   let x = tapObj["x"]?.double, let y = tapObj["y"]?.double {
-            point = (Int(x.rounded()), Int(y.rounded()))
+            point = diagnosticPoint(x, y)
         } else if let ref {
             point = rowCenterPoint(for: ref, in: screen.text)
         }
@@ -762,7 +768,7 @@ final class FastVoiceActions {
                     .split(separator: ",")
                     .compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
                 if nums.count == 4 {
-                    return (Int((nums[0] + nums[2] / 2).rounded()), Int((nums[1] + nums[3] / 2).rounded()))
+                    return diagnosticPoint(nums[0] + nums[2] / 2, nums[1] + nums[3] / 2)
                 }
             }
             if let open = row.rest.lastIndex(of: "("),
@@ -771,7 +777,7 @@ final class FastVoiceActions {
                     .split(separator: ",")
                     .compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
                 if nums.count == 2 {
-                    return (Int(nums[0].rounded()), Int(nums[1].rounded()))
+                    return diagnosticPoint(nums[0], nums[1])
                 }
             }
             return nil
@@ -1915,7 +1921,7 @@ final class FastVoiceActions {
 
     /// Resolves the actual action-time target control label strictly from `decisionScreen`
     /// (the screen read prior to execution), never guessing or backfilling from post-action reads.
-    private static func buildActionTargetDiagnostic(
+    static func buildActionTargetDiagnostic(
         round: Int,
         actionKind: String,
         action: JSON,
@@ -1945,14 +1951,14 @@ final class FastVoiceActions {
 
         var matchedRow: FastVoiceSafetyGuard.ScreenTextRow?
         var labelSource = "unavailable"
-        var point: (x: Int, y: Int)? = rawCoord.map { (Int($0.x.rounded()), Int($0.y.rounded())) }
+        var point: (x: Int, y: Int)? = rawCoord.flatMap { diagnosticPoint($0.x, $0.y) }
 
         if let ref {
             if let row = rows.first(where: { $0.ref == ref }) {
                 matchedRow = row
                 labelSource = row.label.isEmpty ? "ref_empty_label" : "ref_exact"
                 if point == nil, let center = row.center {
-                    point = (Int(center.x.rounded()), Int(center.y.rounded()))
+                    point = diagnosticPoint(center.x, center.y)
                 }
             } else {
                 labelSource = "ref_missing"
