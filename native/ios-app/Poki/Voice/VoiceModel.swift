@@ -1418,7 +1418,7 @@ final class VoiceModel {
         let value = { (name: String) in items.first { $0.name == name }?.value }
         if let address = value("bridge") { log.add("voice", setBridge(address) ? "bridge set at launch" : "the launch argument's bridge address was not valid") }
         if value("muted") == "1" { muted = true }
-        if let test = value("test"), let range = Self.range(test) { Task { await runTest(range) } }
+        if let test = value("test"), let range = Self.replayRange(test) { Task { await runTest(range) } }
     }
     #endif
 
@@ -5732,9 +5732,12 @@ final class VoiceModel {
         return true
     }
 
-    private static func range(_ text: String) -> ClosedRange<Int>? {
-        let parts = text.split(separator: "-").compactMap { Int($0) }
-        guard let first = parts.first, let last = parts.last, first >= 1, last >= first, last <= 99 else { return nil }
+    static func replayRange(_ text: String) -> ClosedRange<Int>? {
+        let parts = text.split(separator: "-", omittingEmptySubsequences: false)
+        guard (1...2).contains(parts.count),
+              parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+              let first = Int(parts[0]), let last = parts.last.flatMap({ Int($0) }),
+              first >= 1, last >= first, last <= 99 else { return nil }
         return first...last
     }
     #endif
