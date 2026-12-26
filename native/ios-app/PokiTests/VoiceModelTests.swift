@@ -2338,7 +2338,7 @@ extension VoiceModelTests {
         defer { try? connectingStorage.tearDown() }
         VoiceDirect.setEnabled(false, in: connectingStorage.storage)
         let tokenEntered = TestSignal()
-        DelayedBridgeStub.reset(onTokenRequest: { tokenEntered.signal() })
+        DelayedBridgeStub.reset(onPendingRequest: { tokenEntered.signal() })
         URLProtocol.registerClass(DelayedBridgeStub.self)
         defer {
             DelayedBridgeStub.releaseAll()
@@ -4572,6 +4572,30 @@ extension VoiceModelTests {
                     }
                 }
             }
+        }
+    }
+
+    func testLateBridgeAnswerCannotChangeReplacementSessionTemplate() async throws {
+        let requested = TestSignal()
+        DelayedBridgeStub.reset(onPendingRequest: { requested.signal() })
+        defer { DelayedBridgeStub.releaseAll(); DelayedBridgeStub.reset() }
+        await withURLProtocols([DelayedBridgeStub.self]) {
+            let h = Harness()
+            defer { h.voice.stop(immediately: true) }
+            XCTAssertTrue(h.voice.setBridge(DelayedBridgeStub.liveAddress))
+            let first = Task { await h.connect() }
+            defer { first.cancel() }
+            guard await requested.wait(description: "first bridge session offer") else { return }
+            h.voice.stop(immediately: true)
+            XCTAssertTrue(h.voice.setBridge(BridgeStub.address))
+            await h.connect()
+            DelayedBridgeStub.releaseAll()
+            guard await awaitTask(first, description: "late live bridge answer") != nil else { return }
+            let capture = VoiceLogCapture()
+            h.link.play(["type": "session.created"])
+            XCTAssertTrue(capture.lines().contains {
+                $0.hasSuffix("[voice] voice startup: template=unknown mode=realtime_bridge commit_state=confirmed")
+            })
         }
     }
 

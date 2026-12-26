@@ -128,18 +128,19 @@ final class BridgeTroubleStub: URLProtocol {
     override func stopLoading() {}
 }
 
-/// A voice bridge stub whose `/token` response stays suspended until released by the test.
+/// A voice bridge stub whose token or live session response stays suspended until released by the test.
 final class DelayedBridgeStub: URLProtocol, @unchecked Sendable {
+    static let liveAddress = "http://voice-delayed-live.test/voice/0123456789abcdef"
     static let address = "http://voice-delayed-bridge.test/voice/0123456789abcdef"
     private static let lock = NSLock()
     nonisolated(unsafe) private static var pending: [DelayedBridgeStub] = []
-    nonisolated(unsafe) private static var onTokenRequest: (@Sendable () -> Void)?
+    nonisolated(unsafe) private static var onPendingRequest: (@Sendable () -> Void)?
     private var completed = false
 
-    static func reset(onTokenRequest: (@Sendable () -> Void)? = nil) {
+    static func reset(onPendingRequest: (@Sendable () -> Void)? = nil) {
         lock.withLock {
             pending.removeAll()
-            self.onTokenRequest = onTokenRequest
+            self.onPendingRequest = onPendingRequest
         }
     }
 
@@ -155,14 +156,18 @@ final class DelayedBridgeStub: URLProtocol, @unchecked Sendable {
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host() == "voice-delayed-bridge.test"
+        ["voice-delayed-bridge.test", "voice-delayed-live.test"].contains(request.url?.host())
     }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        if request.url?.host() == "voice-delayed-live.test", request.url?.lastPathComponent == "token" {
+            respond(body: #"{"live":true,"model":"gpt-live-1.1","local_tools":[]}"#)
+            return
+        }
         let notify = Self.lock.withLock { () -> (@Sendable () -> Void)? in
             Self.pending.append(self)
-            return Self.onTokenRequest
+            return Self.onPendingRequest
         }
         notify?()
     }
@@ -181,6 +186,10 @@ final class DelayedBridgeStub: URLProtocol, @unchecked Sendable {
             return true
         }
         guard shouldFinish, request.url != nil else { return }
+        if request.url?.lastPathComponent == "session" {
+            respond(headers: [VoiceBridge.templateHeader: "old-session"], body: #"{"sdp":"sdp-answer"}"#)
+            return
+        }
         respond(body: #"{"value":"ek_delayed","model":"gpt-realtime","local_tools":["get_ios_version","look","do"]}"#)
     }
 }
