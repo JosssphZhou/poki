@@ -152,7 +152,8 @@ enum VoiceBehaviorClassifier {
         if parts.allSatisfy(backchannels.contains) { return .backchannel }
         let utterance = parts.filter { !backchannels.contains($0) }
         if utterance.isEmpty { return .backchannel }
-        if matchesExactOrPrefix(utterance, in: cancelPhrases) { return .cancelTask }
+        if matchesExactOrPrefix(utterance, in: cancelPhrases)
+            || VoiceTaskRelationClassifier.isStopUtterance(utterance.joined(separator: "，")) { return .cancelTask }
         if matchesExact(utterance, in: quietPhrases) { return .quietOnly }
         if matchesExact(utterance, in: pausePhrases) { return .pauseActions }
         if matchesExact(utterance, in: resumePhrases) { return .resumeActions }

@@ -4240,7 +4240,24 @@ extension VoiceModelTests {
         XCTAssertEqual(realtimeOps, ["/first"], "Realtime stop must cancel the in-flight batch before the next runner request.")
         batchHarness.voice.stop()
 
-        for liveStop in ["算了", "停一下，先别发", "到这里就停吧"] {
+        let stops = [
+            "算了", "停一下，先别发", "到这里就停吧", "好的，算了",
+            "停一下，先別發", "到這裡就停吧", "不要寫了",
+            "never mind", "stop now", "Cancel that.",
+        ]
+        let ordinary = [
+            "顺便查一下停车费", "停车场在哪里", "帮我取消订阅", "写上停",
+            "順便看看停車費多少", "幫我取消訂閱",
+            "what is the nearest bus stop", "cancel my subscription", "don't stop the music",
+        ]
+        for phrase in stops {
+            XCTAssertEqual(VoiceBehaviorClassifier.classify(text: phrase), .cancelTask, phrase)
+        }
+        for phrase in ordinary {
+            XCTAssertEqual(VoiceBehaviorClassifier.classify(text: phrase), .command, phrase)
+        }
+
+        for liveStop in stops {
             let liveSpy = ActionSpy()
             let liveHarness = Harness(phoneTool: { liveSpy.handle($0, $1) })
             await liveHarness.liveTalk()
@@ -4253,6 +4270,20 @@ extension VoiceModelTests {
             await liveHarness.time.settle()
             XCTAssertTrue(liveSpy.writes.isEmpty, "Live stop (\(liveStop)) must block all later writes.")
             XCTAssertEqual(liveSpy.taps, 0, "Live stop (\(liveStop)) must block all later taps.")
+            liveHarness.voice.stop()
+        }
+
+        for request in ["顺便查一下停车费", "順便看看停車費多少", "what is the nearest bus stop"] {
+            let liveSpy = ActionSpy()
+            let liveHarness = Harness(phoneTool: { liveSpy.handle($0, $1) })
+            await liveHarness.liveTalk()
+            liveHarness.link.playLiveTurn("打开备忘录，写周五", delegation: "ld1", startMS: 0, endMS: 600)
+            liveHarness.link.call("l-open", "open_app", arguments: #"{"app":"备忘录"}"#, delegation: "ld1")
+            await liveHarness.time.settle()
+            liveHarness.link.playLiveTurn(request, startMS: 900, endMS: 1200)
+            liveHarness.link.call("l-write", "do", arguments: #"{"actions":[{"tap":1},{"type":"周五"}]}"#, delegation: "ld1")
+            await liveHarness.time.settle()
+            XCTAssertEqual(liveSpy.writes, ["周五"], "Ordinary request (\(request)) must not stop the running task.")
             liveHarness.voice.stop()
         }
     }
