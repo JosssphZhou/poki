@@ -2027,6 +2027,25 @@ final class VoiceLanguageTests: XCTestCase {
         }
     }
 
+    func testScreenResponsePreservesCapturedVoiceSession() throws {
+        let previousSession = OpenAIStub.session
+        let previousReply = OpenAIStub.responsesReply
+        defer {
+            OpenAIStub.session = previousSession
+            OpenAIStub.responsesReply = previousReply
+        }
+        func load(_ path: String, body: String) throws {
+            var request = URLRequest(url: try XCTUnwrap(URL(string: "https://api.openai.com/v1/" + path)))
+            request.httpBody = Data(body.utf8)
+            OpenAIStub(request: request, cachedResponse: nil, client: nil).startLoading()
+        }
+        try load("realtime/client_secrets", body: #"{"session":{"instructions":"fixture"}}"#)
+        XCTAssertEqual(OpenAIStub.session?["instructions"] as? String, "fixture")
+        OpenAIStub.responsesReply = (503, "{}")
+        try load("responses", body: #"{"input":"synthetic"}"#)
+        XCTAssertEqual(OpenAIStub.session?["instructions"] as? String, "fixture")
+    }
+
     func testDirectScreenDescriptionErrorSurfacesSanitizedReason() async {
         await withURLProtocols([OpenAIStub.self]) {
             OpenAIStub.responsesReply = (503, #"{"error":{"message":"vision backend overloaded for sk-secret999 and Bearer tok_abc12345"}}"#)
