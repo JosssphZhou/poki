@@ -116,6 +116,16 @@ class MeasureStepLatencyIsolationTests(unittest.TestCase):
         self.assertEqual(verbs, ["create", "boot", "bootstatus", "shutdown", "delete"])
         self.assertEqual(calls[-1][1], "NEW-TEMP-UDID")
 
+    def test_latency_memory_page_accounting(self):
+        for header in ("Saved memory, one page per area (About You holds everywhere, an app's page holds in that app). Apply what is relevant:",
+                       "Other memory pages (skills {action: \"page\", app} reads one): Photos"):
+            skills = "Saved skills: do {run: \"name\"}\n- Open"
+            prompt = "Base\n\n" + header + "\n" + skills
+            stats = MOD.analyze_request(b"", {"messages": [{"role": "system", "content": prompt}]})
+            self.assertEqual(stats["memories_bytes"], len(header.encode()))
+            self.assertEqual(stats["skills_bytes"], len(skills.encode()))
+            self.assertEqual(stats["base_system_bytes"], 4)
+
     def test_unknown_memory_profile_raises_value_error(self):
         with self.assertRaises(ValueError):
             MOD.make_memory_file("phone_shape")

@@ -173,6 +173,10 @@ def split_system_prompt(text: str) -> dict:
         "memories": "",
         "skills": "",
     }
+    memory_headers = (
+        "Saved memories, newest first.", "Notes saved about the owner",
+        "Saved memory, one page per area", "Other memory pages (",
+    )
     paras = text.split("\n\n")
     other = []
     in_reply_examples = False
@@ -188,6 +192,8 @@ def split_system_prompt(text: str) -> dict:
                 or ps.startswith("look reads the iPhone's screen;")
                 or ps.startswith("Poki has its own browser")
                 or ps.startswith("To continue or resume,")
+                or ps.startswith(memory_headers)
+                or ps.startswith("Saved skills:")
             ):
                 in_reply_examples = False
             else:
@@ -199,14 +205,14 @@ def split_system_prompt(text: str) -> dict:
             sections["memory_attribution"] += ("\n\n" if sections["memory_attribution"] else "") + p
         elif ps.startswith("Use these iPhone bundle ids for apps named in this request:"):
             sections["app_ids"] += ("\n\n" if sections["app_ids"] else "") + p
-        elif ps.startswith("Saved memories, newest first.") or ps.startswith("Notes saved about the owner") or ps.startswith("Saved skills:"):
+        elif ps.startswith(memory_headers) or ps.startswith("Saved skills:"):
             lines = p.split("\n")
             cur = None
             mem_lines, skill_lines = [], []
             for line in lines:
                 if line.startswith("Saved skills:"):
                     cur = "skills"
-                elif line.startswith("Saved memories, newest first.") or line.startswith("Notes saved about the owner"):
+                elif line.startswith(memory_headers):
                     cur = "memories"
                 if cur == "skills":
                     skill_lines.append(line)
