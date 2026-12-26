@@ -100,7 +100,12 @@ final class FakeWDA: HTTPTransport, @unchecked Sendable {
             let moves = steps.filter { $0["type"]?.string == "pointerMove" }
             if moves.count >= 2, let first = moves.first, let last = moves.last {
                 // The slow tail before the lift stands where the press-drag's hold stood.
-                parsed = ["fromX": first["x"] ?? 0, "fromY": first["y"] ?? 0, "toX": last["x"] ?? 0, "toY": last["y"] ?? 0, "holdDuration": .number((last["duration"]?.double ?? 0) / 1000), "w3c": true]
+                var drag: [String: JSON] = ["holdDuration": .number((last["duration"]?.double ?? 0) / 1000), "w3c": true]
+                drag["fromX"] = first["x"]
+                drag["fromY"] = first["y"]
+                drag["toX"] = last["x"]
+                drag["toY"] = last["y"]
+                parsed = .object(drag)
                 key = "POST /wda/pressAndDragWithVelocity"; path = "/wda/pressAndDragWithVelocity"
             }
         }

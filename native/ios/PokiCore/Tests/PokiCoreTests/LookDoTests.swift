@@ -626,14 +626,30 @@ final class LookDoTests: XCTestCase {
         XCTAssertTrue(result.text.contains("wait takes nonnegative milliseconds"), result.text)
     }
 
-    func testASwipeStartsInsideTheListClearOfTheReplyBarAsAQuickFlick() async {
+    func testSwipeFixtureDistinguishesMissingCoordinatesFromZero() async throws {
+        let wda = FakeWDA()
+        let url = try XCTUnwrap(URL(string: "http://localhost/session/fake/actions"))
+        let body: JSON = ["actions": [["id": "f1", "actions": [
+            ["type": "pointerMove", "y": 600],
+            ["type": "pointerMove", "x": 0],
+        ]]]]
+        _ = try await wda.send(method: "POST", url: url, body: body.data(), timeout: 1)
+        let drag = try XCTUnwrap(wda.bodies("POST /wda/pressAndDragWithVelocity").first)
+        XCTAssertNil(drag["fromX"]?.double)
+        XCTAssertEqual(drag["fromY"]?.double, 600)
+        XCTAssertEqual(drag["toX"]?.double, 0)
+        XCTAssertNil(drag["toY"]?.double)
+    }
+
+    func testASwipeStartsInsideTheListClearOfTheReplyBarAsAQuickFlick() async throws {
         let (core, wda, _) = makeCore()
         thread(wda)
         _ = await core.call("look", [:])
         let result = await core.call("do", ["actions": [["swipe": "up"]]])
         XCTAssertFalse(result.isError, result.text)
         guard let body = wda.bodies("POST /wda/pressAndDragWithVelocity").first else { return XCTFail("no gesture sent: \(wda.sent)") }
-        let fromY = body["fromY"]!.double!, toY = body["toY"]!.double!
+        let fromY = try XCTUnwrap(body["fromY"]?.double)
+        let toY = try XCTUnwrap(body["toY"]?.double)
         XCTAssertLessThan(fromY, 744, "the finger must not land on the reply bar")
         XCTAssertGreaterThan(fromY, toY)
         XCTAssertGreaterThan(toY, 844 * 0.06)
@@ -642,7 +658,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertEqual(wda.bodies("POST /wda/dragfromtoforduration").count, 0)
     }
 
-    func testReadingSwipeUsesABoundedDragWithASlowRelease() async {
+    func testReadingSwipeUsesABoundedDragWithASlowRelease() async throws {
         let (core, wda, _) = makeCore()
         thread(wda)
         _ = await core.call("look", [:])
@@ -655,7 +671,8 @@ final class LookDoTests: XCTestCase {
         }
         XCTAssertEqual(body["w3c"]?.bool, true)
         XCTAssertEqual(body["holdDuration"]?.double, 0.25)
-        XCTAssertEqual(body["fromX"]?.double, body["toX"]?.double)
+        let fromX = try XCTUnwrap(body["fromX"]?.double)
+        XCTAssertEqual(fromX, body["toX"]?.double)
         XCTAssertLessThan(fromY, 744, "the finger must start above the reply bar")
         XCTAssertGreaterThan(fromY - toY, 0)
         XCTAssertLessThan(fromY - toY, 844 * 0.73)
@@ -2001,14 +2018,15 @@ final class LookDoTests: XCTestCase {
         XCTAssertTrue(result.text.contains("app: Settings"), "the read after it still answers: \(result.text)")
     }
 
-    func testRowsListedBesideTheListDoNotShrinkTheSwipe() async {
+    func testRowsListedBesideTheListDoNotShrinkTheSwipe() async throws {
         let (core, wda, _) = makeCore()
         // Some apps list their rows after the table instead of inside it.
         wda.tree([Node("Table", nil, [0, 0, 390, 844])] + (0..<7).map { Node("Cell", "Row \($0)", [0, Double(100 + $0 * 100), 390, 100]) } + [Node("TabBar", nil, [0, 790, 390, 54], [Node("Button", "Chats", [20, 795, 80, 44])])])
         _ = await core.call("look", [:])
         _ = await core.call("do", ["actions": [["swipe": "up"]]])
         let body = wda.bodies("POST /wda/pressAndDragWithVelocity").first
-        let fromY = body?["fromY"]?.double ?? 0, toY = body?["toY"]?.double ?? 0
+        let fromY = try XCTUnwrap(body?["fromY"]?.double)
+        let toY = try XCTUnwrap(body?["toY"]?.double)
         XCTAssertLessThan(fromY, 790, "not on the tab bar")
         XCTAssertGreaterThan(fromY - toY, 400, "a long swipe, from \(fromY) to \(toY)")
     }
