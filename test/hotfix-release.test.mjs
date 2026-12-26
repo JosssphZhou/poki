@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { gitFixtureEnv } from './git-fixture.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -91,7 +92,7 @@ function mock(t, { realGit = false } = {}) {
       return spawnSync('bash', ['-e', '-c', command], {
         cwd: options.cwd ?? dir, encoding: 'utf8',
         env: {
-          ...process.env, GITHUB_REPOSITORY: 'example/poki', GITHUB_RUN_ID: '861', GH_REPO: 'example/poki',
+          ...gitFixtureEnv(), GITHUB_REPOSITORY: 'example/poki', GITHUB_RUN_ID: '861', GH_REPO: 'example/poki',
           GITHUB_OUTPUT: outputs, GITHUB_STEP_SUMMARY: join(dir, 'summary'),
           CALLS: calls, SOURCE_SHA: sha, PATH: join(dir, 'bin') + ':' + process.env.PATH,
           WANT: '', HOTFIX: 'false', RUN_ID: '861', VERSION: '0.4.7', BUILD: '9969', ...options.env,
@@ -160,7 +161,7 @@ test('the hotfix build checks out the resolved commit with full history', async 
   const build = join(dir, 'build');
   mkdirSync(source);
   mkdirSync(build);
-  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: gitFixtureEnv() }).trim();
   const commit = message => git(source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
     '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-qm', message);
   git(source, 'init', '-q', '-b', 'main');

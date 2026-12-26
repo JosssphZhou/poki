@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { gitFixtureEnv } from './git-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -91,7 +92,7 @@ if (group === 'api' && cmd.includes('/actions/workflows/')) {
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'setup-sync-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: gitFixtureEnv() }).trim();
   git('init', '-q');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false',
     'commit', '--allow-empty', '-qm', 'Build');

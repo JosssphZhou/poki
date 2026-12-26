@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { gitFixtureEnv } from './git-fixture.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -18,7 +19,7 @@ const github = {
   [`${api}/releases/tags/v0.2.0`]: release,
 };
 async function cli(dir, args, env = {}) {
-  try { return { code: 0, ...await exec(join(dir, 'bin/poki'), args, { cwd: dir, env: { ...process.env, POKI_MCP_STATE_DIR: join(dir, 'state'), ...env } }) }; }
+  try { return { code: 0, ...await exec(join(dir, 'bin/poki'), args, { cwd: dir, env: { ...gitFixtureEnv(), POKI_MCP_STATE_DIR: join(dir, 'state'), ...env } }) }; }
   catch (error) { return { code: error.code, stdout: error.stdout, stderr: error.stderr }; }
 }
 async function copyCLI(dir) {
@@ -68,7 +69,7 @@ test('poki update fast-forwards a clean main checkout and preserves dirty or non
   await copyCLI(upstream);
   await writeFile(join(upstream, '.gitignore'), 'node_modules\nagent/node_modules\nbuild/\n.env\n');
   await writeFile(join(upstream, 'bin/setup'), '#!/bin/sh\nset -eu\nmkdir -p build\nnode -p "JSON.parse(require(\'fs\').readFileSync(\'package.json\')).version" > build/version\n', { mode: 0o755 });
-  const git = (cwd, ...args) => exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd });
+  const git = (cwd, ...args) => exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd, env: gitFixtureEnv() });
   await git(upstream, 'init', '-b', 'main');
   await git(upstream, 'add', '.'); await git(upstream, 'commit', '-m', 'fixture baseline');
   await git(dir, 'clone', upstream, installed);

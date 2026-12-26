@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
+import { gitFixtureEnv } from './git-fixture.mjs';
 
 const repo = resolve(import.meta.dirname, '..');
 const script = 'scripts/release/preflight-release.mjs';
@@ -69,7 +70,7 @@ printf '[package]\\nname = "idevice"\\nversion = "1.0.0"\\n' > "$dir/Cargo.toml"
   }
   function run(args, exitCode, env = {}) {
     const result = spawnSync(process.execPath, [script, ...args], {
-      cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}`, ...env },
+      cwd: root, encoding: 'utf8', env: { ...gitFixtureEnv(), PATH: `${root}/bin:${process.env.PATH}`, ...env },
     });
     assert.equal(result.status, exitCode, result.stderr + result.stdout);
     return args.includes('--json') ? JSON.parse(result.stdout) : result.stdout + result.stderr;
@@ -178,9 +179,7 @@ test('offline preflight validates the launcher repo even when called from a Git 
   const caller = join(root, 'caller');
   mkdirSync(caller);
   const hook = { GIT_DIR: join(caller, '.git'), GIT_WORK_TREE: caller, GIT_INDEX_FILE: join(caller, '.git/index') };
-  const env = { ...process.env, ...hook };
-  const localKeys = execFileSync('git', ['rev-parse', '--local-env-vars'], { cwd: root, encoding: 'utf8' });
-  for (const key of localKeys.trim().split(/\s+/)) delete env[key];
+  const env = gitFixtureEnv({ ...process.env, ...hook });
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
   const cache = '.deps/idevice-launcher';
   const cached = join(root, cache);
