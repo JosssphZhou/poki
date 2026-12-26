@@ -131,19 +131,7 @@ impl<'a> Portal<'a> {
         let res = rb.body(body).send().await?;
         let status = res.status();
         let bytes = res.bytes().await?;
-        let v: plist::Dictionary = plist::from_bytes(&bytes).map_err(|_| {
-            if status.as_u16() == 401 || status.as_u16() == 403 {
-                Error::NeedsPerson("Apple no longer accepts this sign-in. Sign in again.".into())
-            } else {
-                Error::msg(format!("The developer portal gave an unexpected answer (HTTP {status})."))
-            }
-        })?;
-        let code = v.get("resultCode").and_then(|c| c.as_signed_integer().or_else(|| c.as_unsigned_integer().map(|u| u as i64))).unwrap_or(0);
-        if code != 0 {
-            let text = v.get("userString").or_else(|| v.get("resultString")).and_then(|s| s.as_string()).unwrap_or("").to_string();
-            return Err(portal_error(code, text));
-        }
-        Ok(v)
+        portal_reply(status.as_u16(), &bytes)
     }
 
     pub async fn teams(&mut self) -> Result<Vec<Team>> {
@@ -330,6 +318,27 @@ impl<'a> Portal<'a> {
     }
 }
 
+fn portal_reply(status: u16, bytes: &[u8]) -> Result<plist::Dictionary> {
+    let unexpected = || {
+        if status == 401 || status == 403 {
+            Error::NeedsPerson("Apple no longer accepts this sign-in. Sign in again.".into())
+        } else {
+            Error::msg(format!("The developer portal gave an unexpected answer (HTTP {status})."))
+        }
+    };
+    let v: plist::Dictionary = plist::from_bytes(bytes).map_err(|_| unexpected())?;
+    let code = v.get("resultCode").and_then(|c| c.as_signed_integer().or_else(|| c.as_unsigned_integer().map(|u| u as i64))).unwrap_or(0);
+    if code != 0 {
+        let text = v.get("userString").or_else(|| v.get("resultString")).and_then(|s| s.as_string()).unwrap_or("").to_string();
+        return Err(portal_error(code, text));
+    }
+    // Keep specific portal errors above, including an explicit expired session.
+    if !(200..300).contains(&status) {
+        return Err(unexpected());
+    }
+    Ok(v)
+}
+
 /// The developer portal turned the Xcode token away: code 1100, or its sentence under another code.
 fn is_expired_session(code: i64, text: &str) -> bool {
     code == 1100 || text.to_ascii_lowercase().contains("session has expired")
@@ -360,6 +369,28 @@ fn portal_error(code: i64, text: String) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_readable_plist_does_not_make_an_http_error_successful() {
+        let mut dict = plist::Dictionary::new();
+        for code in [None, Some(0)] {
+            if let Some(code) = code {
+                dict.insert("resultCode".into(), code.into());
+            }
+            let mut body = Vec::new();
+            plist::to_writer_xml(&mut body, &dict).unwrap();
+            assert_eq!(portal_reply(200, &body).unwrap(), dict);
+            for status in [401, 403, 503] {
+                let error = portal_reply(status, &body).unwrap_err();
+                assert_eq!(error.to_string(), portal_reply(status, b"invalid").unwrap_err().to_string());
+                assert!(!turned_token_away(&error));
+            }
+        }
+        dict.insert("resultCode".into(), 1100.into());
+        let mut body = Vec::new();
+        plist::to_writer_xml(&mut body, &dict).unwrap();
+        assert!(turned_token_away(&portal_reply(403, &body).unwrap_err()));
+    }
 
     #[test]
     fn device_registration_uses_a_fallback_for_blank_names() {
