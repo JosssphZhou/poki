@@ -16,20 +16,6 @@ import XCTest
 /// was tapped into the page, so a test reads the page to see whether a tap happened.
 @MainActor
 final class BrowserGuardTests: XCTestCase {
-    func testReaderKeepsSameOriginFrameBodyText() async throws {
-        let browser = PokiBrowser()
-        await browser.open(try XCTUnwrap(URL(string: "about:blank")))
-        let result = try await browser.call("""
-            const frame = document.createElement('iframe');
-            document.body.appendChild(frame);
-            frame.contentDocument.body.innerHTML =
-                'Gate <span>seven</span><p>Boarding soon</p><span hidden>Hidden</span>';
-            return window.__pokiReader.read().lines;
-            """)
-        let lines = try XCTUnwrap(result as? [String])
-        XCTAssertEqual(lines, [#"text "Gate seven""#, #"text "Boarding soon""#])
-    }
-
     func testStopClearsLoadingAndIgnoresLateNavigationCallbacks() throws {
         let browser = PokiBrowser()
         let navigation = try XCTUnwrap(browser.webView.loadHTMLString("<p>Page</p>", baseURL: nil))
@@ -255,6 +241,20 @@ final class BrowserGuardTests: XCTestCase {
         let phoneRules = try XCTUnwrap(prompt.range(of: "look reads the iPhone's screen")).lowerBound
         let browserRules = try XCTUnwrap(prompt.range(of: "Poki has its own browser for websites")).lowerBound
         XCTAssertLessThan(phoneRules, browserRules)
+    }
+
+    func testReaderKeepsSameOriginFrameBodyText() async throws {
+        let browser = PokiBrowser()
+        await browser.open(try XCTUnwrap(URL(string: "about:blank")))
+        let result = try await browser.call("""
+            const frame = document.createElement('iframe');
+            document.body.appendChild(frame);
+            frame.contentDocument.body.innerHTML =
+                'Gate <span>seven</span><p>Boarding soon</p><span hidden>Hidden</span>';
+            return window.__pokiReader.read().lines;
+            """)
+        let lines = try XCTUnwrap(result as? [String])
+        XCTAssertEqual(lines, [#"text "Gate seven""#, #"text "Boarding soon""#])
     }
 
     /// Poki's browser is for public websites: this iPhone and its local network are not opened, in
