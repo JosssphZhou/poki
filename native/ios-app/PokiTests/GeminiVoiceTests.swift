@@ -2691,15 +2691,58 @@ final class GeminiVoiceTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode([CustomProvider].self, from: restored).first?.liveVoice, true)
     }
 
+    private func requireEmptyScreenshotKeys(service: String) throws {
+        for provider in [ModelProvider.gemini, .openai] {
+            let existing = try Keychain.read("model-key.\(provider.rawValue)", service: service)
+            try XCTSkipUnless(existing == nil, "Screenshot fixtures require unconfigured Gemini and OpenAI keys.")
+        }
+    }
+
+    private func installScreenshotKey(_ provider: ModelProvider, service: String) throws -> () -> Void {
+        let account = "model-key.\(provider.rawValue)"
+        let marker = "test-\(provider.rawValue)-fixture"
+        // The key-help captures suspend before the fixture writes either key.
+        try XCTSkipUnless(try Keychain.read(account, service: service) == nil, "A key appeared during capture.")
+        try ModelKeys.save(marker, for: provider, service: service)
+        return {
+            do {
+                if try Keychain.read(account, service: service) == Data(marker.utf8) {
+                    try Keychain.remove(account, service: service)
+                }
+            } catch {
+                XCTFail("Could not clean up the screenshot key for \(provider.rawValue)")
+            }
+        }
+    }
+
+    func testGeminiScreenshotsLeaveExistingKeyDataUntouched() throws {
+        let service = storage.keychainService
+        try requireEmptyScreenshotKeys(service: service)
+        for provider in [ModelProvider.gemini, .openai] {
+            let account = "model-key.\(provider.rawValue)"
+            let marker = Data([0xff, 0xfe])
+            try Keychain.write(marker, account: account, service: service)
+            do {
+                try requireEmptyScreenshotKeys(service: service)
+                XCTFail("Expected the screenshot fixture to skip a populated account")
+            } catch is XCTSkip {}
+            XCTAssertTrue(try Keychain.read(account, service: service) == marker)
+            try Keychain.remove(account, service: service)
+
+            let cleanup = try installScreenshotKey(provider, service: service)
+            try Keychain.write(marker, account: account, service: service)
+            cleanup()
+            XCTAssertTrue(try Keychain.read(account, service: service) == marker)
+            try Keychain.remove(account, service: service)
+        }
+    }
+
     func testGeminiLiveVoiceSettingsScreenshots() async throws {
+        try requireEmptyScreenshotKeys(service: ModelKeys.defaultService)
         let restoreDefaults = prepareScreenshotDefaults(in: .live)
-        let savedGeminiKey = ModelKeys.key(.gemini)
-        let savedOpenAIKey = ModelKeys.key(.openai)
         let savedLanguage = AppLocalization.shared.preference
         defer {
             AppLocalization.shared.preference = savedLanguage
-            if let savedGeminiKey { try? ModelKeys.save(savedGeminiKey, for: .gemini) } else { ModelKeys.remove(.gemini) }
-            if let savedOpenAIKey { try? ModelKeys.save(savedOpenAIKey, for: .openai) } else { ModelKeys.remove(.openai) }
             restoreDefaults()
             ModelKeys.saved += 1
         }
@@ -2724,14 +2767,15 @@ final class GeminiVoiceTests: XCTestCase {
         }
 
         // Capture KeyEntry help before a key is saved so the free-tier & Pro/Ultra credit guidance is visible.
-        ModelKeys.remove(.gemini)
         for lang in ["zh-Hans", "en"] {
             AppLocalization.shared.preference = lang
             try await capture("gemini-key-help-\(lang)", view: KeyEntry(provider: .gemini))
         }
 
-        try ModelKeys.save("test-gemini-fixture", for: .gemini)
-        try ModelKeys.save("test-openai-fixture", for: .openai)
+        let removeGemini = try installScreenshotKey(.gemini, service: ModelKeys.defaultService)
+        defer { removeGemini() }
+        let removeOpenAI = try installScreenshotKey(.openai, service: ModelKeys.defaultService)
+        defer { removeOpenAI() }
         let now = Date().timeIntervalSince1970
         UserDefaults.standard.set(["gemini-4-flash"], forKey: "models.listed.gemini")
         UserDefaults.standard.set([GeminiVoiceAdapter.defaultModel, GeminiVoiceAdapter.fallbackModel], forKey: "models.listed.voice.gemini")
