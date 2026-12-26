@@ -717,7 +717,7 @@ def record_from_bridge_report(
 
     calls = list(report.get("calls") or [])
     reply = str(report.get("reply") or "")
-    ok_flag = bool(report.get("ok"))
+    ok_flag = report.get("ok") is True
     raw_error = str(report.get("error") or "").strip()
     if log_parsed:
         raw_error = "; ".join(dict.fromkeys(filter(None, [raw_error, *log_parsed.get("observed_errors", [])])))
