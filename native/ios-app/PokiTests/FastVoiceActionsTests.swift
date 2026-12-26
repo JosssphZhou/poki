@@ -1124,12 +1124,12 @@ final class FastVoiceActionsTests: XCTestCase {
             thinkingLevel: .off,
             apiReasoning: nil
         )
-        var firstTapExecutedBeforeSecondChunk = false
-        var continuationBox: AsyncStream<FastVoiceStreamEvent>.Continuation?
-        var doCount = 0
+        let (stream, continuation) = AsyncStream<FastVoiceStreamEvent>.makeStream()
+        let firstInput = XCTestExpectation(description: "First tap before the second chunk")
+        var inputs: [JSON] = []
 
         let actions = FastVoiceActions(
-            tool: { name, _ in
+            tool: { name, args in
                 if name == "look" {
                     return PokiCore.ToolAnswer(
                         text: "app: Calculator (com.apple.calculator)\n 14 Button \"5\" (150, 560)\n 16 Button \"Multiply\" (320, 480)",
@@ -1138,36 +1138,40 @@ final class FastVoiceActionsTests: XCTestCase {
                         readApp: "com.apple.calculator"
                     )
                 }
-                doCount += 1
-                if doCount == 1 {
-                    firstTapExecutedBeforeSecondChunk = true
-                    continuationBox?.yield(.textDelta("tap 16\ndone\n"))
-                    continuationBox?.yield(.done(.normal))
-                    continuationBox?.finish()
-                }
+                XCTAssertEqual(name, "do")
+                let batch = try? JSON.parse(args)["actions"]?.array
+                XCTAssertEqual(batch?.count, 1)
+                inputs.append(batch?.first ?? .null)
+                if inputs.count == 1 { firstInput.fulfill() }
                 return PokiCore.ToolAnswer(
                     text: "app: Calculator (com.apple.calculator)\ndid: tap\nstream_step: same_screen_dispatched",
                     jpeg: nil,
                     isError: false,
                     readApp: "com.apple.calculator",
                     actionFinishedAt: Date(),
-                    actionFinishedUptime: 10.0 + Double(doCount) * 0.1
+                    actionFinishedUptime: 10.0 + Double(inputs.count) * 0.1
                 )
             },
             resolveModel: { stubSelection },
-            streamTurn: { _, _, _, _ in
-                AsyncStream { continuation in
-                    continuationBox = continuation
-                    // Only emit the first complete line; keep stream open until tap 1 runs.
-                    continuation.yield(.textDelta("tap 14\n"))
-                }
-            }
+            streamTurn: { _, _, _, _ in stream }
         )
 
-        let outcome = await actions.run("按五和乘") { _ in }
+        let run = Task { await actions.run("按五和乘") { _ in } }
+        continuation.yield(.textDelta("tap 14\n"))
+        guard await XCTWaiter.fulfillment(of: [firstInput], timeout: 3) == .completed else {
+            run.cancel()
+            actions.cancel()
+            continuation.finish()
+            return XCTFail("No input arrived before the second chunk")
+        }
+        XCTAssertEqual(inputs, [["tap": 14]])
+        continuation.yield(.textDelta("tap 16\ndone\n"))
+        continuation.yield(.done(.normal))
+        continuation.finish()
+
+        let outcome = await run.value
         XCTAssertEqual(outcome, .dispatched)
-        XCTAssertTrue(firstTapExecutedBeforeSecondChunk, "First complete action line must execute immediately without waiting for the rest of the stream")
-        XCTAssertEqual(doCount, 2)
+        XCTAssertEqual(inputs, [["tap": 14], ["tap": 16]])
     }
 
     @MainActor
