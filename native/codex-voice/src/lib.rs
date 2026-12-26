@@ -510,6 +510,9 @@ fn backend_diagnostic_notification(method: &str, value: &Value) -> Option<Value>
                 "code": code,
             });
             if let Some(obj) = params.as_object_mut() {
+                if let Some(turn_id) = value.pointer("/params/turnId").and_then(Value::as_str) {
+                    obj.insert("turnId".into(), json!(turn_id));
+                }
                 if let Some(http_status) = http_status {
                     obj.insert("httpStatusCode".into(), json!(http_status));
                 }
@@ -1436,6 +1439,7 @@ request_max_retries = 0
             "params": {
                 "threadId": "thr_1",
                 "willRetry": true,
+                "turnId": "turn_1",
                 "error": {
                     "message": "Reconnecting... 2/5",
                     "codexErrorInfo": {
@@ -1448,6 +1452,7 @@ request_max_retries = 0
         let summary = backend_diagnostic_notification("error", &tls_error)
             .expect("error summary");
         assert_eq!(summary["method"], "poki/backend/error");
+        assert_eq!(summary["params"]["turnId"], "turn_1");
         assert_eq!(summary["params"]["code"], "responseStreamDisconnected");
         assert_eq!(summary["params"]["httpStatusCode"], 502);
         let diagnostic = summary["params"]["diagnostic"]
