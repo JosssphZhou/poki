@@ -208,7 +208,8 @@ async fn serve_with_overrides(
 
     loop {
         tokio::select! {
-            Some(message) = incoming.recv() => {
+            message = incoming.recv() => {
+                let Some(message) = message else { break };
                 let Some(id) = message.get("id").cloned() else { continue; };
                 if let Some(result) = message.get("result") {
                     if let Ok(id) = serde_json::from_value::<RequestId>(id) {
@@ -1504,6 +1505,16 @@ request_max_retries = 0
         );
     }
 
+    async fn expect_shutdown(mut task: tokio::task::JoinHandle<anyhow::Result<()>>) {
+        // Allow for the 35s shutdown acknowledgement and 5s worker join.
+        let Ok(result) = tokio::time::timeout(Duration::from_secs(45), &mut task).await else {
+            task.abort();
+            let _ = task.await;
+            panic!("server did not stop after the request channel closed");
+        };
+        result.expect("server task").expect("server shutdown");
+    }
+
     #[test]
     fn account_reload_recovers_chatgpt_account_after_empty_startup() {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1641,7 +1652,7 @@ request_max_retries = 0
             );
 
             drop(req_tx);
-            let _ = tokio::time::timeout(Duration::from_secs(10), server_task).await;
+            expect_shutdown(server_task).await;
             let _ = std::fs::remove_dir_all(&home);
         });
         runtime.block_on(handle).expect("test task");
@@ -1817,7 +1828,7 @@ request_max_retries = 0
             );
 
             drop(req_tx);
-            let _ = tokio::time::timeout(Duration::from_secs(10), server_task).await;
+            expect_shutdown(server_task).await;
             let _ = std::fs::remove_dir_all(&home);
         });
         runtime.block_on(handle).expect("test task");
