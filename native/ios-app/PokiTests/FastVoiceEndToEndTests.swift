@@ -123,6 +123,28 @@ private final class E2ESystemRecognizer: FastVoiceSystemRecognizerTransport {
 }
 
 final class FastVoiceEndToEndTests: XCTestCase {
+
+    private struct MissingEvent: LocalizedError, Equatable {
+        let index: Int
+        let count: Int
+        var errorDescription: String? { "Expected voice event at index \(index), received \(count) events" }
+    }
+
+    private func requiredEvent<T>(_ events: [T], at index: Int) throws -> T {
+        guard events.indices.contains(index) else { throw MissingEvent(index: index, count: events.count) }
+        return events[index]
+    }
+
+    func testMissingVoiceEventsStopTheScenarioBeforeIndexing() throws {
+        for index in 0...2 {
+            let events = Array(0..<index)
+            XCTAssertThrowsError(try requiredEvent(events, at: index)) {
+                XCTAssertEqual($0 as? MissingEvent, MissingEvent(index: index, count: events.count))
+            }
+            XCTAssertEqual(try requiredEvent(events + [index], at: index), index)
+        }
+    }
+
     @MainActor
     func testFastVoiceSettingsDefaultDisabledKeychainIsolatedAndNeverStoredInUserDefaults() throws {
         let storage = try IsolatedTestStorage(prefix: "fast-voice-settings")
@@ -544,6 +566,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
             }
         )
 
+        defer { if voice.isOn { voice.stop() } }
         let started = await voice.start(microphone: true)
         XCTAssertNotNil(started)
         let firstTransport = try XCTUnwrap(bailianTransports.first)
@@ -589,7 +612,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
         XCTAssertTrue(voice.lines.isEmpty, "Fast Voice must stay silent with zero TTS summary")
 
         // Second turn over the new Bailian session works without re-waking, and manual stop closes cleanly.
-        let secondTransport = bailianTransports[1]
+        let secondTransport = try requiredEvent(bailianTransports, at: 1)
         let secondTaskID = try XCTUnwrap(secondTransport.capturedTaskID)
         XCTAssertNotEqual(secondTaskID, taskID)
         secondTransport.push(BailianStreamingFixtures.taskStarted(taskID: secondTaskID))
@@ -1353,6 +1376,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
         recognizer.suspendStart = false
         recognizer.releaseStart()
         _ = await startTask.value
+        defer { if voice.isOn { voice.stop() } }
         XCTAssertEqual(voice.fastVoiceStatus, .listening)
 
         // Streaming app-launch partials must not trigger any irrelevant look call.
@@ -1367,8 +1391,9 @@ final class FastVoiceEndToEndTests: XCTestCase {
             await Task.yield()
         }
         XCTAssertEqual(toolLog.map(\.name), ["do"])
-        XCTAssertTrue(toolLog[0].args.contains(#""bundle":"com.apple.calculator""#), toolLog[0].args)
-        XCTAssertTrue(toolLog[0].args.contains(#""fast_voice_dispatch_only":true"#), toolLog[0].args)
+        let launch = try requiredEvent(toolLog, at: 0)
+        XCTAssertTrue(launch.args.contains(#""bundle":"com.apple.calculator""#), launch.args)
+        XCTAssertTrue(launch.args.contains(#""fast_voice_dispatch_only":true"#), launch.args)
         XCTAssertEqual(voice.lastEndpointToFirstActionMS, 140)
         XCTAssertTrue(voice.isOn)
         XCTAssertEqual(voice.fastVoiceStatus, .listening)
@@ -2376,10 +2401,11 @@ final class FastVoiceEndToEndTests: XCTestCase {
         XCTAssertTrue(sessionAdapter.active)
         XCTAssertTrue(engineAdapter.running)
         XCTAssertEqual(micHoldTransitions, [true])
-        XCTAssertEqual(recognizers[0].appendedChunks, [livePCM1])
+        let firstRecognizer = try requiredEvent(recognizers, at: 0)
+        XCTAssertEqual(firstRecognizer.appendedChunks, [livePCM1])
 
         // Turn 1: open Calculator via direct fast path -> must stay in continuous listening standby.
-        recognizers[0].emit("打开计算器", isFinal: true)
+        firstRecognizer.emit("打开计算器", isFinal: true)
         await waitForCondition {
             toolCalls.count == 1 && recognizers.count == 2 && voice.fastVoiceStatus == .listening && activity.state.voice == .listening
         }
@@ -2394,14 +2420,16 @@ final class FastVoiceEndToEndTests: XCTestCase {
         XCTAssertTrue(engineAdapter.running)
         XCTAssertEqual(sessionAdapter.deactivateCount, 0)
         XCTAssertEqual(micHoldTransitions, [true])
-        XCTAssertTrue(recognizers[0].cancelled)
-        XCTAssertFalse(recognizers[1].cancelled)
+        XCTAssertTrue(firstRecognizer.cancelled)
+        let secondRecognizer = try requiredEvent(recognizers, at: 1)
+        XCTAssertFalse(secondRecognizer.cancelled)
         XCTAssertEqual(toolCalls.count, 1)
-        XCTAssertTrue(toolCalls[0].args.contains(#""bundle":"com.apple.calculator""#))
+        let firstCall = try requiredEvent(toolCalls, at: 0)
+        XCTAssertTrue(firstCall.args.contains(#""bundle":"com.apple.calculator""#))
 
         // Late duplicate final and late error from Turn 1's retired recognizer must never replay Turn 1 or stop the session.
-        recognizers[0].emit("打开计算器", isFinal: true)
-        recognizers[0].emitError(URLError(.networkConnectionLost))
+        firstRecognizer.emit("打开计算器", isFinal: true)
+        firstRecognizer.emitError(URLError(.networkConnectionLost))
         await Task.yield()
         await Task.yield()
         XCTAssertEqual(toolCalls.count, 1, "Retired Turn 1 recognizer must never replay the old utterance")
@@ -2411,13 +2439,13 @@ final class FastVoiceEndToEndTests: XCTestCase {
         // Fresh audio flows into Turn 2's active recognizer, never back into Turn 1's retired recognizer.
         let livePCM2 = Data([0x40, 0x06, 0x40, 0x06])
         engineAdapter.emitPCM?(livePCM2)
-        XCTAssertEqual(recognizers[0].appendedChunks, [livePCM1])
-        XCTAssertEqual(recognizers[1].appendedChunks, [livePCM2])
+        XCTAssertEqual(firstRecognizer.appendedChunks, [livePCM1])
+        XCTAssertEqual(secondRecognizer.appendedChunks, [livePCM2])
 
         // Turn 2: inside Calculator, speak directly without re-waking Poki.
-        recognizers[1].emit("算五", isFinal: false)
+        secondRecognizer.emit("算五", isFinal: false)
         await waitForCondition { toolCalls.contains(where: { $0.name == "look" }) }
-        recognizers[1].emit("算五乘五", isFinal: true)
+        secondRecognizer.emit("算五乘五", isFinal: true)
         await waitForCondition {
             toolCalls.filter { $0.name == "do" }.count == 5 && recognizers.count == 3 && voice.fastVoiceStatus == .listening
         }
@@ -2433,11 +2461,13 @@ final class FastVoiceEndToEndTests: XCTestCase {
         XCTAssertEqual(tapBatches, [[["tap": 15]], [["tap": 13]], [["tap": 15]], [["tap": 25]]],
                        "Dispatch exactly one captured key per step: 5, multiply, 5, equals")
         XCTAssertEqual(streamGoals.count, 1)
-        XCTAssertTrue(streamGoals[0].contains("算五乘五"))
+        let streamGoal = try requiredEvent(streamGoals, at: 0)
+        XCTAssertTrue(streamGoal.contains("算五乘五"))
         XCTAssertTrue(voice.isOn)
         XCTAssertTrue(sessionAdapter.active)
-        XCTAssertTrue(recognizers[1].cancelled)
-        XCTAssertFalse(recognizers[2].cancelled)
+        XCTAssertTrue(secondRecognizer.cancelled)
+        let thirdRecognizer = try requiredEvent(recognizers, at: 2)
+        XCTAssertFalse(thirdRecognizer.cancelled)
 
         // Manual one-tap stop immediately halts transcription, releases mic, and ends the idle Live Activity.
         voice.stop()
@@ -2448,14 +2478,14 @@ final class FastVoiceEndToEndTests: XCTestCase {
         XCTAssertFalse(engineAdapter.running)
         XCTAssertEqual(sessionAdapter.deactivateCount, 1)
         XCTAssertEqual(micHoldTransitions, [true, false])
-        XCTAssertTrue(recognizers[2].cancelled)
+        XCTAssertTrue(thirdRecognizer.cancelled)
         await waitForCondition { !activity.isRunning && activity.state.voice == nil }
         XCTAssertFalse(activity.isRunning)
         XCTAssertNil(activity.state.voice)
         withExtendedLifetime(talk) {}
 
         // Late callback after manual stop must do nothing.
-        recognizers[2].emit("打开设置", isFinal: true)
+        thirdRecognizer.emit("打开设置", isFinal: true)
         await Task.yield()
         XCTAssertEqual(toolCalls.filter { $0.name == "do" }.count, 5)
         XCTAssertFalse(voice.isOn)
@@ -2899,10 +2929,13 @@ final class FastVoiceEndToEndTests: XCTestCase {
             )
 
             _ = await voice.start(microphone: true)
-            recognizers[0].emit("打开计算器", isFinal: true)
+            defer { if voice.isOn { voice.stop() } }
+            let firstRecognizer = try requiredEvent(recognizers, at: 0)
+            firstRecognizer.emit("打开计算器", isFinal: true)
             await waitForCondition { recognizers.count == 2 && voice.fastVoiceStatus == .listening }
             XCTAssertTrue(sessionAdapter.active)
-            XCTAssertFalse(recognizers[1].cancelled)
+            let secondRecognizer = try requiredEvent(recognizers, at: 1)
+            XCTAssertFalse(secondRecognizer.cancelled)
 
             center.post(
                 name: AVAudioSession.silenceSecondaryAudioHintNotification,
@@ -2916,7 +2949,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
 
             XCTAssertFalse(voice.isOn)
             XCTAssertFalse(sessionAdapter.active)
-            XCTAssertTrue(recognizers[1].cancelled)
+            XCTAssertTrue(secondRecognizer.cancelled)
 
             // Secondary audio hint .end must never reclaim the microphone.
             center.post(
@@ -2990,8 +3023,10 @@ final class FastVoiceEndToEndTests: XCTestCase {
         )
 
         _ = await voice.start(microphone: true)
+        defer { if voice.isOn { voice.stop() } }
         XCTAssertEqual(recognizers.count, 1)
-        recognizers[0].emit("打开计算器", isFinal: true)
+        let firstRecognizer = try requiredEvent(recognizers, at: 0)
+        firstRecognizer.emit("打开计算器", isFinal: true)
         await waitForCondition { recognizers.count == 2 && recognizers[1].isStartSuspended }
         XCTAssertTrue(session1Audio.active)
 
@@ -2999,23 +3034,26 @@ final class FastVoiceEndToEndTests: XCTestCase {
         voice.stop()
         XCTAssertFalse(voice.isOn)
         XCTAssertFalse(session1Audio.active)
-        XCTAssertTrue(recognizers[1].cancelled)
+        let secondRecognizer = try requiredEvent(recognizers, at: 1)
+        defer { secondRecognizer.failStart(CancellationError()) }
+        XCTAssertTrue(secondRecognizer.cancelled)
 
         // Start a fresh Session #2 before the retired Turn 2 handshake finishes late.
         let secondSession = await voice.start(microphone: true)
         XCTAssertNotNil(secondSession)
         XCTAssertEqual(recognizers.count, 3)
         XCTAssertTrue(session2Audio.active)
-        XCTAssertFalse(recognizers[2].cancelled)
+        let thirdRecognizer = try requiredEvent(recognizers, at: 2)
+        XCTAssertFalse(thirdRecognizer.cancelled)
 
         // Releasing or failing Session #1's retired Turn 2 start must not disturb Session #2.
-        recognizers[1].failStart(URLError(.timedOut))
+        secondRecognizer.failStart(URLError(.timedOut))
         await Task.yield()
         await Task.yield()
         XCTAssertTrue(voice.isOn)
         XCTAssertEqual(voice.fastVoiceStatus, .listening)
         XCTAssertTrue(session2Audio.active)
-        XCTAssertFalse(recognizers[2].cancelled)
+        XCTAssertFalse(thirdRecognizer.cancelled)
 
         voice.stop()
         XCTAssertFalse(voice.isOn)
@@ -3224,9 +3262,11 @@ final class FastVoiceEndToEndTests: XCTestCase {
             )
 
             let started = await voice.start(microphone: true)
+            defer { if voice.isOn { voice.stop() } }
             XCTAssertNotNil(started)
             let capture = VoiceLogCapture("fast-wechat-config-change")
-            recognizers[0].emit("打开微信", isFinal: true)
+            let firstRecognizer = try requiredEvent(recognizers, at: 0)
+            firstRecognizer.emit("打开微信", isFinal: true)
             await waitForCondition { tapGate != nil }
             let gate = try XCTUnwrap(tapGate)
             let opCancel = try XCTUnwrap(tapCancel)
@@ -3386,11 +3426,13 @@ final class FastVoiceEndToEndTests: XCTestCase {
 
         let capture = VoiceLogCapture("fast-private-diag")
         let started = await voice.start(microphone: true)
+        defer { if voice.isOn { voice.stop() } }
         XCTAssertNotNil(started)
         await waitForCondition { gatedTransports.count == 1 }
 
         // Turn 1 final with leading-launch split ("打开计算器算五乘五" -> remainingGoal "算五乘五").
-        gatedTransports[0].push(#"{"tokens":[{"text":"打开计算器算五乘五","is_final":true},{"text":"<end>","is_final":true}]}"#)
+        let firstTransport = try requiredEvent(gatedTransports, at: 0)
+        firstTransport.push(#"{"tokens":[{"text":"打开计算器算五乘五","is_final":true},{"text":"<end>","is_final":true}]}"#)
         await waitForCondition { actionGate != nil }
 
         await waitForCondition { secondConnectGate != nil && gatedTransports.count == 2 }
@@ -3414,8 +3456,9 @@ final class FastVoiceEndToEndTests: XCTestCase {
 
         secondConnectGate?.resume()
         secondConnectGate = nil
-        await waitForCondition { gatedTransports[1].sentBinaries.reduce(Data(), +).count >= duringAction.count + preConnectFrame.count }
-        XCTAssertEqual(gatedTransports[1].sentBinaries.reduce(Data(), +), duringAction + preConnectFrame)
+        let secondTransport = try requiredEvent(gatedTransports, at: 1)
+        await waitForCondition { secondTransport.sentBinaries.reduce(Data(), +).count >= duringAction.count + preConnectFrame.count }
+        XCTAssertEqual(secondTransport.sentBinaries.reduce(Data(), +), duringAction + preConnectFrame)
 
         // Verify local-only private turn diagnostic log file exists, correlates Turn 1 raw STT vs model goal,
         // excludes iCloud backup, and leaks nothing into AppLog or DebugBundle.
@@ -3538,19 +3581,21 @@ final class FastVoiceEndToEndTests: XCTestCase {
 
         let capture = VoiceLogCapture("fast-live-caption-partials")
         let started = await voice.start(microphone: true)
+        defer { if voice.isOn { voice.stop() } }
         XCTAssertNotNil(started)
         await waitForCondition { transports.count == 1 }
         XCTAssertNil(voice.fastVoiceLiveCaption)
 
         // Partial updates drive the foreground one-line live caption without pushing text to Lock Screen Live Activity.
-        transports[0].push(#"{"tokens":[{"text":"打开","is_final":true}]}"#)
+        let firstTransport = try requiredEvent(transports, at: 0)
+        firstTransport.push(#"{"tokens":[{"text":"打开","is_final":true}]}"#)
         await waitForCondition { voice.fastVoiceLiveCaption == "打开" }
         XCTAssertEqual(TalkActivity.state(of: voice), .listening)
 
-        transports[0].push(#"{"tokens":[{"text":"小","is_final":false}]}"#)
+        firstTransport.push(#"{"tokens":[{"text":"小","is_final":false}]}"#)
         await waitForCondition { voice.fastVoiceLiveCaption == "打开小" }
 
-        transports[0].push(#"{"tokens":[{"text":"小红书","is_final":true},{"text":"<end>","is_final":true}]}"#)
+        firstTransport.push(#"{"tokens":[{"text":"小红书","is_final":true},{"text":"<end>","is_final":true}]}"#)
         await waitForCondition { launchGate != nil }
         XCTAssertEqual(voice.fastVoiceLiveCaption, "打开小红书")
         XCTAssertEqual(TalkActivity.state(of: voice), .working)
@@ -3584,7 +3629,8 @@ final class FastVoiceEndToEndTests: XCTestCase {
         XCTAssertNil(voice.fastVoiceLiveCaption, "Caption must clear when resuming standby listening for next turn")
 
         // Verify a partial emitted in Turn 2 clears immediately when session ends.
-        transports[1].push(#"{"tokens":[{"text":"大众点评","is_final":false}]}"#)
+        let secondTransport = try requiredEvent(transports, at: 1)
+        secondTransport.push(#"{"tokens":[{"text":"大众点评","is_final":false}]}"#)
         await waitForCondition { voice.fastVoiceLiveCaption == "大众点评" }
         voice.stop()
         XCTAssertNil(voice.fastVoiceLiveCaption, "Caption must clear when Fast Voice ends")
