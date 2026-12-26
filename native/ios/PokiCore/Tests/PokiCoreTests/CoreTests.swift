@@ -706,17 +706,17 @@ final class ApprovalTests: XCTestCase {
         }
     }
 
-    func testADeletionWaitsForTheOwnerAndSendsNothing() async {
+    func testADeletionWaitsForTheOwnerAndSendsNothing() async throws {
         let (core, wda, _) = makeCore(screenWithDelete())
         _ = await core.call("look", [:])
         let result = await core.call("do", ["actions": [["tap": 1]]])
         XCTAssertTrue(result.isError)
         XCTAssertTrue(result.text.contains("approval_required"), result.text)
         XCTAssertTrue(wda.bodies("POST /wda/tap").isEmpty)
-        let pending = core.pendingApproval
-        XCTAssertEqual(pending?.reason, "deleting (\"delete\")")
+        let pending = try XCTUnwrap(core.pendingApproval)
+        XCTAssertEqual(pending.reason, "deleting (\"delete\")")
         // Approved on the phone: the same actions sent again run once.
-        core.resolveApproval(id: pending!.id, approved: true)
+        core.resolveApproval(id: pending.id, approved: true)
         let again = await core.call("do", ["actions": [["tap": 1]]])
         XCTAssertFalse(again.isError, again.text)
         XCTAssertTrue(again.text.contains("approved on the phone"), again.text)
@@ -801,12 +801,12 @@ final class ApprovalTests: XCTestCase {
 
     /// A phone connected to a relay that gives up on a request `reqTimeoutMs` after it arrives, with a
     /// `do` that taps the Delete button sent through it.
-    private func relayedDelete(_ core: PokiCore, reqTimeoutMs: Int) async -> FakeSocket {
+    private func relayedDelete(_ core: PokiCore, reqTimeoutMs: Int) async throws -> FakeSocket {
         let sockets = FakeSockets()
         core.start(relay: testRelay, socketFactory: sockets)
         let connected = await eventually(3) { !sockets.sockets.value.isEmpty }
         XCTAssertTrue(connected)
-        let socket = sockets.sockets.value[0]
+        let socket = try XCTUnwrap(sockets.sockets.value.first)
         socket.push((["t": "challenge", "nonce": .string(Data(repeating: 1, count: 32).base64EncodedString())] as JSON).serialized())
         let shook = await eventually(3) { socket.sent.contains { $0.contains("\"t\":\"hello\"") } }
         XCTAssertTrue(shook)
@@ -829,11 +829,11 @@ final class ApprovalTests: XCTestCase {
     func testTheApprovalWaitEndsBeforeTheRelayGivesUp() async throws {
         let (core, wda, _) = makeCore(screenWithDelete()) { $0.approvalWait = 30 }
         _ = await core.call("look", [:])
-        let socket = await relayedDelete(core, reqTimeoutMs: 8000)
+        defer { core.stop() }
+        let socket = try await relayedDelete(core, reqTimeoutMs: 8000)
         let sent = Date()
         let answered = await eventually(8) { socket.sent.contains { $0.contains("\"t\":\"res\"") } }
         let took = Date().timeIntervalSince(sent)
-        core.stop()
         XCTAssertTrue(answered, "no answer before the relay's 8 s")
         XCTAssertLessThan(took, 7.5)
         XCTAssertGreaterThan(took, 1.5, "it held for the owner instead of failing at once")
@@ -850,11 +850,11 @@ final class ApprovalTests: XCTestCase {
         let (core, wda, _) = makeCore(screenWithDelete()) { $0.approvalWait = 30 }
         _ = await core.call("look", [:])
         approveAfter(3.5, core)
-        let socket = await relayedDelete(core, reqTimeoutMs: 9000)
+        defer { core.stop() }
+        let socket = try await relayedDelete(core, reqTimeoutMs: 9000)
         let sent = Date()
         let answered = await eventually(9) { socket.sent.contains { $0.contains("\"t\":\"res\"") } }
         let took = Date().timeIntervalSince(sent)
-        core.stop()
         XCTAssertTrue(answered)
         XCTAssertLessThan(took, 8)
         XCTAssertTrue(socket.sent.contains { $0.contains("approval_required") })
@@ -869,9 +869,9 @@ final class ApprovalTests: XCTestCase {
         let (core, wda, _) = makeCore(screenWithDelete()) { $0.approvalWait = 30 }
         _ = await core.call("look", [:])
         approveAfter(0.3, core)
-        let socket = await relayedDelete(core, reqTimeoutMs: 9000)
+        defer { core.stop() }
+        let socket = try await relayedDelete(core, reqTimeoutMs: 9000)
         let answered = await eventually(9) { socket.sent.contains { $0.contains("\"t\":\"res\"") } }
-        core.stop()
         XCTAssertTrue(answered)
         XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1)
         XCTAssertTrue(socket.sent.contains { $0.contains("approved on the phone") })
@@ -883,14 +883,14 @@ final class ApprovalTests: XCTestCase {
     func testACancelledCallDoesNotRunWhenTheOwnerApprovesLater() async throws {
         let (core, wda, _) = makeCore(screenWithDelete()) { $0.approvalWait = 30 }
         _ = await core.call("look", [:])
-        let socket = await relayedDelete(core, reqTimeoutMs: 60_000)
+        defer { core.stop() }
+        let socket = try await relayedDelete(core, reqTimeoutMs: 60_000)
         let asked = await eventually(3) { core.pendingApproval != nil }
         XCTAssertTrue(asked)
         socket.push((["t": "cancel", "id": "r1"] as JSON).serialized())
         try await Task.sleep(nanoseconds: 300_000_000)
-        core.resolveApproval(id: core.pendingApproval!.id, approved: true)
+        core.resolveApproval(id: try XCTUnwrap(core.pendingApproval).id, approved: true)
         try await Task.sleep(nanoseconds: 700_000_000)
-        core.stop()
         XCTAssertTrue(wda.bodies("POST /wda/tap").isEmpty, "the cancelled call ran its actions")
     }
 
@@ -909,11 +909,11 @@ final class ApprovalTests: XCTestCase {
         XCTAssertTrue(result.text.contains("Nothing was sent.\napp: "), result.text)
     }
 
-    func testOtherActionsWithdrawThePendingRequestSoTheAutomationCannotApproveIt() async {
+    func testOtherActionsWithdrawThePendingRequestSoTheAutomationCannotApproveIt() async throws {
         let (core, _, _) = makeCore(screenWithDelete())
         _ = await core.call("look", [:])
         _ = await core.call("do", ["actions": [["tap": 1]]])
-        let id = core.pendingApproval!.id
+        let id = try XCTUnwrap(core.pendingApproval).id
         _ = await core.call("do", ["actions": [["tap": 2]]])
         XCTAssertNil(core.pendingApproval)
         core.resolveApproval(id: id, approved: true)  // a press that arrives late does nothing
@@ -1018,20 +1018,22 @@ final class ApprovalTests: XCTestCase {
     }
 
     /// The Voice tab's "tap Send" goes through the Mac, not `do`; it is held by the same rules and the same approval.
-    func testAVoiceTapOnSendInMessagesWaitsForTheOwner() async {
+    func testAVoiceTapOnSendInMessagesWaitsForTheOwner() async throws {
         let (core, _, _) = makeCore()
         let unanswered = await core.clearTap(on: "Send", inApp: "com.apple.MobileSMS", named: "Messages", waiting: 0.2)
         XCTAssertEqual(unanswered, .unanswered("sending a message (\"send\")"))
         XCTAssertFalse(unanswered.mayTap)
         XCTAssertNil(core.pendingApproval, "a request nobody answered is withdrawn")
 
-        Task {
+        let responder = Task {
             _ = await eventually { core.pendingApproval != nil }
-            XCTAssertEqual(core.pendingApproval?.summary, "Tap “Send”")
-            XCTAssertEqual(core.pendingApproval?.app, "Messages")
-            core.resolveApproval(id: core.pendingApproval!.id, approved: true)
+            let pending = try XCTUnwrap(core.pendingApproval)
+            XCTAssertEqual(pending.summary, "Tap “Send”")
+            XCTAssertEqual(pending.app, "Messages")
+            core.resolveApproval(id: pending.id, approved: true)
         }
         let approved = await core.clearTap(on: "Send", inApp: "com.apple.MobileSMS", named: "Messages", waiting: 2)
+        try await responder.value
         XCTAssertTrue(approved.mayTap, "\(approved)")
 
         let settings = await core.clearTap(on: "Display & Brightness", inApp: "com.apple.Preferences", named: "Settings", waiting: 2)
@@ -1411,14 +1413,15 @@ final class ApprovalTests: XCTestCase {
         XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, result.text)
     }
 
-    func testPasswordsNeedApproval() async {
+    func testPasswordsNeedApproval() async throws {
         let wda = FakeWDA()
         wda.source([("TextField", "Email"), ("SecureTextField", "Password")])
         let (core, _, _) = makeCore(wda)
         _ = await core.call("look", [:])
         let typed = await core.call("do", ["actions": [["type": "hunter2", "ref": 2]]])
         XCTAssertTrue(typed.text.contains("password field"), typed.text)
-        XCTAssertFalse(core.pendingApproval!.summary.contains("hunter2"), "the summary hides the text")
+        let pending = try XCTUnwrap(core.pendingApproval)
+        XCTAssertFalse(pending.summary.contains("hunter2"), "the summary hides the text")
         let email = await core.call("do", ["actions": [["type": "a@b.c", "ref": 1]]])
         XCTAssertFalse(email.isError, email.text)
     }
