@@ -174,7 +174,14 @@ test('offline preflight rejects a cached launcher checkout that fails pinned-sou
 
 test('offline preflight validates the launcher repo even when called from a Git hook', t => {
   const { root, put, run } = fixture(t);
-  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  // Exercise fixture setup under a hook too. Neither init nor commit may target its caller.
+  const caller = join(root, 'caller');
+  mkdirSync(caller);
+  const hook = { GIT_DIR: join(caller, '.git'), GIT_WORK_TREE: caller, GIT_INDEX_FILE: join(caller, '.git/index') };
+  const env = { ...process.env, ...hook };
+  const localKeys = execFileSync('git', ['rev-parse', '--local-env-vars'], { cwd: root, encoding: 'utf8' });
+  for (const key of localKeys.trim().split(/\s+/)) delete env[key];
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
   const cache = '.deps/idevice-launcher';
   const cached = join(root, cache);
   put(cache + '/idevice/Cargo.toml', '[package]\nname = "idevice"\nversion = "1.0.0"\n');
@@ -185,6 +192,7 @@ test('offline preflight validates the launcher repo even when called from a Git 
     git(cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
       '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-qm', message);
   }
+  assert.equal(existsSync(hook.GIT_DIR), false, 'fixture Git commands touched the caller');
   put('bin/setup', `revision=${git(cached, 'rev-parse', 'HEAD')}\n`);
   put('native/patches/test.patch', 'diff --git a/pin-check.txt b/pin-check.txt\n--- a/pin-check.txt\n+++ b/pin-check.txt\n@@ -1 +1 @@\n-original\n+patched\n');
   copyFileSync(join(repo, 'native/launcher/fetch-idevice.sh'), join(root, 'native/launcher/fetch-idevice.sh'));
