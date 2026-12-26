@@ -596,6 +596,21 @@ final class GeminiVoiceTests: XCTestCase {
         XCTAssertTrue(events.contains("output_audio_buffer.cleared"))
     }
 
+    @discardableResult
+    private func checkLiveTools(
+        _ setup: [String: Any], cancelBehavior: String = "BLOCKING",
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws -> [[String: Any]] {
+        let tools = try XCTUnwrap(setup["tools"] as? [[String: Any]], file: file, line: line)
+        XCTAssertEqual(tools.count, 1, file: file, line: line)
+        let declarations = try XCTUnwrap(tools.first?["functionDeclarations"] as? [[String: Any]], file: file, line: line)
+        XCTAssertEqual(declarations.map { $0["name"] as? String }, ["delegate_phone_task", "cancel_current_task"],
+                       file: file, line: line)
+        XCTAssertEqual(declarations.map { $0["behavior"] as? String }, ["NON_BLOCKING", cancelBehavior],
+                       file: file, line: line)
+        return declarations
+    }
+
     func testGeminiDefaultSetupUsesGemini4LiveKoreVoiceAndOmitsThinkingConfig() async throws {
         XCTAssertEqual(
             LiveVoiceRoute.gemini.options.map(\.apiName),
@@ -622,13 +637,7 @@ final class GeminiVoiceTests: XCTestCase {
         let prebuilt = ((generationConfig["speechConfig"] as? [String: Any])?["voiceConfig"] as? [String: Any])?["prebuiltVoiceConfig"] as? [String: Any]
         XCTAssertEqual(prebuilt?["voiceName"] as? String, "Kore")
 
-        let declarations = try XCTUnwrap(((setup["tools"] as? [[String: Any]])?.first)?["functionDeclarations"] as? [[String: Any]])
-        XCTAssertEqual(declarations.map { $0["name"] as? String }, ["delegate_phone_task", "cancel_current_task"])
-        XCTAssertEqual(
-            declarations.map { $0["behavior"] as? String },
-            ["NON_BLOCKING", "BLOCKING"],
-            "fast MINIMAL default must declare explicit behavior on every dual-layer tool"
-        )
+        let declarations = try checkLiveTools(setup)
         XCTAssertTrue(declarations.allSatisfy { $0["parametersJsonSchema"] != nil })
         for declaration in declarations {
             let schema = try XCTUnwrap(declaration["parametersJsonSchema"] as? [String: Any])
@@ -655,8 +664,7 @@ final class GeminiVoiceTests: XCTestCase {
         let setup = try XCTUnwrap(adapter.setupPayload()["setup"] as? [String: Any])
         let generationConfig = try XCTUnwrap(setup["generationConfig"] as? [String: Any])
         XCTAssertEqual((generationConfig["thinkingConfig"] as? [String: Any])?["thinkingLevel"] as? String, "MEDIUM")
-        let declarations = try XCTUnwrap(((setup["tools"] as? [[String: Any]])?.first)?["functionDeclarations"] as? [[String: Any]])
-        XCTAssertTrue(declarations.allSatisfy { $0["behavior"] as? String == "NON_BLOCKING" })
+        try checkLiveTools(setup, cancelBehavior: "NON_BLOCKING")
 
         var events: [String] = []
         let controls = VoiceSocketControls(playPCM16LE: { _ in }, clearPlayback: {}, emitEvent: { events.append($0["type"] as? String ?? "") })
@@ -1843,12 +1851,7 @@ final class GeminiVoiceTests: XCTestCase {
 
         let adapter = VoiceDirect.geminiAdapter(in: storage)
         let setup = try XCTUnwrap(adapter.setupPayload()["setup"] as? [String: Any])
-        let declarations = try XCTUnwrap(((setup["tools"] as? [[String: Any]])?.first)?["functionDeclarations"] as? [[String: Any]])
-        XCTAssertEqual(
-            declarations.compactMap { $0["name"] as? String },
-            ["delegate_phone_task", "cancel_current_task"],
-            "Gemini Live frontend must expose only delegate_phone_task and cancel_current_task"
-        )
+        try checkLiveTools(setup)
 
         let time = FakeTime()
         let screenshot = makeLargeJPEG(minBytes: 55_000)
@@ -2098,13 +2101,7 @@ final class GeminiVoiceTests: XCTestCase {
         XCTAssertEqual(vad["silenceDurationMs"] as? Int, 500)
 
         // 2. Explicit behavior on every declared tool (never omitted in MINIMAL mode).
-        let declarations = try XCTUnwrap(((setup["tools"] as? [[String: Any]])?.first)?["functionDeclarations"] as? [[String: Any]])
-        let behaviorByName = Dictionary(uniqueKeysWithValues: declarations.compactMap { decl -> (String, String)? in
-            guard let name = decl["name"] as? String, let behavior = decl["behavior"] as? String else { return nil }
-            return (name, behavior)
-        })
-        XCTAssertEqual(behaviorByName["delegate_phone_task"], "NON_BLOCKING")
-        XCTAssertEqual(behaviorByName["cancel_current_task"], "BLOCKING")
+        try checkLiveTools(setup)
 
         // 3. Explicit scheduling on NON_BLOCKING toolResponse (omitted on BLOCKING tools).
         var clearCount = 0
