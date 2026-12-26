@@ -143,6 +143,36 @@ final class LocalModelErrorDiagnosticTests: XCTestCase {
                 XCTAssertEqual((caught as NSError).domain, (error as NSError).domain)
                 XCTAssertEqual((caught as NSError).code, (error as NSError).code)
             }
+            client.recordFallbackModelError("Cancelled before headers")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: LocalModelErrorDiagnosticLog.fileURL(in: storage).path))
+        }
+    }
+
+    func testCancelledSuccessfulStreamPropagatesWithoutLoggingOrFallback() async throws {
+        let isolated = try IsolatedTestStorage(prefix: "poki-model-stream-cancel")
+        defer { try? isolated.tearDown() }
+        let storage = isolated.storage
+        for error in [CancellationError() as any Error, URLError(.cancelled)] {
+            let client = LocalModelDiagnosticHTTPClient(
+                flow: "chat", provider: "fixture", model: "fixture", apiKey: nil, storage: storage,
+                underlying: StubHTTPClient { _, _ in
+                    ProviderHTTPResponse(statusCode: 200, headers: [:], body: AsyncThrowingStream { body in
+                        body.yield(Data([1]))
+                        body.finish(throwing: error)
+                    })
+                }
+            )
+            let response = try await client.send(URLRequest(url: URL(string: "https://example.invalid")!))
+            var received = Data()
+            do {
+                for try await chunk in response.body { received.append(chunk) }
+                XCTFail("Expected cancellation")
+            } catch let caught {
+                XCTAssertEqual((caught as NSError).domain, (error as NSError).domain)
+                XCTAssertEqual((caught as NSError).code, (error as NSError).code)
+            }
+            XCTAssertEqual(received, Data([1]))
+            client.recordFallbackModelError("Cancelled during streaming")
             XCTAssertFalse(FileManager.default.fileExists(atPath: LocalModelErrorDiagnosticLog.fileURL(in: storage).path))
         }
     }
