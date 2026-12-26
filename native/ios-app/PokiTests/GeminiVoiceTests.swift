@@ -455,6 +455,59 @@ private final class LocalFixtureVoiceExecutor: VoiceTaskExecuting {
 
 @MainActor
 final class GeminiVoiceTests: XCTestCase {
+    /// Observe the actual suspension so a missing tool fails instead of leaving a waiter stranded.
+    @MainActor
+    private final class DelegationGate {
+        enum Failure: LocalizedError {
+            case delegationDidNotPause
+            var errorDescription: String? { "Timed out waiting for the delegated tool to pause" }
+        }
+
+        private var pending: CheckedContinuation<Void, Never>?
+        private var released = false
+
+        func pause() async {
+            guard !released else { return }
+            guard pending == nil else { return XCTFail("Duplicate delegation pause") }
+            await withCheckedContinuation { pending = $0 }
+        }
+
+        func waitForPause(timeout: Duration = .seconds(5)) async throws {
+            let deadline = ContinuousClock.now + timeout
+            while pending == nil {
+                guard ContinuousClock.now < deadline else { throw Failure.delegationDidNotPause }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+
+        @discardableResult
+        func release() -> Bool {
+            released = true
+            let waiter = pending
+            pending = nil
+            waiter?.resume()
+            return waiter != nil
+        }
+    }
+
+    func testDelegationGateTimesOutAndAllowsLateEntryAfterCleanup() async throws {
+        let gate = DelegationGate()
+        do {
+            try await gate.waitForPause(timeout: .zero)
+            XCTFail("Missing delegation should time out")
+        } catch DelegationGate.Failure.delegationDidNotPause {
+            // Expected when the executor never calls the tool.
+        }
+        XCTAssertFalse(gate.release())
+        let returned = expectation(description: "Late delegation returns without suspending")
+        Task { @MainActor in
+            await gate.pause()
+            returned.fulfill()
+        }
+        await fulfillment(of: [returned], timeout: 1)
+        XCTAssertFalse(gate.release())
+    }
+
     func testRevokedGeminiResumptionCannotReconnectWithAnOlderHandle() throws {
         let adapter = GeminiVoiceAdapter(model: GeminiVoiceAdapter.defaultModel, instructions: "Test", tools: [])
         var reconnects = 0
@@ -722,8 +775,7 @@ final class GeminiVoiceTests: XCTestCase {
         var ranPhoneCalls: [String] = []
         var lookStep = 0
         var blockNextLook = false
-        var blockedLookStarted: CheckedContinuation<Void, Never>?
-        var releaseBlockedLook: CheckedContinuation<Void, Never>?
+        let blockedLook = DelegationGate()
         var activeLinkRef: AdapterHarnessConnection?
 
         let (voice, link) = try await geminiTalk(time: time, localExecutor: executor, phoneTool: { name, _, cancellation in
@@ -742,11 +794,7 @@ final class GeminiVoiceTests: XCTestCase {
                 }
                 if blockNextLook {
                     blockNextLook = false
-                    blockedLookStarted?.resume()
-                    blockedLookStarted = nil
-                    await withCheckedContinuation { continuation in
-                        releaseBlockedLook = continuation
-                    }
+                    await blockedLook.pause()
                     if cancellation?.isCancelled == true {
                         return ("The user cancelled the task. This step did not run.", true, nil)
                     }
@@ -763,8 +811,7 @@ final class GeminiVoiceTests: XCTestCase {
         })
         activeLinkRef = link
         defer {
-            releaseBlockedLook?.resume()
-            releaseBlockedLook = nil
+            blockedLook.release()
             voice.stop()
         }
 
@@ -890,11 +937,6 @@ final class GeminiVoiceTests: XCTestCase {
         blockNextLook = true
         let clearCountBeforeCancel = link.clearCount
         link.receiveServer(["serverContent": ["inputTranscription": ["text": "帮我打开微信"]]])
-        let startedTask = Task { @MainActor in
-            await withCheckedContinuation { continuation in
-                blockedLookStarted = continuation
-            }
-        }
         link.receiveServer([
             "toolCall": [
                 "functionCalls": [[
@@ -904,7 +946,7 @@ final class GeminiVoiceTests: XCTestCase {
                 ]],
             ],
         ])
-        await startedTask.value
+        try await blockedLook.waitForPause()
 
         link.receiveServer([
             "toolCall": [
@@ -915,8 +957,7 @@ final class GeminiVoiceTests: XCTestCase {
                 ]],
             ],
         ])
-        releaseBlockedLook?.resume()
-        releaseBlockedLook = nil
+        blockedLook.release()
         await time.settle()
 
         let cancelledCall = try XCTUnwrap(voice.calls.first { $0.id == "call-delegate-cancel" })
@@ -2199,28 +2240,17 @@ final class GeminiVoiceTests: XCTestCase {
         // 1. Synchronous BLOCKING cancel_current_task during an active delegation must not leave
         //    toolIsolation stuck in .blockingDropUntilToolResponse and swallow Gemini's spoken reply.
         let time = FakeTime()
-        var firstStarted: CheckedContinuation<Void, Never>?
-        var releaseFirst: CheckedContinuation<Void, Never>?
+        let first = DelegationGate()
         let executor = StubVoiceTaskExecutor { _, _ in
-            firstStarted?.resume()
-            firstStarted = nil
-            await withCheckedContinuation { continuation in
-                releaseFirst = continuation
-            }
+            await first.pause()
             return .cancelled
         }
         let (voice, link) = try await geminiTalk(time: time, localExecutor: executor)
         defer {
-            releaseFirst?.resume()
-            releaseFirst = nil
+            first.release()
             voice.stop()
         }
 
-        let startedTask = Task { @MainActor in
-            await withCheckedContinuation { continuation in
-                firstStarted = continuation
-            }
-        }
         link.receiveServer(["serverContent": ["inputTranscription": ["text": "帮我打开微信"]]])
         link.receiveServer([
             "toolCall": [
@@ -2231,7 +2261,7 @@ final class GeminiVoiceTests: XCTestCase {
                 ]],
             ],
         ])
-        await startedTask.value
+        try await first.waitForPause()
 
         let playedBeforeCancelReply = link.playedChunks.count
         link.receiveServer([
@@ -2243,8 +2273,7 @@ final class GeminiVoiceTests: XCTestCase {
                 ]],
             ],
         ])
-        releaseFirst?.resume()
-        releaseFirst = nil
+        first.release()
         await time.settle()
 
         let replyPCM = Data([0x41, 0x00, 0x42, 0x00]).base64EncodedString()
@@ -2290,19 +2319,9 @@ final class GeminiVoiceTests: XCTestCase {
         try CustomProviders.saveKey("fixture-key", for: customProviderID, storage: storage)
 
         let localExecutor = VoiceLocalExecutor(maxTurns: 6)
-        var run1LookEntered: CheckedContinuation<Void, Never>?
-        var releaseRun1Look: CheckedContinuation<Void, Never>?
+        let run1Look = DelegationGate()
         var run2ToolCalls: [String] = []
-        defer {
-            releaseRun1Look?.resume()
-            releaseRun1Look = nil
-        }
-
-        let run1Entered = Task { @MainActor in
-            await withCheckedContinuation { continuation in
-                run1LookEntered = continuation
-            }
-        }
+        defer { run1Look.release() }
         let run1Task = Task { @MainActor in
             await localExecutor.run(
                 goal: "Open WeChat",
@@ -2310,15 +2329,11 @@ final class GeminiVoiceTests: XCTestCase {
                 storage: storage,
                 macTools: .unpaired
             ) { _ in
-                run1LookEntered?.resume()
-                run1LookEntered = nil
-                await withCheckedContinuation { continuation in
-                    releaseRun1Look = continuation
-                }
+                await run1Look.pause()
                 return PokiCore.ToolAnswer(text: "Task stopped. Action not executed.", jpeg: nil, isError: true)
             }
         }
-        await run1Entered.value
+        try await run1Look.waitForPause()
 
         // Cancel Run 1 and immediately start Run 2 BEFORE Run 1 exits VoiceLocalExecutor.run.
         localExecutor.cancel()
@@ -2330,9 +2345,7 @@ final class GeminiVoiceTests: XCTestCase {
                 macTools: .unpaired
             ) { call in
                 run2ToolCalls.append(call.name)
-                if let pending = releaseRun1Look {
-                    releaseRun1Look = nil
-                    pending.resume()
+                if run1Look.release() {
                     _ = await run1Task.value
                 }
                 return PokiCore.ToolAnswer(
@@ -2344,10 +2357,7 @@ final class GeminiVoiceTests: XCTestCase {
             }
         }
         let run2Outcome = await run2Task.value
-        if let pending = releaseRun1Look {
-            releaseRun1Look = nil
-            pending.resume()
-        }
+        run1Look.release()
         let run1Outcome = await run1Task.value
         XCTAssertEqual(run1Outcome, .cancelled)
         XCTAssertEqual(run2ToolCalls, ["look", "look"], "Run 1 unwinding must not clear Run 2's tool perform handler")
@@ -2839,12 +2849,8 @@ final class GeminiVoiceTests: XCTestCase {
         }
         XCTAssertEqual(turn1, .completed("Opened Xiaohongshu feed."))
 
-        var enteredTurn2: CheckedContinuation<Void, Never>?
-        var releaseTurn2: CheckedContinuation<Void, Never>?
-        defer { releaseTurn2?.resume() }
-        let waitTurn2 = Task { @MainActor in
-            await withCheckedContinuation { enteredTurn2 = $0 }
-        }
+        let turn2 = DelegationGate()
+        defer { turn2.release() }
         let turn2Task = Task { @MainActor in
             await executor.run(
                 goal: "Tap first post",
@@ -2852,16 +2858,13 @@ final class GeminiVoiceTests: XCTestCase {
                 storage: storage,
                 macTools: .unpaired
             ) { _ in
-                enteredTurn2?.resume()
-                enteredTurn2 = nil
-                await withCheckedContinuation { releaseTurn2 = $0 }
+                await turn2.pause()
                 return PokiCore.ToolAnswer(text: "Task stopped. Action not executed.", jpeg: nil, isError: true)
             }
         }
-        await waitTurn2.value
+        try await turn2.waitForPause()
         executor.cancel()
-        releaseTurn2?.resume()
-        releaseTurn2 = nil
+        turn2.release()
         let turn2Outcome = await turn2Task.value
         XCTAssertEqual(turn2Outcome, .cancelled)
 
@@ -3002,17 +3005,11 @@ final class GeminiVoiceTests: XCTestCase {
 
         // 3. During a delegated task that hits a step error and runs long, VoiceModel syncs silent
         //    progress to Gemini Live and includes verified status when the user asks why it stalled.
-        var step2Gate: CheckedContinuation<Void, Never>?
-        var step1Done: CheckedContinuation<Void, Never>?
-        defer { step2Gate?.resume() }
-        let waitStep1Done = Task { @MainActor in
-            await withCheckedContinuation { step1Done = $0 }
-        }
+        let step2 = DelegationGate()
+        defer { step2.release() }
         let stubExecutor = StubVoiceTaskExecutor { _, performTool in
             _ = await performTool(ToolCall(id: "err-step", name: "do", arguments: #"{"actions":[{"tap":[300,935]}]}"#))
-            step1Done?.resume()
-            step1Done = nil
-            await withCheckedContinuation { step2Gate = $0 }
+            await step2.pause()
             return .completed("Recovered and tapped.")
         }
         let time = FakeTime()
@@ -3035,7 +3032,7 @@ final class GeminiVoiceTests: XCTestCase {
                 ]],
             ],
         ])
-        await waitStep1Done.value
+        try await step2.waitForPause()
         try await Task.sleep(for: .milliseconds(30))
 
         let silentNotes = link.wireFrames.compactMap { frame -> (text: String, turnComplete: Bool)? in
@@ -3073,8 +3070,7 @@ final class GeminiVoiceTests: XCTestCase {
             "Progress query mid-task must include verified delegation status: \(queryFrames)"
         )
 
-        step2Gate?.resume()
-        step2Gate = nil
+        step2.release()
         let finishDeadline = Date().addingTimeInterval(3)
         while Date() < finishDeadline, voice.calls.first(where: { $0.id == "call-progress-1" })?.delivered != true {
             try await Task.sleep(for: .milliseconds(20))
@@ -3117,15 +3113,11 @@ final class GeminiVoiceTests: XCTestCase {
         XCTAssertNil(VoiceLocalExecutor.requestOptions(for: .openai, model: terra).googleMediaResolution)
 
         // 2. Advancing FakeTime past 3.5s on a slow non-errored task pushes a silent long_running progress note.
-        var releaseSlow: CheckedContinuation<Void, Never>?
-        var startedSlow: CheckedContinuation<Void, Never>?
-        defer { releaseSlow?.resume() }
-        let waitSlow = Task { @MainActor in await withCheckedContinuation { startedSlow = $0 } }
+        let slow = DelegationGate()
+        defer { slow.release() }
         let slowExecutor = StubVoiceTaskExecutor { _, performTool in
             _ = await performTool(ToolCall(id: "slow-1", name: "look", arguments: "{}"))
-            startedSlow?.resume()
-            startedSlow = nil
-            await withCheckedContinuation { releaseSlow = $0 }
+            await slow.pause()
             return .completed("Finished slow check.")
         }
         let time = FakeTime()
@@ -3146,7 +3138,7 @@ final class GeminiVoiceTests: XCTestCase {
                 ]],
             ],
         ])
-        await waitSlow.value
+        try await slow.waitForPause()
         let framesBeforeTimer = link.wireFrames.count
         await time.advance(3.6)
 
@@ -3161,8 +3153,7 @@ final class GeminiVoiceTests: XCTestCase {
             timerNotes.contains { $0.text.contains("long_running") && $0.text.contains("Xiaohongshu") && $0.turnComplete == false },
             "Long-running delegation (>3.5s) must push a silent progress update: \(timerNotes)"
         )
-        releaseSlow?.resume()
-        releaseSlow = nil
+        slow.release()
         let doneDeadline = Date().addingTimeInterval(3)
         while Date() < doneDeadline, voice.calls.first(where: { $0.id == "call-slow-timer" })?.delivered != true {
             try await Task.sleep(for: .milliseconds(20))
