@@ -6,6 +6,29 @@ import XCTest
 /// accepted the warning on an iPhone without one), and the agents' grant never outlives the unlock.
 @MainActor
 final class HistoryLockTests: XCTestCase {
+    func testOlderBackgroundProbeCannotReplaceNewerUnavailableState() async {
+        let phone = Phone()
+        phone.backgroundProbe = { (.usable, true) }
+        let lock = phone.launch()
+        let previous = lock.refreshInBackground()
+        // The detached probe cannot publish on the main actor until this test yields.
+        phone.biometrics = .unavailable
+        phone.passcodeSet = false
+        lock.refresh()
+        XCTAssertEqual(lock.state, .unavailable)
+        await previous.value
+        XCTAssertEqual(lock.state, .unavailable)
+        XCTAssertFalse(lock.biometricsReady)
+    }
+
+    func testNewestBackgroundProbeStillUpdatesAvailability() async {
+        let phone = Phone()
+        phone.backgroundProbe = { (.unavailable, false) }
+        let lock = phone.launch()
+        await lock.refreshInBackground().value
+        XCTAssertEqual(lock.state, .unavailable)
+    }
+
     func testOnlyTheSystemPromptOpensHistoryAndTheGrantFollowsIt() async {
         let phone = Phone()
         var grants: [Bool] = []
@@ -139,6 +162,8 @@ private final class Phone {
         return defaults
     }()
 
+    var backgroundProbe: (@Sendable () -> (HistoryLock.Biometrics, Bool))?
+
     func launch(agentGrantChanged: ((Bool) -> Void)? = nil) -> HistoryLock {
         HistoryLock(boundary: HistoryLock.Boundary(
             biometrics: { [self] in biometrics },
@@ -149,7 +174,7 @@ private final class Phone {
                 return passes
             },
             forgetPIN: { [self] in forgotPIN += 1 },
-            defaults: defaults
+            defaults: defaults, backgroundProbe: backgroundProbe
         ), agentGrantChanged: agentGrantChanged)
     }
 }
