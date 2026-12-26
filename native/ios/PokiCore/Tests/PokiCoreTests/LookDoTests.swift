@@ -2247,14 +2247,12 @@ final class LookDoTests: XCTestCase {
 
     func testHeavyListAppAndLaunchFirstReadUseLightTreeLimit() async throws {
         let (core, wda, _) = makeCore { $0.readTimeout = 4 }
-        let appliedMaxChildren = LockedBox<[Int]>([])
         let childrenAtSource = LockedBox<[Int]>([])
         let currentMaxChildren = LockedBox<Int>(2_147_483_647)
 
         wda.set("POST /appium/settings") { req in
             if let value = req?["settings"]?["snapshotMaxChildren"]?.int {
                 currentMaxChildren.value = value
-                appliedMaxChildren.update { $0.append(value) }
             }
             return (200, ["value": .null])
         }
@@ -2282,8 +2280,8 @@ final class LookDoTests: XCTestCase {
         // 1. Launch WeChat: the very first tree read after launch must already cap maxChildren to <= 300.
         let launched = await core.call("do", ["actions": [["launch": "com.tencent.xin"]]])
         XCTAssertFalse(launched.isError, launched.text)
-        XCTAssertFalse(childrenAtSource.value.isEmpty, "expected at least one GET /source after launch")
-        XCTAssertLessThanOrEqual(childrenAtSource.value[0], 300, "first read after launch must use lightweight tree (<= 300 children), saw \(childrenAtSource.value)")
+        let firstLimit = try XCTUnwrap(childrenAtSource.value.first, "expected at least one GET /source after launch")
+        XCTAssertLessThanOrEqual(firstLimit, 300, "first read after launch must use lightweight tree (<= 300 children), saw \(childrenAtSource.value)")
 
         // 2. Subsequent fast reads inside WeChat must stay capped at <= 300 and never expand back to full.
         for _ in 0..<3 {
@@ -2331,9 +2329,21 @@ final class LookDoTests: XCTestCase {
         let reading = await core.runner.read(timeout: 4, extra: 0, wantPicture: false, format: "json")
         let elapsed = now() - started
 
+        let attempts = sourceAttempts.value
+        XCTAssertEqual(attempts.first, SnapshotLimits.full.children, "expected a full tree first: \(attempts)")
         XCTAssertLessThan(elapsed, 3.2, "full-tree timeout should abort around ~2 s instead of waiting the full 4 s (took \(elapsed) s)")
         XCTAssertLessThanOrEqual(core.runner.nextLimits.value.children, 300, "nextLimits should degrade after full-tree timeout: \(core.runner.nextLimits.value)")
         XCTAssertTrue(reading.notes.contains { $0.contains("did not finish within") || $0.contains("did not answer") } || !reading.elements.isEmpty, "\(reading.notes)")
+
+        // The runner may defer the smaller retry until the next read.
+        if attempts.count == 1 {
+            // Settings cannot be applied while the timed-out request still occupies the runner.
+            let ready = await core.runner.waitUntilFree(timeout: 3)
+            XCTAssertTrue(ready)
+            _ = await core.runner.read(timeout: 4, extra: 0, wantPicture: false, format: "json")
+        }
+        let retryLimit = try XCTUnwrap(sourceAttempts.value.dropFirst().first)
+        XCTAssertLessThanOrEqual(retryLimit, SnapshotLimits.light.children)
     }
 
     func testLightFlagCapsSnapshotDepthAndChildrenWithoutPollutingNextFullRead() async {
