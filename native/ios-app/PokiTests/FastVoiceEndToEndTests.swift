@@ -166,7 +166,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
         let recognizer = E2ESystemRecognizer()
         var micHoldTransitions: [Bool] = []
         var toolLog: [(name: String, args: String, micActiveAtCall: Bool, islandState: PokiState.Voice?)] = []
-        var voiceRef: VoiceModel?
+        weak var voiceRef: VoiceModel?
 
         let stubModel = PiSwiftAI.Model(
             id: "deepseek-flash",
@@ -270,6 +270,14 @@ final class FastVoiceEndToEndTests: XCTestCase {
             }
         )
         voiceRef = voice
+        defer { if voice.isOn { voice.stop() } }
+        addTeardownBlock { @MainActor [weak voice] in
+            let deadline = ContinuousClock.now + .seconds(5)
+            while voice != nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertNil(voice, "The stopped fixture must release its voice model and lifecycle observers")
+        }
 
         XCTAssertTrue(voice.canTalkLive, "Fast Voice must work with any configured text/vision model without an OpenAI Realtime key")
 
