@@ -725,6 +725,21 @@ class VoiceSpeedCompareTests(unittest.TestCase):
             MOD.select_samples(manifest, entry_mode="rehearsal", sample_ids="pd-warm-short-calc7-zh")
 
     def test_simulator_udid_guard_unlinks_stale_log_sanitizes_device_and_retains_timeout(self):
+        def fake_sim(verb, *args, **kwargs):
+            if verb == "create":
+                return "TEMP"
+            if verb == "shutdown":
+                raise subprocess.TimeoutExpired("shutdown", 30)
+            return ""
+
+        with mock.patch.object(MOD, "simctl", side_effect=fake_sim) as sim, \
+             mock.patch.object(MOD, "lookup_simulator_info", return_value={}):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                with MOD.simulator_context(None, "device", "runtime"):
+                    pass
+            sim.assert_called_with("delete", "TEMP", check=False, timeout=60)
+        self.assertNotIn("TEMP", MOD.OWNED_SIMULATORS)
+
         sim_devices = json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": [{"udid": "SIM-1111", "name": "Local-Clone-Name", "state": "Booted", "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro"}]}})
         with mock.patch.object(MOD, "simctl", return_value=sim_devices):
             with self.assertRaises(ValueError):

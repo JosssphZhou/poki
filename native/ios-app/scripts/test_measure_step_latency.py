@@ -92,6 +92,20 @@ class MeasureStepLatencyIsolationTests(unittest.TestCase):
             self.assertTrue(session_file.exists())
             self.assertTrue(backup_file.exists())
 
+    def test_latency_delete_after_shutdown_timeout(self):
+        def fake_sim(verb, *args, **kwargs):
+            if verb == "create":
+                return "TEMP"
+            if verb == "shutdown":
+                raise subprocess.TimeoutExpired("shutdown", 30)
+
+        with mock.patch.object(MOD, "sim", side_effect=fake_sim) as sim:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                with MOD.ephemeral_simulator("device", "runtime"):
+                    pass
+            sim.assert_called_with("delete", "TEMP", check=False, timeout=60)
+        self.assertNotIn("TEMP", MOD.OWNED_SIMULATORS)
+
     def test_ephemeral_simulator_creates_boots_and_deletes_on_failure(self):
         calls = []
 
