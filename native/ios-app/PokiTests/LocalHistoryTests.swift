@@ -15,8 +15,25 @@ final class LocalHistoryTests: XCTestCase {
             await probe.perform(stage, duration: .zero, step: { sequence += $0.rawValue; return 1 },
                                 close: { closes += 1; return true })
             XCTAssertEqual(sequence, expected)
+            XCTAssertEqual(probe.result, "\(AppLocalization.text(stage.title))\n\(AppLocalization.text("Completed"))")
             XCTAssertEqual(closes, expected.hasPrefix("A") ? 1 : 0)
         }
+    }
+
+    func testCancelledBoundaryProbeDoesNotReportPartialSuccess() async {
+        let probe = HistoryBoundaryProbe()
+        var sequence = ""
+        let task = Task { @MainActor in
+            await probe.perform(.tree, duration: .zero, step: { stage in
+                sequence += stage.rawValue
+                if stage == .accessibility { withUnsafeCurrentTask { $0?.cancel() } }
+                return 1
+            }, close: { sequence += "x"; return true })
+        }
+        await task.value
+        XCTAssertEqual(sequence, "ABx")
+        XCTAssertEqual(probe.result, "\(AppLocalization.text(HistoryBoundaryProbe.Stage.tree.title))\n\(AppLocalization.text("No result"))")
+        XCTAssertNil(probe.end)
     }
 
     func testFailedAccessibilityLoadDoesNotReadTreeAndStillCloses() async {
