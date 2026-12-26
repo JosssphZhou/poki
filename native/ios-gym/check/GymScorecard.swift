@@ -47,6 +47,8 @@ public struct GymRow {
     public var ms: Int
     public var ok: Bool
     public var note: String
+    // A completed call can round down to zero milliseconds.
+    public var isCall = false
 }
 
 /// Answers approvals as the owner would on the Live Activity: `next(seconds)` allows (or, negative,
@@ -97,7 +99,7 @@ public final class GymScorecard {
         let ms = Int(Date().timeIntervalSince(started) * 1000)
         guard let reply else {
             log("=== \(scenario) / \(step): HUNG after \(ms) ms\n")
-            rows.append(GymRow(scenario: scenario, step: step, ms: ms, ok: false, note: "HUNG: no answer in \(Int(hang)) s"))
+            rows.append(GymRow(scenario: scenario, step: step, ms: ms, ok: false, note: "HUNG: no answer in \(Int(hang)) s", isCall: true))
             failures.append("\(scenario) / \(step): no answer in \(Int(hang)) s")
             return "HUNG"
         }
@@ -124,7 +126,7 @@ public final class GymScorecard {
             notes.append("no picture")
         }
         log("=== \(scenario) / \(step): \(ms) ms, \(pictures.count) image(s)\n\(text)\n")
-        rows.append(GymRow(scenario: scenario, step: step, ms: ms, ok: notes.isEmpty, note: notes.isEmpty ? first.prefix(70).description : notes.joined(separator: "; ")))
+        rows.append(GymRow(scenario: scenario, step: step, ms: ms, ok: notes.isEmpty, note: notes.isEmpty ? first.prefix(70).description : notes.joined(separator: "; "), isCall: true))
         for n in notes { failures.append("\(scenario) / \(step): \(n)") }
         return text
     }
@@ -486,7 +488,7 @@ public final class GymScorecard {
         // The General page slides in after the tap; an agent waits for it to settle before the next tap.
         a = await tap("General", in: a, expect: "About", then: [["wait_until": ["settled": true, "ms": 2000]]])
         a = await tap("About", in: a, expect: "Model Name", or: ["iOS Version", "Software Version", "Name"])
-        let byHand = rows[byHandFrom...].filter { $0.ms > 0 }
+        let byHand = rows[byHandFrom...].filter(\.isCall)
         let byHandMs = byHand.reduce(0) { $0 + $1.ms }
         let saved = await call("save the routine", "routines", ["action": "save", "name": "gym about", "description": "Settings, General, About", "read": ["iOS Version", "Model Name"]])
         check(saved.contains("saved \"gym about\""), "a task done by hand is saved as a routine (\(saved.prefix(90)))")
@@ -754,8 +756,8 @@ public final class GymScorecard {
     /// The scorecard table and its summary lines.
     public var report: String {
         var out = "\n| scenario | step | ms | ok | note |\n|---|---|---:|---|---|\n"
-        for r in rows { out += "| \(r.scenario) | \(r.step) | \(r.ms == 0 ? "" : String(r.ms)) | \(r.ok ? "yes" : "NO") | \(r.note.replacingOccurrences(of: "|", with: "/")) |\n" }
-        let calls = rows.filter { $0.ms > 0 }
+        for r in rows { out += "| \(r.scenario) | \(r.step) | \(r.isCall ? String(r.ms) : "") | \(r.ok ? "yes" : "NO") | \(r.note.replacingOccurrences(of: "|", with: "/")) |\n" }
+        let calls = rows.filter(\.isCall)
         let worst = calls.max { $0.ms < $1.ms }
         out += "\npath: \(env.path); calls: \(calls.count), slowest: \(worst.map { "\($0.scenario) / \($0.step) \($0.ms) ms" } ?? "none"), failures: \(failures.count)\n"
         for f in failures { out += "  - \(f)\n" }
