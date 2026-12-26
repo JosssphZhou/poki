@@ -2630,8 +2630,11 @@ final class GeminiVoiceTests: XCTestCase {
         )
     }
 
-    func testGeminiLiveVoiceSettingsScreenshots() async throws {
+    private func prepareScreenshotDefaults(in storage: PokiStorage) -> () -> Void {
         let defaultsKeys = [
+            CustomProviders.storeKey,
+            "chat.customURL",
+            "chat.customModel",
             "voice.gemini.enabled",
             "voice.openai.enabled",
             "voice.route.preference",
@@ -2646,7 +2649,50 @@ final class GeminiVoiceTests: XCTestCase {
             "models.failedAt.gemini",
             "chat.provider",
         ]
-        let savedDefaults = Dictionary(uniqueKeysWithValues: defaultsKeys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
+        let savedDefaults = Dictionary(uniqueKeysWithValues: defaultsKeys.map { ($0, storage.defaults.object(forKey: $0)) })
+        // Selecting Gemini disables custom voice routes. Hide them and avoid triggering legacy migration.
+        storage.defaults.removeObject(forKey: "chat.customURL")
+        storage.defaults.removeObject(forKey: "chat.customModel")
+        CustomProviders.setAll([], in: storage)
+        return {
+            for key in defaultsKeys {
+                if let value = savedDefaults[key] ?? nil {
+                    storage.defaults.set(value, forKey: key)
+                } else {
+                    storage.defaults.removeObject(forKey: key)
+                }
+            }
+        }
+    }
+
+    func testGeminiScreenshotDefaultsPreserveCustomVoice() throws {
+        func selectGemini(fail: Bool = false) throws {
+            let restore = prepareScreenshotDefaults(in: storage)
+            defer { restore() }
+            XCTAssertTrue(CustomProviders.all(in: storage).isEmpty)
+            ModelPicks.pick(.voice(.gemini, GeminiVoiceAdapter.defaultModel), for: .voice, storage: storage)
+            if fail { throw CancellationError() }
+        }
+
+        try selectGemini()
+        XCTAssertNil(storage.defaults.object(forKey: CustomProviders.storeKey))
+
+        CustomProviders.setAll([CustomProvider(name: "Fixture", liveVoice: true)], in: storage)
+        let original = try XCTUnwrap(storage.defaults.data(forKey: CustomProviders.storeKey))
+        try selectGemini()
+        XCTAssertEqual(storage.defaults.data(forKey: CustomProviders.storeKey), original)
+        storage.defaults.set("https://fixture.invalid", forKey: "chat.customURL")
+        storage.defaults.set("legacy", forKey: "chat.customModel")
+        XCTAssertThrowsError(try selectGemini(fail: true))
+        XCTAssertEqual(storage.defaults.string(forKey: "chat.customURL"), "https://fixture.invalid")
+        XCTAssertEqual(storage.defaults.string(forKey: "chat.customModel"), "legacy")
+        XCTAssertEqual(storage.defaults.data(forKey: CustomProviders.storeKey), original)
+        let restored = try XCTUnwrap(storage.defaults.data(forKey: CustomProviders.storeKey))
+        XCTAssertEqual(try JSONDecoder().decode([CustomProvider].self, from: restored).first?.liveVoice, true)
+    }
+
+    func testGeminiLiveVoiceSettingsScreenshots() async throws {
+        let restoreDefaults = prepareScreenshotDefaults(in: .live)
         let savedGeminiKey = ModelKeys.key(.gemini)
         let savedOpenAIKey = ModelKeys.key(.openai)
         let savedLanguage = AppLocalization.shared.preference
@@ -2654,13 +2700,7 @@ final class GeminiVoiceTests: XCTestCase {
             AppLocalization.shared.preference = savedLanguage
             if let savedGeminiKey { try? ModelKeys.save(savedGeminiKey, for: .gemini) } else { ModelKeys.remove(.gemini) }
             if let savedOpenAIKey { try? ModelKeys.save(savedOpenAIKey, for: .openai) } else { ModelKeys.remove(.openai) }
-            for key in defaultsKeys {
-                if let value = savedDefaults[key] ?? nil {
-                    UserDefaults.standard.set(value, forKey: key)
-                } else {
-                    UserDefaults.standard.removeObject(forKey: key)
-                }
-            }
+            restoreDefaults()
             ModelKeys.saved += 1
         }
 
