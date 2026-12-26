@@ -76,7 +76,7 @@ enum VoiceApps {
         if answer.failed, answer.text.contains(notInstalled) {
             return VoicePhoneResult(text: "not_sent: \(name) (\(ids.joined(separator: ", "))) is not installed on this iPhone. Search the Home Screen for it before telling the user: go home ({button: \"home\"}), swipe down, type its name and tap it.", failed: true, screen: nil)
         }
-        answer.text = note + answer.text
+        if !answer.failed, !answer.waitingForOwner { answer.text = note + answer.text }
         return answer
     }
 
