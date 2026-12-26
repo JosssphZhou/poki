@@ -176,6 +176,12 @@ final class FakeHost: CoreHost, @unchecked Sendable {
 
 /// One end of a fake WebSocket; the test plays the relay on the other end.
 final class FakeSocket: WebSocketConnection, @unchecked Sendable {
+    let destination: URL?
+
+    init(destination: URL? = nil) {
+        self.destination = destination
+    }
+
     private let lock = NSLock()
     private var inbox: [String] = []
     private var waiting: CheckedContinuation<String, Error>?
@@ -219,11 +225,9 @@ final class FakeSocket: WebSocketConnection, @unchecked Sendable {
 
 final class FakeSockets: WebSocketFactory, @unchecked Sendable {
     let sockets = LockedBox<[FakeSocket]>([])
-    let urls = LockedBox<[URL]>([])
     func connect(to url: URL) async throws -> WebSocketConnection {
-        let s = FakeSocket()
+        let s = FakeSocket(destination: url)
         sockets.update { $0.append(s) }
-        urls.update { $0.append(url) }
         return s
     }
 }
