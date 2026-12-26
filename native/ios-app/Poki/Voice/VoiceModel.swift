@@ -1560,6 +1560,7 @@ final class VoiceModel {
         )
         sessionEntryRoute = entryRoute
         sessionVoiceHost = entryRoute?.voiceHost
+        clock = TurnClock(entryRoute: sessionEntryRoute, voiceHost: sessionVoiceHost)
         sessionTurn = 0
         callActions.removeAll()
         if !subscription, key == nil, bridge == nil, !rehearsing {
@@ -3330,7 +3331,7 @@ final class VoiceModel {
             if !hasUserTurnInSession { beginUserTurn() }
             phase = .thinking
             awaitingAnswer = true
-            beginTurn(at: time.moment())
+            beginTurn(at: time.moment(), completingEarlyHeard: true)
         case "input_audio_buffer.committed":
             if let end = event["audio_end_ms"] as? Int, end > 0 {
                 openingCapture?.controller.confirmRemoteAudio(session: number, endMilliseconds: end)
@@ -3588,9 +3589,14 @@ final class VoiceModel {
         emitTiming("entry_selected", at: time.moment(), turn: 0, fields: fields)
     }
 
-    private func beginTurn(at moment: TurnMoment) {
-        sessionTurn += 1
-        clock = TurnClock(turn: sessionTurn, said: moment, entryRoute: sessionEntryRoute, voiceHost: sessionVoiceHost)
+    private func beginTurn(at moment: TurnMoment, completingEarlyHeard: Bool = false) {
+        // Realtime can add the first user item before it reports the end of speech.
+        if completingEarlyHeard, clock.heard != nil, clock.said == nil {
+            clock.record(.said, at: moment)
+        } else {
+            sessionTurn += 1
+            clock = TurnClock(turn: sessionTurn, said: moment, entryRoute: sessionEntryRoute, voiceHost: sessionVoiceHost)
+        }
         emitTiming("turn_said", at: moment, turn: clock.turn, fields: [
             ("entry_route", clock.entryRoute?.rawValue ?? "none"),
             ("voice_host", clock.voiceHost?.rawValue ?? "none"),
