@@ -1476,7 +1476,11 @@ final class VoiceModelTests: XCTestCase {
             h.enterBackground()
             h.link.play(["type": "error", "error": ["message": "x", "event_id": ownError ? id ?? "" : "event_other"]])
             if ownError {
-                XCTAssertFalse(h.voice.isOn, "an error for the pending answer request ends the background idle talk immediately")
+                await h.time.advance(59)
+                XCTAssertTrue(h.voice.isOn, "after a phone task, an error for the pending answer request leaves 60 s for a follow-up")
+                await h.time.advance(1)
+                XCTAssertFalse(h.voice.isOn)
+                XCTAssertFalse(h.voice.lines.contains { $0.text.contains("The server did not answer") })
             } else {
                 await h.time.advance(29)
                 XCTAssertTrue(h.voice.isOn)
@@ -3925,8 +3929,14 @@ extension VoiceModelTests {
         await h.time.settle()
         XCTAssertEqual(doRuns, 1, "duplicate mutating tool call right after reconnect must not re-execute before new user speech")
 
-        h.link.play(["type": "input_audio_buffer.speech_started"], ["type": "input_audio_buffer.speech_stopped"])
-        h.link.playToolCall("c-new-turn", "do", arguments: #"{"actions":[{"tap":3}]}"#, responseID: "r3")
+        h.link.play(["type": "input_audio_buffer.speech_started", "item_id": "u-again"],
+                    ["type": "input_audio_buffer.speech_stopped", "item_id": "u-again"],
+                    ["type": "input_audio_buffer.committed", "item_id": "u-again"])
+        h.link.playToolCall("c-before-transcript", "do", arguments: #"{"actions":[{"tap":3}]}"#, responseID: "r3")
+        await h.time.settle()
+        XCTAssertEqual(doRuns, 1, "new speech must not repeat the action before its transcript arrives")
+        h.link.playTranscription("再点一次", itemID: "u-again")
+        h.link.playToolCall("c-new-turn", "do", arguments: #"{"actions":[{"tap":3}]}"#, responseID: "r4")
         await h.time.settle()
         XCTAssertEqual(doRuns, 2)
         h.voice.stop()
@@ -4916,8 +4926,9 @@ extension VoiceModelTests {
         await manual.connect()
         manual.link.play(["type": "session.created", "session": ["audio": ["input": ["turn_detection": ["create_response": false]]]]])
         manual.link.playUserSpeech("别说话", itemID: "item-quiet", commit: true)
+        XCTAssertTrue(manual.link.closed, "A quiet turn in the background must close the connection, so no late response can play.")
         manual.link.play(["type": "response.created", "response": ["id": "r-late-quiet"]])
-        XCTAssertTrue(manual.link.hasSent(type: "response.cancel"), "A late response for a quiet turn must be cancelled.")
+        XCTAssertFalse(manual.voice.isOn, "A late response must not reopen the session.")
         manual.link.play(["type": "response.done", "response": ["id": "r-late-quiet", "status": "cancelled"]])
         await manual.assertQuietNoStallThenIdle(
             stallMessage: "Manual-turn Realtime must not leak awaitingAnswer into a 30s background stall after 别说话.",
