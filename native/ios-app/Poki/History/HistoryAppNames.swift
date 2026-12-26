@@ -65,6 +65,7 @@ enum HistoryAppNames {
     /// Returns whether a name arrived.
     @discardableResult
     static func load(_ id: String, fetch: ((URL) async throws -> (Data, URLResponse))? = nil) async -> Bool {
+        guard id != ScreenHistoryOCR.unknownApp else { return false }
         let fetch = fetch ?? { try await session.data(from: $0) }
         let low = id.lowercased()
         guard !isNamed(id), !low.hasPrefix("com.apple."), id.split(separator: ".").count >= 2 else { return false }
