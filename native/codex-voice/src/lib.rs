@@ -821,7 +821,23 @@ request_max_retries = 0
         runtime.block_on(handle).unwrap();
     }
 
-    fn read_http_request(stream: &mut std::net::TcpStream) -> Option<(String, Vec<u8>)> {
+    #[test]
+    fn mock_requests_require_complete_headers_and_bodies() {
+        let parse = |wire: &str| read_http_request(wire.as_bytes()).map(|(_, body)| body);
+        let fixed = "POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}";
+        let chunked = "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n1;ext=x\r\n}\r\n0\r\nX-End: yes\r\n\r\n";
+        for request in [fixed, chunked] {
+            assert_eq!(parse(request), Some(b"{}".to_vec()));
+            for end in 0..request.len() {
+                assert_eq!(parse(&request[..end]), None, "accepted prefix of length {end}");
+            }
+        }
+        assert_eq!(parse("GET / HTTP/1.1\r\n\r\n"), Some(Vec::new()));
+        assert_eq!(parse(&fixed.replace(": 2", ": invalid")), None);
+        assert_eq!(parse(&chunked.replace("{\r\n", "{XX")), None);
+    }
+
+    fn read_http_request(stream: impl Read) -> Option<(String, Vec<u8>)> {
         let mut reader = BufReader::new(stream);
         let mut request_line = String::new();
         if reader.read_line(&mut request_line).ok()? == 0 {
@@ -832,7 +848,7 @@ request_max_retries = 0
         loop {
             let mut line = String::new();
             if reader.read_line(&mut line).ok()? == 0 {
-                break;
+                return None;
             }
             if line == "\r\n" || line == "\n" {
                 break;
@@ -841,7 +857,7 @@ request_max_retries = 0
                 let name = name.trim().to_ascii_lowercase();
                 let value = value.trim();
                 if name == "content-length" {
-                    content_length = value.parse::<usize>().ok();
+                    content_length = Some(value.parse::<usize>().ok()?);
                 } else if name == "transfer-encoding"
                     && value.to_ascii_lowercase().contains("chunked")
                 {
@@ -854,20 +870,31 @@ request_max_retries = 0
             loop {
                 let mut size_line = String::new();
                 if reader.read_line(&mut size_line).ok()? == 0 {
-                    break;
+                    return None;
                 }
                 let size_hex = size_line.split(';').next().unwrap_or("").trim();
                 let size = usize::from_str_radix(size_hex, 16).ok()?;
                 if size == 0 {
-                    let mut trailing = String::new();
-                    let _ = reader.read_line(&mut trailing);
+                    loop {
+                        let mut trailer = String::new();
+                        reader.read_line(&mut trailer).ok()?;
+                        if trailer == "\r\n" {
+                            break;
+                        }
+                        if !trailer.ends_with("\r\n") {
+                            return None;
+                        }
+                    }
                     break;
                 }
                 let mut chunk = vec![0u8; size];
                 reader.read_exact(&mut chunk).ok()?;
                 decoded.extend_from_slice(&chunk);
                 let mut crlf = [0u8; 2];
-                let _ = reader.read_exact(&mut crlf);
+                reader.read_exact(&mut crlf).ok()?;
+                if crlf != *b"\r\n" {
+                    return None;
+                }
             }
             decoded
         } else if let Some(len) = content_length {
