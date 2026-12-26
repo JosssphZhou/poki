@@ -160,6 +160,7 @@ final class SocketOpeningAudio: NSObject, OpeningAudioController, @unchecked Sen
 
     @MainActor var onReadyToSend: (@MainActor () -> Void)?
     @MainActor var onStopEngine: (@MainActor () -> Void)?
+    @MainActor var isCaptureYielded: (@MainActor () -> Bool)?
     @MainActor var onEnsureRunning: (@MainActor () -> Bool)?
     @MainActor var onRestartZeroInput: (@MainActor () -> Bool)?
 
@@ -293,6 +294,7 @@ final class SocketOpeningAudio: NSObject, OpeningAudioController, @unchecked Sen
 
     @MainActor func waitForLiveInput(timeout: Duration = OpeningVoiceAudio.defaultLiveInputWaitTimeout) async -> LiveInputWaitResult {
         if Task.isCancelled { return .cancelled }
+        if isCaptureYielded?() == true { return .stopped }
         let muted = isInputMuted()
         let immediateOrStream: (result: LiveInputWaitResult?, waiterID: UUID?, stream: AsyncStream<LiveInputWaitResult>?) = lock.withLock {
             if case .stopped = state { return (.stopped, nil, nil) }
@@ -616,6 +618,7 @@ final class SocketOpeningAudio: NSObject, OpeningAudioController, @unchecked Sen
         }
         guard stopped.wasRunning else { return nil }
         onReadyToSend = nil
+        isCaptureYielded = nil
         onEnsureRunning = nil
         onRestartZeroInput = nil
         let stopEngine = onStopEngine
@@ -763,6 +766,7 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
     @MainActor
     func useSocketOpeningCapture(_ capture: SocketOpeningAudio?) {
         socketOpeningCapture = capture
+        capture?.isCaptureYielded = { [weak self] in self?.yieldedToExternalMedia ?? true }
         capture?.onReadyToSend = { [weak self] in self?.drain() }
         capture?.onEnsureRunning = { [weak self] in
             guard let self,
@@ -857,6 +861,7 @@ final class VoiceSocketLink: NSObject, VoiceConnection, URLSessionTaskDelegate, 
     func releaseAudioCapture() {
         yieldedToExternalMedia = true
         interruptedByAudioSession = true
+        socketOpeningCapture?.wakeLiveInputWaiters(with: .stopped)
         dropPlayback()
         stopAudioEngine()
     }
