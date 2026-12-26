@@ -1063,13 +1063,11 @@ final class FakeNotesApp {
             return (unknownOnDraftCreate || draftCreateDelay != nil ? Self.fullThreeElementScreen : screen(), false, nil)
         case "do":
             let actions = Self.flattenActions(args["actions"] as? [[String: Any]] ?? [])
-            if actions.contains(where: { $0["launch"] != nil }) {
-                for action in actions {
-                    if let launch = action["launch"] as? String { openedApps.append(launch) }
-                }
-                return (screen(), false, nil)
-            }
             for action in actions {
+                if let launch = action["launch"] as? String {
+                    openedApps.append(launch)
+                    continue
+                }
                 if action["tap"] != nil { taps += 1 }
                 if Self.hitsElement(action["tap"], ref: 1, textContains: "新建", rect: Self.newNoteRect) {
                     if let delay = draftCreateDelay, let sleep { await sleep(delay) }
