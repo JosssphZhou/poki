@@ -168,7 +168,9 @@ final class MemoryLibrary {
         if store == nil { loadSample(); return }
         reload()
         // What Poki keeps or forgets in a conversation shows up here while the page is open.
-        store?.onChange = { Task { @MainActor in MemoryLibrary.shared.reload() } }
+        store?.onChange = { [weak self] in
+            Task { @MainActor [weak self] in self?.reload() }
+        }
     }
 
     // MARK: Reading

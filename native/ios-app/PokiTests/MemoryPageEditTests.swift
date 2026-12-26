@@ -4,6 +4,29 @@ import XCTest
 
 @MainActor
 final class MemoryPageEditTests: XCTestCase {
+    func testStoreChangesReloadTheLibraryObservingThatStore() async throws {
+        let store = RoutineStore(url: nil)
+        let library = MemoryLibrary(store: store)
+        store.writePage(app: nil, text: "Background update", by: "Poki")
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while library.pageLines(nil).isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(library.pageLines(nil).map(\.text), ["Background update"])
+    }
+
+    func testStoreDoesNotRetainItsLibrary() {
+        let store = RoutineStore(url: nil)
+        weak var observer: MemoryLibrary?
+        do {
+            let library = MemoryLibrary(store: store)
+            observer = library
+            XCTAssertNotNil(store.onChange)
+        }
+        XCTAssertNil(observer)
+    }
+
     func testUnlockedNoteEditCanBeUndoneAndNewerEditsRemainProtected() throws {
         let store = RoutineStore(url: nil)
         let note = try XCTUnwrap(store.remember("Original", by: "Poki"))
