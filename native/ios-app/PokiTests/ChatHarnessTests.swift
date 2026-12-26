@@ -3919,14 +3919,10 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testConfirmedOpenAIResponsesForwardsStablePromptCacheKey() async throws {
-        let openAIKeyAccount = "model-key.openai"
-        let priorKey = try Keychain.read(openAIKeyAccount)
-        defer {
-            if let priorKey { try? Keychain.write(priorKey, account: openAIKeyAccount) }
-            else { Keychain.delete(openAIKeyAccount) }
-        }
-        try Keychain.write(Data("sk-test-openai-cache-key".utf8), account: openAIKeyAccount)
+        try await TestKeychain.withOpenAIKey(checkConfirmedOpenAIResponsesForwardsStablePromptCacheKey)
+    }
 
+    private func checkConfirmedOpenAIResponsesForwardsStablePromptCacheKey() async throws {
         let server = try FakeCompletions(replies: [
             FakeCompletions.responsesText("First answer."),
             FakeCompletions.responsesText("Second answer."),
@@ -4143,19 +4139,18 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testDirectEngineWidensResultCardSchemaWhenSwitchingAppsMidTask() async throws {
-        let openAIKeyAccount = "model-key.openai"
-        let priorKey = try Keychain.read(openAIKeyAccount)
+        try await TestKeychain.withOpenAIKey(checkDirectEngineWidensResultCardSchemaWhenSwitchingAppsMidTask)
+    }
+
+    private func checkDirectEngineWidensResultCardSchemaWhenSwitchingAppsMidTask() async throws {
         let priorEngine = UserDefaults.standard.object(forKey: "chatEngine")
         let priorOpenAIModel = UserDefaults.standard.object(forKey: "chat.model.openai")
         defer {
             URLProtocol.unregisterClass(OpenAIResponsesStub.self)
             OpenAIResponsesStub.clear()
-            if let priorKey { try? Keychain.write(priorKey, account: openAIKeyAccount) }
-            else { Keychain.delete(openAIKeyAccount) }
             UserDefaults.standard.set(priorEngine, forKey: "chatEngine")
             UserDefaults.standard.set(priorOpenAIModel, forKey: "chat.model.openai")
         }
-        try Keychain.write(Data("sk-test-direct-engine".utf8), account: openAIKeyAccount)
         UserDefaults.standard.set("direct", forKey: "chatEngine")
         ModelKeys.selectedProvider = .openai
         ModelKeys.selectedModel = "gpt-6.1-terra"
@@ -4222,21 +4217,20 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testDirectEngineRefusesUndeclaredToolCalls() async throws {
-        let openAIKeyAccount = "model-key.openai"
-        let priorKey = try Keychain.read(openAIKeyAccount)
+        try await TestKeychain.withOpenAIKey(checkDirectEngineRefusesUndeclaredToolCalls)
+    }
+
+    private func checkDirectEngineRefusesUndeclaredToolCalls() async throws {
         let priorEngine = UserDefaults.standard.object(forKey: "chatEngine")
         let priorOpenAIModel = UserDefaults.standard.object(forKey: "chat.model.openai")
         let priorAsks = SensesUse.shared.agentAsks
         defer {
             URLProtocol.unregisterClass(OpenAIResponsesStub.self)
             OpenAIResponsesStub.clear()
-            if let priorKey { try? Keychain.write(priorKey, account: openAIKeyAccount) }
-            else { Keychain.delete(openAIKeyAccount) }
             UserDefaults.standard.set(priorEngine, forKey: "chatEngine")
             UserDefaults.standard.set(priorOpenAIModel, forKey: "chat.model.openai")
             SensesUse.shared.agentAsks = priorAsks
         }
-        try Keychain.write(Data("sk-test-direct-engine".utf8), account: openAIKeyAccount)
         UserDefaults.standard.set("direct", forKey: "chatEngine")
         SensesUse.shared.agentAsks = false
         ModelKeys.selectedProvider = .openai
@@ -4291,8 +4285,10 @@ final class ChatHarnessTests: XCTestCase {
     }
 
     func testRestoredSessionContextFollowsTheSwitchInAnOpenConversation() async throws {
-        let openAIKeyAccount = "model-key.openai"
-        let priorKey = try Keychain.read(openAIKeyAccount)
+        try await TestKeychain.withOpenAIKey(checkRestoredSessionContextFollowsTheSwitchInAnOpenConversation)
+    }
+
+    private func checkRestoredSessionContextFollowsTheSwitchInAnOpenConversation() async throws {
         let priorEngine = UserDefaults.standard.object(forKey: "chatEngine")
         let priorOpenAIModel = UserDefaults.standard.object(forKey: "chat.model.openai")
         let priorAsks = SensesUse.shared.agentAsks
@@ -4300,14 +4296,11 @@ final class ChatHarnessTests: XCTestCase {
         defer {
             URLProtocol.unregisterClass(OpenAIResponsesStub.self)
             OpenAIResponsesStub.clear()
-            if let priorKey { try? Keychain.write(priorKey, account: openAIKeyAccount) }
-            else { Keychain.delete(openAIKeyAccount) }
             UserDefaults.standard.set(priorEngine, forKey: "chatEngine")
             UserDefaults.standard.set(priorOpenAIModel, forKey: "chat.model.openai")
             SensesUse.shared.agentAsks = priorAsks
             HistoryCapture.shared.enabled = priorEnabled
         }
-        try Keychain.write(Data("sk-test-direct-engine".utf8), account: openAIKeyAccount)
         UserDefaults.standard.set("direct", forKey: "chatEngine")
         ModelKeys.selectedProvider = .openai
         ModelKeys.selectedModel = "gpt-6.1-terra"
