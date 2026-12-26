@@ -451,6 +451,24 @@ final class VoiceModelTests: XCTestCase {
         h.voice.stop()
     }
 
+    func testLiveReconnectKeepsLongMultibyteResultReadable() async throws {
+        let result = "开始" + String(repeating: "甲", count: 200) + "已保存"
+        let h = Harness(phoneTool: { _, _ in (result, false, nil) })
+        defer { h.voice.stop() }
+        await h.liveTalk()
+        h.link.call("long-result", "look", arguments: "{}")
+        h.link.onClosed?("connection dropped while the action ran")
+        await h.time.settle()
+        await h.liveTalk()
+
+        let report = h.link.sentEvents(type: "session.commentary.append").first
+        let content = try XCTUnwrap(report?["content"] as? String)
+        XCTAssertTrue(content.contains("开始"))
+        XCTAssertTrue(content.hasSuffix("已保存"))
+        XCTAssertFalse(content.contains("\u{FFFD}"))
+        XCTAssertLessThanOrEqual(content.utf8.count, 480)
+    }
+
     func testLiveReconnectReportsTheCompletedResultUntilAcknowledged() async throws {
         var executed = 0
         let result = "操作已完成。草稿已保存。"

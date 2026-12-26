@@ -5418,9 +5418,7 @@ final class VoiceModel {
     private func reportLiveReconnect(_ call: VoiceCall, on link: VoiceConnection) {
         let id = "reconnect-\(call.id)"
         guard liveResultReceipts[id] == nil else { return }
-        let raw = call.output.utf8
-        let result = raw.count <= 360 ? call.output
-            : String(decoding: raw.prefix(176), as: UTF8.self) + " … " + String(decoding: raw.suffix(176), as: UTF8.self)
+        let result = Self.liveExcerpt(call.output, bytes: 360)
         let status = call.outcomeUnknown ? "has an unknown outcome" : (call.state == .done ? "finished" : "failed")
         var event = note("A previous \(call.name) step \(status). Do not repeat it. Report this result in one sentence: \(result)", spoken: true)
         event["event_id"] = id
