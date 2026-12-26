@@ -4226,6 +4226,9 @@ final class ChatHarnessTests: XCTestCase {
         let priorKey = try Keychain.read(openAIKeyAccount)
         let priorEngine = UserDefaults.standard.object(forKey: "chatEngine")
         let priorOpenAIModel = UserDefaults.standard.object(forKey: "chat.model.openai")
+        // Restoring the published properties also writes defaults, even for previously absent keys.
+        let switches = DefaultsSnapshot(keys: ["senses.agentAsks"])
+        defer { switches.restore() }
         let priorAsks = SensesUse.shared.agentAsks
         defer {
             URLProtocol.unregisterClass(OpenAIResponsesStub.self)
@@ -4295,6 +4298,9 @@ final class ChatHarnessTests: XCTestCase {
         let priorKey = try Keychain.read(openAIKeyAccount)
         let priorEngine = UserDefaults.standard.object(forKey: "chatEngine")
         let priorOpenAIModel = UserDefaults.standard.object(forKey: "chat.model.openai")
+        // Restoring the published properties also writes defaults, even for previously absent keys.
+        let switches = DefaultsSnapshot(keys: ["senses.agentAsks", HistoryCapture.enabledKey])
+        defer { switches.restore() }
         let priorAsks = SensesUse.shared.agentAsks
         let priorEnabled = HistoryCapture.shared.enabled
         defer {
