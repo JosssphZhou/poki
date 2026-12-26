@@ -10,6 +10,7 @@ private final class MockBailianWebSocketTransport: BailianWebSocketTransport {
     var sentTexts: [String] = []
     var sentBinaries: [Data] = []
     var closed = false
+    var beforeNextBinary: (@MainActor () async -> Void)?
     var keepIncomingOpenOnClose = false
     var connectError: Error?
 
@@ -36,6 +37,10 @@ private final class MockBailianWebSocketTransport: BailianWebSocketTransport {
     }
 
     func sendData(_ data: Data) async throws {
+        if let beforeNextBinary {
+            self.beforeNextBinary = nil
+            await beforeNextBinary()
+        }
         sentBinaries.append(data)
     }
 
@@ -133,6 +138,36 @@ private final class LoopbackHTTPRedirectPair: @unchecked Sendable {
 }
 
 final class BailianStreamingTranscriberTests: XCTestCase {
+    @MainActor
+    func testTaskFinishedStopsQueuedAudioAfterInFlightWrite() async throws {
+        let transport = MockBailianWebSocketTransport()
+        var release: CheckedContinuation<Void, Never>?
+        transport.beforeNextBinary = {
+            await withCheckedContinuation { release = $0 }
+        }
+        let session = BailianStreamingTranscriber(
+            configuration: BailianASRConfiguration(apiKey: "fixture", workspaceID: "offline"),
+            taskID: "queued",
+            transportFactory: { transport }
+        )
+        defer { session.cancel() }
+        try await session.start(onPartial: { _ in }, onFinal: { _ in XCTFail("Unexpected final") },
+                                onError: { _ in XCTFail("Unexpected error") })
+        session.append(Data([1, 0]))
+        session.append(Data([2, 0]))
+        transport.pushText(BailianStreamingFixtures.taskStarted(taskID: "queued"))
+        try await waitUntil { release != nil }
+        transport.pushText(BailianStreamingFixtures.taskFinished(taskID: "queued"))
+        try await waitUntil { transport.closed }
+        let lateWrite = expectation(description: "No binary frames after closure")
+        lateWrite.isInverted = true
+        transport.beforeNextBinary = { lateWrite.fulfill() }
+        release?.resume()
+        try await waitUntil { !transport.sentBinaries.isEmpty }
+        await fulfillment(of: [lateWrite], timeout: 0.1)
+        XCTAssertEqual(transport.sentBinaries, [Data([1, 0])])
+    }
+
     func testBailianEndpointBuildsStrictWorkspaceURLAndRejectsUnofficialOrInjectedHosts() throws {
         let beijingURL = try BailianASREndpoint.url(region: .beijing, workspaceID: "llm-abc123")
         XCTAssertEqual(
