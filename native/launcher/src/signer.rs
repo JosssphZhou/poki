@@ -194,12 +194,14 @@ fn prune_ready_cache_in(
             continue;
         }
         let manifest_path = path.join("manifest.json");
-        let valid = std::fs::read(&manifest_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .is_some_and(|manifest| {
+        let valid = match std::fs::read(&manifest_path) {
+            Ok(bytes) => serde_json::from_slice::<Value>(&bytes).is_ok_and(|manifest| {
                 validate_prepared_manifest(&manifest, expected_bundle_id, active_team_id, signed_in, false).is_ok()
-            });
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            // A transient read failure does not establish that the signed build is stale.
+            Err(_) => continue,
+        };
         if !valid {
             let _ = std::fs::remove_dir_all(&path);
         }
@@ -954,6 +956,35 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async move { tokio::spawn(fut).await.unwrap() })
+    }
+
+    #[test]
+    fn pruning_preserves_unreadable_builds_but_removes_invalid_manifests() {
+        let dir = std::env::temp_dir().join(format!("poki-signer-prune-read-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let update = write_ready_fixture(&dir, "update", "app", Some("A"));
+        let ipa = update.with_file_name("Poki-signed.ipa");
+        let saved = update.with_file_name("saved.json");
+        // A directory forces a read error even when tests run with elevated permissions.
+        std::fs::rename(&update, &saved).unwrap();
+        std::fs::create_dir(&update).unwrap();
+        let refresh = write_ready_fixture(&dir, "refresh", "app", Some("A"));
+        std::fs::write(&refresh, b"{").unwrap();
+
+        prune_ready_cache_in(&dir, Some("app"), Some("A"), true);
+        let removed = !refresh.exists();
+        std::fs::remove_dir(&update).unwrap();
+        std::fs::rename(&saved, &update).unwrap();
+        prune_ready_cache_in(&dir, Some("app"), Some("A"), true);
+        let preserved = ipa.is_file() && update.is_file();
+
+        std::fs::remove_file(&update).unwrap();
+        prune_ready_cache_in(&dir, Some("app"), Some("A"), true);
+        let orphan_removed = !ipa.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(orphan_removed, "a missing manifest must still be pruned");
+        assert!(preserved, "a read error does not establish a stale build");
+        assert!(removed, "a readable but malformed manifest must still be pruned");
     }
 
     #[test]
