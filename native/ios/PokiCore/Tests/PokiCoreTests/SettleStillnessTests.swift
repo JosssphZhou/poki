@@ -1,3 +1,4 @@
+#if canImport(CoreGraphics) && canImport(CoreText) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
 import XCTest
 @testable import PokiCore
 
@@ -108,3 +109,4 @@ final class SettleStillnessTests: XCTestCase {
         XCTAssertEqual(sourcesAfterLaunch.value, 1, "a read the picture held still under is not taken again: \(result.text)")
     }
 }
+#endif
