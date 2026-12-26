@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import Poki
 
@@ -542,7 +543,8 @@ final class SelfSignerTests: XCTestCase {
         bundleID: String,
         teamID: String?,
         version: String = "99.0.0",
-        build: String = "999"
+        build: String = "999",
+        expires: Date = Date().addingTimeInterval(7 * 86_400)
     ) throws -> URL {
         let dir = home.appendingPathComponent("ready/\(kind)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -557,7 +559,7 @@ final class SelfSignerTests: XCTestCase {
             "tag": "app-\(version)",
             "team_name": "Test Team",
             "team_is_free": true,
-            "profile_expires_at": Int64(Date().addingTimeInterval(7 * 86_400).timeIntervalSince1970),
+            "profile_expires_at": Int64(expires.timeIntervalSince1970),
             "prepared_at": Int64(Date().timeIntervalSince1970),
         ]
         if let teamID { manifest["team_id"] = teamID }
@@ -613,6 +615,74 @@ final class SelfSignerTests: XCTestCase {
         XCTAssertEqual(signer.ready["update"]?.bundle_id, "nz.zheha.poki.TEAMA")
         XCTAssertEqual(signer.ready["update"]?.team_id, "TEAMA")
         XCTAssertTrue(FileManager.default.fileExists(atPath: matchingManifest.path))
+    }
+
+    func testSigningTickInvalidatesDisplayedUpdateAtExpiry() async throws {
+        let home = try makeIsolatedSignerHome()
+        let fake = FakeSignerTransport(teamID: "TEAMA")
+        let signer = SelfSigner(
+            transport: { try await fake.send($0, $1) },
+            homeURL: home,
+            installedBundleID: "nz.zheha.poki.TEAMA"
+        )
+        await signer.reload()
+        for (kind, days) in [("update", 1), ("refresh", 730)] {
+            try writePreparedFixture(
+                in: home, kind: kind, bundleID: "nz.zheha.poki.TEAMA", teamID: "TEAMA",
+                expires: Date().addingTimeInterval(Double(days) * 86_400)
+            )
+        }
+        signer.loadReady()
+        let redraw = expectation(description: "Signing section observes a new install target")
+        let displayed = withObservationTracking {
+            signer.next
+        } onChange: {
+            redraw.fulfill()
+        }
+        let update = try XCTUnwrap(displayed)
+        XCTAssertEqual(update.kind, "update")
+        signer.expireReadyBuilds(at: update.expires.addingTimeInterval(-1))
+        XCTAssertEqual(signer.next, update)
+        signer.expireReadyBuilds(at: update.expires)
+        await fulfillment(of: [redraw], timeout: 1)
+        let renewal = try XCTUnwrap(signer.next)
+        XCTAssertEqual(renewal.kind, "refresh")
+        signer.expireReadyBuilds(at: renewal.expires)
+        XCTAssertNil(signer.next)
+    }
+
+    func testExpiredUpdateDoesNotHideValidRenewal() async throws {
+        let home = try makeIsolatedSignerHome()
+        let fake = FakeSignerTransport(teamID: "TEAMA")
+        let signer = SelfSigner(
+            transport: { try await fake.send($0, $1) },
+            homeURL: home,
+            installedBundleID: "nz.zheha.poki.TEAMA"
+        )
+        await signer.reload()
+        let expired = try writePreparedFixture(
+            in: home, kind: "update", bundleID: "nz.zheha.poki.TEAMA", teamID: "TEAMA",
+            expires: Date().addingTimeInterval(-3600)
+        )
+        let renewal = try writePreparedFixture(
+            in: home, kind: "refresh", bundleID: "nz.zheha.poki.TEAMA", teamID: "TEAMA",
+            expires: Date().addingTimeInterval(730 * 86_400)
+        )
+
+        let displayedUpdate = try JSONDecoder().decode(SelfSigner.Prepared.self, from: Data(contentsOf: expired))
+        signer.loadReady()
+        XCTAssertNil(signer.ready["update"])
+        XCTAssertEqual(signer.next?.kind, "refresh")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: expired.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: renewal.path))
+
+        signer.isIdle = { true }
+        signer.ensurePhoneConnection = { _ in
+            XCTFail("A stale update action must not start renewal preflight")
+            return false
+        }
+        await signer.install(expected: displayedUpdate)
+        XCTAssertEqual(signer.next?.kind, "refresh")
     }
 
     func testInstallRejectsAndInvalidatesMismatchedBundleIDOrTeamIDCache() async throws {

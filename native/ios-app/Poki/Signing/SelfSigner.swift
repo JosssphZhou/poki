@@ -56,6 +56,7 @@ final class SelfSigner {
         let profile_expires_at: Int64
         let prepared_at: Int64
         var expires: Date { Date(timeIntervalSince1970: TimeInterval(profile_expires_at)) }
+        var isExpired: Bool { expires <= Date() }
         var title: String { kind == "update" ? "Poki \(version) (\(build))" : "Refreshed Poki \(version) (\(build))" }
     }
 
@@ -204,8 +205,21 @@ final class SelfSigner {
         try SignerBridge.unwrap(type, from: try await transport(request, progress))
     }
     var daysLeft: Double? { expiry.map { $0.timeIntervalSinceNow / 86_400 } }
+    // A profile can expire while Poki stays open, after the cache was loaded.
+    private func availableBuild(_ kind: String) -> Prepared? {
+        guard let build = ready[kind], !build.isExpired else { return nil }
+        return build
+    }
+
+    // Publish a change for rows that captured a build before its profile expired.
+    func expireReadyBuilds(at date: Date) {
+        for (kind, build) in ready where build.expires <= date {
+            ready[kind] = nil
+        }
+    }
+
     /// The build Install would put on: an update when one is ready, else a refresh.
-    var next: Prepared? { ready["update"] ?? ready["refresh"] }
+    var next: Prepared? { availableBuild("update") ?? availableBuild("refresh") }
     /// There is a newer Poki than the installed one.
     var updateAvailable: Bool { latest.map(isNewer) ?? false }
     /// A newer Poki is out, but no signed copy of it is ready to install yet. Compared by
@@ -213,7 +227,7 @@ final class SelfSigner {
     /// keep one tag for every build, so a copy prepared from an earlier build has the same tag.
     var updateNotReady: Bool {
         guard updateAvailable, let latest else { return false }
-        guard let u = ready["update"] else { return true }
+        guard let u = availableBuild("update") else { return true }
         return u.version != latest.version || u.build != latest.build
     }
     /// Why Poki cannot download the update by itself, when it cannot. Nil when it can.
@@ -505,6 +519,9 @@ final class SelfSigner {
         if activeTeamID.isEmpty || preparedTeamID != activeTeamID {
             return .invalid("The prepared build was signed with a different Apple developer team. Prepare the build again.")
         }
+        if prepared.isExpired {
+            return .invalid("The prepared build’s provisioning profile has expired. Prepare the build again.")
+        }
         return .valid
     }
 
@@ -672,7 +689,7 @@ final class SelfSigner {
             await prepare(kind: "update", automatic: true)
             return
         }
-        if let days = daysLeft, days <= Self.refreshWithDaysLeft, ready["refresh"] == nil, ready["update"] == nil {
+        if let days = daysLeft, days <= Self.refreshWithDaysLeft, next == nil {
             await prepare(kind: "refresh", automatic: true)
         }
         remindIfExpiring()
@@ -683,8 +700,8 @@ final class SelfSigner {
     /// downloaded build stays ready for Install Update.
     func downloadAndInstallUpdate() async {
         if updateNotReady { await prepare(kind: "update") }
-        guard !updateNotReady, ready["update"] != nil, lastError == nil else { return }
-        await install()
+        guard !updateNotReady, let update = availableBuild("update"), lastError == nil else { return }
+        await install(expected: update)
     }
 
     func isNewer(_ rel: Release) -> Bool { isNewer(version: rel.version, build: rel.build) }
@@ -769,9 +786,11 @@ final class SelfSigner {
     }
 
     /// Installs the prepared build. iOS ends Poki when it lands; a notification brings it back.
-    func install() async {
+    func install(expected: Prepared? = nil) async {
         guard installFinish == .idle, working == nil, !checkingPhoneConnection else { return }
         guard let p = next else { log.add("signing", "install tapped, but no build is ready"); return }
+        // If the displayed update expired, do not silently install a renewal instead.
+        if let expected, expected != p { return }
         if status == nil {
             _ = await syncStatusAfterPrepare()
         }
