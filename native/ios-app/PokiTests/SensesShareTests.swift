@@ -4,6 +4,19 @@ import XCTest
 /// The Screen History card's parts, read from the on-device model's reply (2026-11-21).
 @MainActor
 final class SensesShareTests: XCTestCase {
+    func testRestoredUsageDurationRejectsInvalidMinutes() throws {
+        let now = Date()
+        func restored(_ minutes: Int) throws -> SensesShare.Use {
+            let use = SensesShare.Use(app: "example", from: now, to: now, minutes: minutes)
+            return try JSONDecoder().decode(SensesShare.Use.self, from: JSONEncoder().encode(use))
+        }
+        XCTAssertEqual(try restored(75).duration, .seconds(4500))
+        XCTAssertEqual(try restored(0).duration, .zero)
+        XCTAssertNil(try restored(Int.max).duration)
+        XCTAssertNil(try restored(Int.max / 60 + 1).duration)
+        XCTAssertNil(try restored(-1).duration)
+    }
+
     private func reads(_ app: String, from start: Date, count: Int, every: TimeInterval) -> [HistoryEntry] {
         (0..<count).map { HistoryEntry(id: Int64($0), at: start.addingTimeInterval(Double($0) * every), app: app, title: "", text: "") }
     }

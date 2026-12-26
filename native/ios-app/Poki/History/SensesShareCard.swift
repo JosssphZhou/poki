@@ -123,8 +123,10 @@ struct SensesShareCard: View {
                     Text(verbatim: when).font(.allo(.caption)).foregroundStyle(Color(.secondaryLabel)).lineLimit(1)
                 }
                 Spacer(minLength: 6)
-                Text(Duration.seconds(use.minutes * 60), format: .units(allowed: [.hours, .minutes], width: .abbreviated))
-                    .font(.caption.monospacedDigit()).foregroundStyle(Color(.secondaryLabel))
+                if let duration = use.duration {
+                    Text(duration, format: .units(allowed: [.hours, .minutes], width: .abbreviated))
+                        .font(.caption.monospacedDigit()).foregroundStyle(Color(.secondaryLabel))
+                }
             }
             .accessibilityElement(children: .combine)
         }
