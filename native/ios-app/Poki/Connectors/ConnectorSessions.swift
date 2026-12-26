@@ -46,16 +46,37 @@ actor MCPSessions {
         return client
     }
 
+    // A list request may finish after sign-in replaced the account's connection.
+    // Check again on the main actor, where the result is actually published.
+    private final class Refresh: @unchecked Sendable {
+        private let lock = NSLock()
+        private var superseded = false
+        var current: Bool { lock.withLock { !superseded } }
+        func invalidate() { lock.withLock { superseded = true } }
+    }
+    private var refreshes: [UUID: Refresh] = [:]
+
     /// Connects and lists the account's tools.
     func refresh(_ account: MCPConnectorAccount, connector: MCPConnector) async {
+        let refresh = Refresh()
+        refreshes.updateValue(refresh, forKey: account.id)?.invalidate()
+        defer {
+            if refreshes[account.id] === refresh { refreshes[account.id] = nil }
+        }
         do {
             let client = try await client(for: account, connector: connector)
+            guard refresh.current else { return }
             let tools = try await client.listAllTools()
-            await MainActor.run { MCPConnectors.shared.reached(account.id, tools: tools) }
+            await MainActor.run {
+                if refresh.current { MCPConnectors.shared.reached(account.id, tools: tools) }
+            }
         } catch {
+            guard refresh.current else { return }
             clients[account.id] = nil
             let words = MCPConnectorError.words(error)
-            await MainActor.run { MCPConnectors.shared.failed(account.id, words) }
+            await MainActor.run {
+                if refresh.current { MCPConnectors.shared.failed(account.id, words) }
+            }
         }
     }
 
@@ -81,8 +102,9 @@ actor MCPSessions {
     }
 
     func close(_ account: UUID) async {
-        await clients[account]?.close()
-        clients[account] = nil
+        refreshes.removeValue(forKey: account)?.invalidate()
+        let client = clients.removeValue(forKey: account)
+        await client?.close()
     }
 
     nonisolated static var metadata: McpOAuthClientMetadata {
