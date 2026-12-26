@@ -11,6 +11,7 @@ struct GymApp: App {
             NavigationStack {
                 if let scenario {
                     ScenarioScreen(scenario: scenario)
+                        .id(scenario)
                         .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Menu") { self.scenario = nil } } }
                 } else {
                     MenuScreen(pick: { scenario = $0 })

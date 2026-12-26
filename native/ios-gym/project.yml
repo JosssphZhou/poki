@@ -33,3 +33,20 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: nz.zheha.poki.gym
             CFBundleURLSchemes: [pokigym]
+  PokiGymUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [GymUITests]
+    dependencies:
+      - target: PokiGym
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: nz.zheha.poki.gym.uitests
+schemes:
+  PokiGym:
+    build:
+      targets:
+        PokiGym: all
+    test:
+      targets: [PokiGymUITests]
