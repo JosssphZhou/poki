@@ -397,6 +397,56 @@ extension MCPConnectorAccount.Asks {
 }
 
 
+@MainActor @Observable
+final class ConnectorServerCheck {
+    private var customName: String?
+    var name: String {
+        get { customName ?? found?.serverName ?? "" }
+        set { customName = newValue }
+    }
+
+    var address = "https://" {
+        didSet {
+            guard address != oldValue else { return }
+            active = nil
+            done = [:]
+            failure = nil
+            found = nil
+        }
+    }
+    private var active: UUID?
+    var checking: Bool { active != nil }
+    private(set) var done: [ConnectorProbe.Step: Int] = [:]
+    private(set) var failure: String?
+    private(set) var found: ConnectorProbe?
+
+    var url: URL? {
+        URL(string: address.trimmingCharacters(in: .whitespaces)).flatMap { $0.scheme == "https" && $0.host != nil ? $0 : nil }
+    }
+
+    func start(run: (URL, @escaping @MainActor (ConnectorProbe.Step, Int) -> Void) async throws -> ConnectorProbe) async {
+        guard !checking, let url else { return }
+        let id = UUID()
+        active = id
+        failure = nil
+        done = [:]
+        found = nil
+        defer { if active == id { active = nil } }
+        do {
+            let result = try await run(url) { [weak self] step, code in
+                guard let self, self.active == id else { return }
+                self.done[step] = code
+            }
+            guard active == id else { return }
+            if customName?.trimmingCharacters(in: .whitespaces).isEmpty == true { customName = nil }
+            found = result
+        } catch {
+            guard active == id else { return }
+            failure = (error as? ConnectorProbe.Failure)?.words ?? error.localizedDescription
+        }
+    }
+}
+
 /// Add Custom Connector, in two steps. Step 1: a name and the server's address, and a live check of
 /// the server that shows each step and what the server answered. Step 2: how Poki signs in, which
 /// OAuth client it uses, request headers and the transport, every choice explained in a line, and
@@ -404,25 +454,14 @@ extension MCPConnectorAccount.Asks {
 struct AddCustomConnectorView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft = CustomConnectorDraft()
-    @State private var name = ""
-    @State private var address = "https://"
-    @State private var checking = false
-    @State private var done: [ConnectorProbe.Step: Int] = [:]
-    @State private var failure: String?
-    /// What the check found: the steps stay on screen with it, and Next goes on to step 2.
-    @State private var found: ConnectorProbe?
+    @State private var check = ConnectorServerCheck()
     @State private var probe: ConnectorProbe?
-
-    private var url: URL? {
-        URL(string: address.trimmingCharacters(in: .whitespaces)).flatMap { $0.scheme == "https" && $0.host != nil ? $0 : nil }
-    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField(AppLocalization.text("Name"), text: $name)
-                        .onChange(of: name) { if !checking, found != nil { found = nil; done = [:] } }
+                    TextField(AppLocalization.text("Name"), text: $check.name)
                         .textInputAutocapitalization(.words)
                         .accessibilityIdentifier("customConnector.name")
                 } header: {
@@ -437,10 +476,9 @@ struct AddCustomConnectorView: View {
                     .settingsFooter()
                 }
                 Section {
-                    TextField(AppLocalization.text("Server Address"), text: $address)
+                    TextField(AppLocalization.text("Server Address"), text: $check.address)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                         .accessibilityIdentifier("customConnector.address")
-                        .onChange(of: address) { if !checking { found = nil; done = [:]; failure = nil } }
                 } footer: {
                     Group {
                         // Verbatim, so the example address is not a link.
@@ -448,20 +486,20 @@ struct AddCustomConnectorView: View {
                     }
                     .settingsFooter()
                 }
-                if checking || !done.isEmpty || failure != nil {
+                if check.checking || !check.done.isEmpty || check.failure != nil {
                     Section {
                         stepRow(.server, "Connecting to the Server")
                         stepRow(.signInSettings, "Looking Up Sign-In Settings")
                         stepRow(.provider, "Checking the Sign-In Provider")
                     } header: {
                         Group {
-                            SettingsHeader(checking ? "Checking the Server" : "Server Check")
+                            SettingsHeader(check.checking ? "Checking the Server" : "Server Check")
                         }
                         .settingsHeader()
                     } footer: {
                         Group {
-                            if let failure { Text(verbatim: failure).foregroundStyle(Tint.red) }
-                            else if found != nil { Text("Server found.") }
+                            if let failure = check.failure { Text(verbatim: failure).foregroundStyle(Tint.red) }
+                            else if check.found != nil { Text("Server found.") }
                         }
                         .settingsFooter()
                     }
@@ -475,15 +513,19 @@ struct AddCustomConnectorView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                StartButtons(primary: found == nil ? "Continue" : "Next", action: {
-                    if let found { probe = found } else { Task { await check() } }
+                StartButtons(primary: check.found == nil ? "Continue" : "Next", action: {
+                    if let found = check.found {
+                        probe = found
+                    } else {
+                        Task { await checkServer() }
+                    }
                 }, primaryID: "customConnector.continue")
-                    .disabled(url == nil || checking)
+                    .disabled(check.url == nil || check.checking)
             }
             .navigationDestination(item: $probe) { found in
                 CustomConnectorDetails(draft: draft,
-                                       name: name.trimmingCharacters(in: .whitespaces).isEmpty ? (found.serverName ?? url?.host ?? "") : name,
-                                       address: url?.absoluteString ?? address, probe: found, finish: { dismiss() })
+                                       name: check.name.trimmingCharacters(in: .whitespaces).isEmpty ? (found.serverName ?? check.url?.host ?? "") : check.name,
+                                       address: check.url?.absoluteString ?? check.address, probe: found, finish: { dismiss() })
             }
         }
         .presentationDetents([.large])
@@ -493,9 +535,9 @@ struct AddCustomConnectorView: View {
     @ViewBuilder private func stepRow(_ step: ConnectorProbe.Step, _ title: LocalizedStringKey) -> some View {
         HStack(spacing: 10) {
             Group {
-                if done[step] != nil {
+                if check.done[step] != nil {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(.systemGreen))
-                } else if checking {
+                } else if check.checking {
                     ProgressView()
                 } else {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(Color(.systemRed))
@@ -504,34 +546,19 @@ struct AddCustomConnectorView: View {
             .frame(width: 22)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.allo(.body))
-                if done[step] != nil { Text("Done").font(.allo(.footnote)).foregroundStyle(.secondary) }
+                if check.done[step] != nil { Text("Done").font(.allo(.footnote)).foregroundStyle(.secondary) }
             }
             Spacer()
-            if let code = done[step], code > 0 {
+            if let code = check.done[step], code > 0 {
                 Text(verbatim: String(code)).font(.allo(.subheadline)).monospacedDigit().foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
     }
 
-    private func check() async {
-        guard let url else { return }
-        // The keyboard goes down, so the check's steps are in sight.
+    private func checkServer() async {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        checking = true
-        failure = nil
-        done = [:]
-        found = nil
-        defer { checking = false }
-        do {
-            let result = try await ConnectorProbe.run(url) { step, code in done[step] = code }
-            if name.trimmingCharacters(in: .whitespaces).isEmpty, let serverName = result.serverName { name = serverName }
-            found = result
-        } catch let error as ConnectorProbe.Failure {
-            failure = error.words
-        } catch {
-            failure = error.localizedDescription
-        }
+        await check.start { url, progress in try await ConnectorProbe.run(url, progress: progress) }
     }
 }
 
