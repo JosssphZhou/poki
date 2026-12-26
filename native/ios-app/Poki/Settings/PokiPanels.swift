@@ -30,6 +30,7 @@ struct PokiAskBar: View {
     var scope: MemoryAsk.Scope
     @Environment(\.openURL) private var openURL
     @State private var editing = false
+    @State private var composing = false
 
     private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -42,7 +43,7 @@ struct PokiAskBar: View {
             // keyboard has committed them, so Pinyin or Zhuyin still composing does not search for
             // ㄊㄠ and empty the page (the owner, Nov 20 2026: nothing may fight the keyboard).
             AskTextField(placeholder: AppLocalization.text(scope == .memory ? LocalizedStringResource("Search or ask Poki") : LocalizedStringResource("Ask Poki")),
-                         text: $text, focused: $editing, onSubmit: send)
+                         text: $text, focused: $editing, composing: $composing, onSubmit: send)
                 .frame(minHeight: 34)
                 .accessibilityIdentifier("panel.ask")
             if hasText {
@@ -52,6 +53,7 @@ struct PokiAskBar: View {
                         .frame(width: 32, height: 32).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .disabled(composing)
                 .accessibilityLabel(Text("Ask Poki"))
                 .accessibilityIdentifier("panel.ask.send")
             }
@@ -63,6 +65,7 @@ struct PokiAskBar: View {
     }
 
     private func send() {
+        guard !composing else { return }
         MemoryAsk.ask(text, scope: scope, openURL: openURL)
         text = ""
         editing = false
@@ -75,6 +78,7 @@ struct AskTextField: UIViewRepresentable {
     var placeholder: String
     @Binding var text: String
     @Binding var focused: Bool
+    @Binding var composing: Bool
     var onSubmit: () -> Void
 
     func makeUIView(context: Context) -> UITextField {
@@ -116,13 +120,16 @@ struct AskTextField: UIViewRepresentable {
         init(parent: AskTextField) { self.parent = parent }
 
         @objc func changed(_ field: UITextField) {
-            guard field.markedTextRange == nil else { return }
+            let marked = field.markedTextRange != nil
+            if parent.composing != marked { parent.composing = marked }
+            guard !marked else { return }
             if parent.text != field.text ?? "" { parent.text = field.text ?? "" }
         }
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
             // Return while composing belongs to the keyboard (it commits); the send waits.
             guard field.markedTextRange == nil else { return true }
+            parent.composing = false
             parent.text = field.text ?? ""
             parent.onSubmit()
             return false
@@ -130,6 +137,7 @@ struct AskTextField: UIViewRepresentable {
 
         func textFieldDidBeginEditing(_ field: UITextField) { if !parent.focused { parent.focused = true } }
         func textFieldDidEndEditing(_ field: UITextField) {
+            parent.composing = false
             parent.text = field.text ?? ""
             if parent.focused { parent.focused = false }
         }
