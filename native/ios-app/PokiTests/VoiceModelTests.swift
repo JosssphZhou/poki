@@ -4013,6 +4013,47 @@ extension VoiceModelTests {
         }
     }
 
+    func testCodexVoiceIgnoresCompletionsFromAnEarlierTurn() async throws {
+        let mock = CodexBridgeMock(storage: storage.storage)
+        defer { mock.codex.stop() }
+        let drained = expectation(description: "Earlier callbacks processed")
+        let legacy = expectation(description: "Completion without a turn ID")
+        let completed = expectation(description: "Current turn completed")
+        var completions: [String] = []
+        try await mock.codex.prepare(
+            onEvent: { method, params in
+                if method == "test/barrier" { drained.fulfill() }
+                if method == "poki/backend/turnCompleted", params["turnId"] == nil { legacy.fulfill() }
+                if method == "poki/backend/turnCompleted", let id = params["turnId"] as? String {
+                    completions.append(id)
+                    if id == "current" { completed.fulfill() }
+                }
+            },
+            onTool: { _, _ in ("ok", false, nil) }
+        )
+        _ = try await mock.codex.start(offer: "sdp-offer")
+
+        mock.pushEvent("poki/backend/turnStarted", ["turnId": "old"])
+        mock.pushEvent("poki/backend/turnStarted", ["turnId": "current"])
+        mock.pushEvent("poki/backend/agentMessage", ["turnId": "current", "text": "Current reply"])
+        mock.pushEvent("poki/backend/turnCompleted", ["turnId": "old", "status": "failed"])
+        mock.pushEvent("poki/backend/turnCompleted", ["turnId": "old", "status": "completed", "finalText": "Old reply"])
+        mock.pushEvent("test/barrier")
+        await fulfillment(of: [drained], timeout: 2)
+        XCTAssertTrue(completions.isEmpty)
+        XCTAssertTrue(mock.speechAppends().isEmpty)
+
+        mock.pushEvent("poki/backend/turnCompleted", ["turnId": "current", "status": "completed"])
+        await fulfillment(of: [completed], timeout: 2)
+        XCTAssertEqual(completions, ["current"])
+        XCTAssertEqual(mock.speechAppends(), ["Current reply"])
+
+        mock.pushEvent("poki/backend/turnStarted", ["turnId": "next"])
+        mock.pushEvent("poki/backend/turnCompleted", ["status": "completed", "finalText": "Legacy reply"])
+        await fulfillment(of: [legacy], timeout: 2)
+        XCTAssertEqual(mock.speechAppends(), ["Current reply", "Legacy reply"])
+    }
+
     func testCodexVoiceFailedToolDeliverySuppressesPrematureCompletionSpeech() async throws {
         let mock = CodexBridgeMock(storage: storage.storage, shouldFailSend: { $0["result"] != nil && $0["id"] as? String == "tool-req-1" })
         defer { mock.codex.stop() }

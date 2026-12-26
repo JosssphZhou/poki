@@ -487,6 +487,9 @@ final class CodexVoice: SubscriptionVoice {
                 }
             }
         case "poki/backend/turnCompleted":
+            if let turnID = params["turnId"] as? String, let activeTurnID, turnID != activeTurnID {
+                return
+            }
             let status = params["status"] as? String ?? "unknown"
             if status == "completed", inFlightTools > 0 {
                 deferredTurnCompleted = params
