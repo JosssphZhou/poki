@@ -11,6 +11,21 @@ import XCTest
 
 @MainActor
 final class VoiceModelTests: XCTestCase {
+    #if DEBUG
+    func testRecordedVoiceReplayRangeRejectsMalformedEndpoints() {
+        XCTAssertEqual(VoiceModel.replayRange("7"), 7...7)
+        XCTAssertEqual(VoiceModel.replayRange("01-09"), 1...9)
+        XCTAssertEqual(VoiceModel.replayRange("1-99"), 1...99)
+        let invalid = [
+            "", "0", "100", "5-3", "1-100", "-1", "+1", "1-", "1--3", "1-x", "x-3",
+            "1-2-9", "1-x-99", "1-99999999999999999999999",
+        ]
+        for input in invalid {
+            XCTAssertNil(VoiceModel.replayRange(input), input)
+        }
+    }
+    #endif
+
     func testSavedVoiceIntentIsHiddenWithoutDeprecatingExistingShortcuts() {
         let savedIntent: Any.Type = TalkToPokiIntent.self
         XCTAssertFalse(savedIntent is any DeprecatedAppIntent.Type)
