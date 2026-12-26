@@ -1407,6 +1407,8 @@ final class FastVoiceEndToEndTests: XCTestCase {
         var lookCount = 0
         var doCount = 0
         var lookCancelled = false
+        let screen = VoicePhoneResult(text: " 1 Button \"确认\" (10, 10)", failed: false, screen: nil)
+        var waitingForPrewarm = true
         var lookGate: CheckedContinuation<VoicePhoneResult, Never>?
 
         let voice = VoiceModel(
@@ -1415,6 +1417,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
             phoneToolResult: { name, _, cancellation in
                 if name == "look" {
                     lookCount += 1
+                    guard waitingForPrewarm, lookCount == 1 else { return screen }
                     let result = await withCheckedContinuation { continuation in
                         lookGate = continuation
                     }
@@ -1467,12 +1470,17 @@ final class FastVoiceEndToEndTests: XCTestCase {
         while lookGate == nil, ContinuousClock.now < waitLook {
             await Task.yield()
         }
+        waitingForPrewarm = false
+        guard let gate = lookGate else {
+            voice.stop()
+            return XCTFail("Expected a pending prewarm before the next partial")
+        }
         // Subsequent partials must keep the first prewarm running rather than cancelling it into a second round.
         recognizer.emit("点击确", isFinal: false)
         recognizer.emit("点击确认按钮", isFinal: false)
         await Task.yield()
 
-        lookGate?.resume(returning: VoicePhoneResult(text: " 1 Button \"确认\" (10, 10)", failed: false, screen: nil))
+        gate.resume(returning: screen)
         lookGate = nil
 
         recognizer.emit("点击确认按钮", isFinal: true)
