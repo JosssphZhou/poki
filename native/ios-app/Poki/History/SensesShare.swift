@@ -11,6 +11,12 @@ struct SensesShare: Codable, Equatable {
         var from: Date
         var to: Date
         var minutes: Int
+
+        // Restored sessions can contain minute counts outside the range produced by uses().
+        var duration: Duration? {
+            guard minutes >= 0, minutes <= Int.max / 60 else { return nil }
+            return .seconds(minutes * 60)
+        }
     }
 
     struct Item: Codable, Equatable {
