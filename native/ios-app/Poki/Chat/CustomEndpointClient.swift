@@ -184,8 +184,11 @@ final class CustomEndpointClient: ProviderHTTPClient, @unchecked Sendable {
             let removedCacheKey = payload.removeValue(forKey: "prompt_cache_key") != nil
             let removedStore = updated.url?.path.hasSuffix("/chat/completions") == true
                 ? payload.removeValue(forKey: "store") != nil : false
-            guard removedCacheKey || removedStore,
-                  let encoded = try? JSONSerialization.data(withJSONObject: payload) else { return updated }
+            // A gateway may render tool schemas in wire order before the conversation.
+            // Keep that prefix stable even when no metadata needed stripping.
+            let hasTools = (payload["tools"] as? [Any])?.isEmpty == false
+            guard removedCacheKey || removedStore || hasTools,
+                  let encoded = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else { return updated }
             updated.httpBody = encoded
             if let fields = updated.allHTTPHeaderFields {
                 for key in fields.keys where key.lowercased() == "content-length" {
