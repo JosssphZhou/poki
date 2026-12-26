@@ -335,10 +335,8 @@ final class ModelSessionMetadataTests: XCTestCase {
             let owner = ChatModel(app: app, store: store)
             defer { owner.stop() }
             owner.newConversation()
-            let originalApp = AskPoki.app
-            let originalChat = AskPoki.chat
-            AskPoki.install(app: app, chat: owner)
-            defer { if let originalApp, let originalChat { AskPoki.install(app: originalApp, chat: originalChat) } }
+            let restore = bindAskPoki(app: app, chat: owner)
+            defer { restore() }
 
             let owned = PendingApproval(id: UUID().uuidString, app: "Phone",
                                         summary: "Synthetic owned action", reason: "a call (in Phone)",

@@ -158,6 +158,31 @@ final class AppModelTests: XCTestCase {
 
     override func tearDown() async throws { AppLocalization.shared.preference = language }
 
+    func testIsolatedAskPokiRestoresBindingsOnReturnAndCancellation() async throws {
+        let original = (AskPoki.app, AskPoki.chat)
+        defer { AskPoki.bind(app: original.0, chat: original.1) }
+        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: FakeAutomation())
+        let chat = ChatModel(app: app)
+        let owner = ChatModel(app: app)
+        let bindings: [(AppModel?, ChatModel?)] = [(nil, nil), (app, nil), (nil, owner), (app, owner)]
+        for (priorApp, priorChat) in bindings {
+            AskPoki.bind(app: priorApp, chat: priorChat)
+            await withIsolatedAskPoki(app: app, chat: chat) {}
+            XCTAssertTrue(AskPoki.app === priorApp)
+            XCTAssertTrue(AskPoki.chat === priorChat)
+            do {
+                try await withIsolatedAskPoki(app: app, chat: chat) {
+                    XCTAssertTrue(AskPoki.app === app)
+                    XCTAssertTrue(AskPoki.chat === chat)
+                    throw CancellationError()
+                }
+                XCTFail("Expected cancellation")
+            } catch is CancellationError {}
+            XCTAssertTrue(AskPoki.app === priorApp)
+            XCTAssertTrue(AskPoki.chat === priorChat)
+        }
+    }
+
     private func model() -> (AppModel, FakeLauncher) {
         let launcher = FakeLauncher()
         let model = AppModel(launcher: launcher, pairer: FakePairing())
