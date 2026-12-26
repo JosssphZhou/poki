@@ -46536,6 +46536,28 @@
         }
       }
     },
+    "The prepared build’s provisioning profile has expired. Prepare the build again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The prepared build’s provisioning profile has expired. Prepare the build again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本的描述文件已过期。请重新准备该版本。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本的描述檔已過期。請重新準備該版本。"
+          }
+        }
+      }
+    },
     "The primary download server is unavailable. Poki is using a backup server for this update.": {
       "localizations": {
         "zh-Hans": {

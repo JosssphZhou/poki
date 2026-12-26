@@ -266,8 +266,11 @@ struct SigningSection: View {
                 if let next = signer.next {
                     // Idle is partly time (a minute since the last agent step), which nothing observes, so
                     // the row looks again every few seconds instead of staying as it was first drawn.
-                    TimelineView(.periodic(from: .now, by: 5)) { _ in
+                    TimelineView(.periodic(from: .now, by: 5)) { context in
                         SignerAction(signer: signer, title: next.kind == "update" ? "Install Update" : "Install Renewal", systemImage: "arrow.down.app") { await signer.install(expected: next) }
+                            .onChange(of: context.date, initial: true) { _, date in
+                                signer.expireReadyBuilds(at: date)
+                            }
                     }
                 }
             }

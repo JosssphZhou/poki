@@ -211,6 +211,13 @@ final class SelfSigner {
         return build
     }
 
+    // Publish a change for rows that captured a build before its profile expired.
+    func expireReadyBuilds(at date: Date) {
+        for (kind, build) in ready where build.expires <= date {
+            ready[kind] = nil
+        }
+    }
+
     /// The build Install would put on: an update when one is ready, else a refresh.
     var next: Prepared? { availableBuild("update") ?? availableBuild("refresh") }
     /// There is a newer Poki than the installed one.

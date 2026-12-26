@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import Poki
 
@@ -614,6 +615,40 @@ final class SelfSignerTests: XCTestCase {
         XCTAssertEqual(signer.ready["update"]?.bundle_id, "nz.zheha.poki.TEAMA")
         XCTAssertEqual(signer.ready["update"]?.team_id, "TEAMA")
         XCTAssertTrue(FileManager.default.fileExists(atPath: matchingManifest.path))
+    }
+
+    func testSigningTickInvalidatesDisplayedUpdateAtExpiry() async throws {
+        let home = try makeIsolatedSignerHome()
+        let fake = FakeSignerTransport(teamID: "TEAMA")
+        let signer = SelfSigner(
+            transport: { try await fake.send($0, $1) },
+            homeURL: home,
+            installedBundleID: "nz.zheha.poki.TEAMA"
+        )
+        await signer.reload()
+        for (kind, days) in [("update", 1), ("refresh", 730)] {
+            try writePreparedFixture(
+                in: home, kind: kind, bundleID: "nz.zheha.poki.TEAMA", teamID: "TEAMA",
+                expires: Date().addingTimeInterval(Double(days) * 86_400)
+            )
+        }
+        signer.loadReady()
+        let redraw = expectation(description: "Signing section observes a new install target")
+        let displayed = withObservationTracking {
+            signer.next
+        } onChange: {
+            redraw.fulfill()
+        }
+        let update = try XCTUnwrap(displayed)
+        XCTAssertEqual(update.kind, "update")
+        signer.expireReadyBuilds(at: update.expires.addingTimeInterval(-1))
+        XCTAssertEqual(signer.next, update)
+        signer.expireReadyBuilds(at: update.expires)
+        await fulfillment(of: [redraw], timeout: 1)
+        let renewal = try XCTUnwrap(signer.next)
+        XCTAssertEqual(renewal.kind, "refresh")
+        signer.expireReadyBuilds(at: renewal.expires)
+        XCTAssertNil(signer.next)
     }
 
     func testExpiredUpdateDoesNotHideValidRenewal() async throws {
