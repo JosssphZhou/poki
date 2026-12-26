@@ -2506,8 +2506,8 @@ final class FrontendSubtractionTests: XCTestCase {
     /// The home line says it again, under 752's headline and ahead of an open setup step, and links to
     /// Updates. The drawer's reminder row says the same.
     func testHomeLineAndDrawerWarnInTheLastTwoDaysOfSigning() {
-        defer { UserDefaults.standard.removeObject(forKey: "pokiSigningDays") }
-        UserDefaults.standard.set(1.0, forKey: "pokiSigningDays")
+        let restore = installSigningTestHooks(["pokiSigningDays": 1.0])
+        defer { restore() }
         let ending = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
         ending.setup.loopback = .none
         let hint = SetupIssueHint.homeLine(model: ending)
