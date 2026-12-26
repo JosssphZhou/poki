@@ -525,7 +525,7 @@ final class GeminiVoiceTests: XCTestCase {
     ) async throws -> (VoiceModel, AdapterHarnessConnection) {
         try ModelKeys.save("test-gemini-placeholder", for: .gemini, storage: storage)
         VoiceDirect.set(.gemini, on: true, explicit: true, storage: storage)
-        var activeLink: AdapterHarnessConnection!
+        var activeLink: AdapterHarnessConnection?
         let voice = VoiceModel(
             clearTap: { _, _, _ in .clear },
             phoneTool: phoneTool,
@@ -547,7 +547,7 @@ final class GeminiVoiceTests: XCTestCase {
             storage: storage
         )
         await voice.start(microphone: false)
-        return (voice, activeLink)
+        return (voice, try XCTUnwrap(activeLink, "Gemini did not create a harness connection"))
     }
 
     func testVoiceSocketLinkSendsAndPlaysOverItsWebSocketAndClearsQueuedPlayback() async throws {
@@ -2961,7 +2961,9 @@ final class GeminiVoiceTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
 
-        XCTAssertEqual(capturedGoals.count, 2)
+        guard capturedGoals.count == 2 else {
+            return XCTFail("Expected two delegated goals, received \(capturedGoals.count)")
+        }
         XCTAssertEqual(capturedGoals[0], "Check screen")
         XCTAssertTrue(
             capturedGoals[1].contains("Xiaohongshu (com.xingin.discover)"),
@@ -2996,7 +2998,7 @@ final class GeminiVoiceTests: XCTestCase {
             ],
         ], controls: controls)
         XCTAssertEqual(silentFrames.count, 1)
-        XCTAssertEqual((silentFrames[0]["clientContent"] as? [String: Any])?["turnComplete"] as? Bool, false)
+        XCTAssertEqual((silentFrames.first?["clientContent"] as? [String: Any])?["turnComplete"] as? Bool, false)
         let afterCreate = adapter.translateClientEvent(["type": "response.create"], controls: controls)
         XCTAssertTrue(afterCreate.isEmpty, "silent progress note must not arm response.create to trigger unprompted speech: \(afterCreate)")
 
@@ -3388,7 +3390,9 @@ final class GeminiVoiceTests: XCTestCase {
         XCTAssertEqual(doAttempts, 2, "follow-up do must not be blocked by needs_fresh_evidence")
         XCTAssertEqual(voice.goalTracker.activeGoal?.needsFreshEvidence, false, "successful look retry must clear needsFreshEvidence")
         // Verify busy backoff actually spaced out the retries instead of 0ms hammering.
-        XCTAssertGreaterThanOrEqual(recordedLookTimestamps.count, 3)
+        guard recordedLookTimestamps.count >= 3 else {
+            return XCTFail("Expected three look timestamps, received \(recordedLookTimestamps.count)")
+        }
         let firstGap = recordedLookTimestamps[1].timeIntervalSince(recordedLookTimestamps[0])
         let secondGap = recordedLookTimestamps[2].timeIntervalSince(recordedLookTimestamps[1])
         XCTAssertGreaterThanOrEqual(firstGap, 0.35, "first busy retry should back off (~450ms), saw \(firstGap)s")
