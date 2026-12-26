@@ -427,17 +427,17 @@ final class FastVoiceActionsTests: XCTestCase {
         )
 
         // 1. Delayed post-action read after a confirmed tap must report the pre-read actionFinishedUptime.
-        var clockNow: TimeInterval = 200.0
+        let tapClock = LockedClock(200)
         var tapEvents: [FastVoiceActionEvent] = []
         let delayedReadActions = FastVoiceActions(
-            uptime: { clockNow },
+            uptime: { tapClock.read() },
             tool: { name, _ in
                 if name == "look" {
                     return PokiCore.ToolAnswer(text: " 12 Button \"Go\" (20, 40)", jpeg: nil, isError: false)
                 }
-                let inputFinishedAt = clockNow + 0.15
+                let inputFinishedAt = tapClock.now + 0.15
                 // Simulate an extra 900 ms post-action screen refresh after input finished.
-                clockNow += 1.05
+                tapClock.now += 1.05
                 return PokiCore.ToolAnswer(
                     text: "did: tap 12",
                     jpeg: nil,
@@ -457,6 +457,7 @@ final class FastVoiceActionsTests: XCTestCase {
         )
         let tapOutcome = await delayedReadActions.run("点击Go") { tapEvents.append($0) }
         XCTAssertEqual(tapOutcome, .completed)
+        XCTAssertEqual(tapClock.read(), 201.05, accuracy: 0.0001)
         XCTAssertEqual(tapEvents, [
             .stateChanged(isTyping: false),
             .inputCommitted(isTyping: false, completedAtUptime: 200.15),
@@ -491,16 +492,16 @@ final class FastVoiceActionsTests: XCTestCase {
         XCTAssertEqual(unconfirmed, .completed)
         XCTAssertEqual(unconfirmedEvents, [.stateChanged(isTyping: false)])
 
-        var settingsClock: TimeInterval = 300.0
+        let settingsClock = LockedClock(300)
         var settingsEvents: [FastVoiceActionEvent] = []
         let settingsActions = FastVoiceActions(
-            uptime: { settingsClock },
+            uptime: { settingsClock.read() },
             tool: { _, _ in
                 XCTFail("Opening a settings link needs no follow-up action")
                 return PokiCore.ToolAnswer(text: "settled", jpeg: nil, isError: false)
             },
             openLink: { _ in
-                settingsClock += 0.08
+                settingsClock.now += 0.08
                 return true
             }
         )
