@@ -1169,6 +1169,10 @@ final class GeminiVoiceTests: XCTestCase {
     }
 
     func testSocketOpeningAudioBuffers16kPCMAndFlushesInOrderedChunksOverWebSocket() async throws {
+        func pcmBytes(_ samples: [Int16]) -> Data {
+            samples.map(\.littleEndian).withUnsafeBytes { Data($0) }
+        }
+
         // 1. Verify bounded ring buffer drops oldest samples beyond capacity.
         let ring = SocketOpeningAudio(session: 1, maxBufferedSamples: 1_600, zeroInputRecoveryEnabled: false)
         let overflowSamples = (1...2_400).map { Int16($0) }
@@ -1180,9 +1184,7 @@ final class GeminiVoiceTests: XCTestCase {
             XCTAssertLessThanOrEqual(chunk.count, SocketOpeningAudio.chunkBytes)
             drainedRing.append(chunk)
         }
-        XCTAssertEqual(drainedRing.count, 1_600 * 2)
-        let firstKept = drainedRing.withUnsafeBytes { Int16(littleEndian: $0.load(as: Int16.self)) }
-        XCTAssertEqual(firstKept, 801)
+        XCTAssertEqual(drainedRing, pcmBytes(Array(overflowSamples.suffix(1_600))))
 
         // 2. Verify pre-connect 16 kHz PCM flushes sequentially in 20-40 ms chunks after allowSending.
         let server = try LocalWebSocketServer { frame, server in
@@ -1222,22 +1224,17 @@ final class GeminiVoiceTests: XCTestCase {
 
         let audioFrames = server.received.compactMap { ($0["realtimeInput"] as? [String: Any])?["audio"] as? [String: Any] }
         var chunkSizes: [Int] = []
-        var reconstructed: [Int16] = []
+        var reconstructed = Data()
         for frame in audioFrames {
             XCTAssertEqual(frame["mimeType"] as? String, "audio/pcm;rate=16000")
             let raw = try XCTUnwrap((frame["data"] as? String).flatMap { Data(base64Encoded: $0) })
             XCTAssertGreaterThanOrEqual(raw.count, SocketOpeningAudio.minChunkBytes)
             XCTAssertLessThanOrEqual(raw.count, SocketOpeningAudio.chunkBytes)
             chunkSizes.append(raw.count)
-            raw.withUnsafeBytes { bytes in
-                for i in stride(from: 0, to: raw.count, by: 2) {
-                    let value = UInt16(bytes[i]) | (UInt16(bytes[i + 1]) << 8)
-                    reconstructed.append(Int16(bitPattern: value))
-                }
-            }
+            reconstructed.append(raw)
         }
         XCTAssertEqual(chunkSizes, [1280, 1280, 640])
-        XCTAssertEqual(reconstructed, expectedSamples)
+        XCTAssertEqual(reconstructed, pcmBytes(expectedSamples))
     }
 
     func testGeminiOpeningCaptureTimeoutHandsOff16kPCMToLocalDictation() async throws {
