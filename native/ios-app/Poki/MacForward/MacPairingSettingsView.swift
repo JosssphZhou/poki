@@ -164,7 +164,14 @@ enum MacForwardProbeCopy {
 @Observable
 @MainActor
 final class MacPairingManualModel {
-    var serverAddress: String
+    var serverAddress: String {
+        didSet {
+            if selectedMacName != nil,
+               MacForwardEndpoint(string: oldValue) != MacForwardEndpoint(string: serverAddress) {
+                selectedMacName = nil
+            }
+        }
+    }
     var pairingCode: String
     var selectedMacName: String?
     private(set) var isSubmitting = false
