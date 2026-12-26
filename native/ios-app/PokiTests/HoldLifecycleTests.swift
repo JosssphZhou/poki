@@ -1,9 +1,27 @@
 import Network
+import UIKit
 import XCTest
 @testable import Poki
 
 @MainActor
 final class HoldLifecycleTests: XCTestCase {
+    func testQueuedNotificationsStayWithTheirRun() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let center = NotificationCenter()
+        let hold = Hold(file: file, center: center, makeConnection: { _ in nil })
+        defer { hold.stop() }
+        hold.start()
+        center.post(name: UIApplication.willResignActiveNotification, object: nil)
+        hold.stop()
+        hold.start()
+        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        await Task { @MainActor in }.value
+
+        XCTAssertTrue(hold.log.contains { $0.hasSuffix("will enter foreground") })
+        XCTAssertFalse(hold.log.contains { $0.hasSuffix("will resign active") })
+    }
+
     func testReleasingActiveHoldInvalidatesItsRunLoopTimer() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
