@@ -3320,6 +3320,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
         let sessionAdapter = E2EAudioSessionAdapter()
         let engineAdapter = E2EAudioEngineAdapter()
         var sonioxTransports: [E2ESonioxTransport] = []
+        var holdConnect = true
         var secondConnectGate: CheckedContinuation<Void, Error>?
 
         let stubSelection = FastVoiceModelSelection(
@@ -3368,6 +3369,10 @@ final class FastVoiceEndToEndTests: XCTestCase {
                 let transport = GatedSonioxTransport()
                 if gatedTransports.count == 1 {
                     transport.onSuspendConnect = { cont in
+                        guard holdConnect, secondConnectGate == nil else {
+                            cont.resume(throwing: CancellationError())
+                            return
+                        }
                         secondConnectGate = cont
                     }
                 }
@@ -3426,7 +3431,12 @@ final class FastVoiceEndToEndTests: XCTestCase {
 
         let capture = VoiceLogCapture("fast-private-diag")
         let started = await voice.start(microphone: true)
-        defer { if voice.isOn { voice.stop() } }
+        defer {
+            holdConnect = false
+            if voice.isOn { voice.stop() }
+            secondConnectGate?.resume(throwing: CancellationError())
+            secondConnectGate = nil
+        }
         XCTAssertNotNil(started)
         await waitForCondition { gatedTransports.count == 1 }
 
@@ -3454,7 +3464,8 @@ final class FastVoiceEndToEndTests: XCTestCase {
         let preConnectFrame = Data([0x22, 0x02, 0x22, 0x02])
         engineAdapter.emitPCM?(preConnectFrame)
 
-        secondConnectGate?.resume()
+        holdConnect = false
+        try XCTUnwrap(secondConnectGate).resume()
         secondConnectGate = nil
         let secondTransport = try requiredEvent(gatedTransports, at: 1)
         await waitForCondition { secondTransport.sentBinaries.reduce(Data(), +).count >= duringAction.count + preConnectFrame.count }
