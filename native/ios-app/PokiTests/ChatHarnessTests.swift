@@ -4346,13 +4346,22 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertEqual(carries, [true, false, true], "the restored summary follows the switch on each send")
     }
 
+    private func requireEmptyNotes(_ store: SkillStore) throws {
+        try XCTSkipUnless(store.notes.isEmpty, "The zero-note chat requires an empty memory store.")
+    }
+
+    func testZeroNoteFixtureLeavesExistingOwnerNotesIntact() throws {
+        let store = SkillStore(url: nil)
+        try requireEmptyNotes(store)
+        let note = try XCTUnwrap(store.remember("Synthetic note", by: SkillStore.owner, locked: true))
+        XCTAssertThrowsError(try requireEmptyNotes(store)) { XCTAssertTrue($0 is XCTSkip) }
+        XCTAssertEqual(store.notes.map(\.id), [note.id])
+        XCTAssertEqual(store.notes.first?.locked, true)
+        XCTAssertEqual(store.notes.first?.by, SkillStore.owner)
+    }
+
     func testZeroNoteTasksOmitMemoryAttributionAndObsoleteFinishField() async throws {
-        let priorNotes = SkillStore.shared.notes
-        let backup = priorNotes.isEmpty ? nil : try SkillStore.shared.exportData()
-        for note in priorNotes { MemoryLibrary.shared.forget(note.id) }
-        defer {
-            if let backup { _ = try? SkillStore.shared.importData(backup, by: "Poki") }
-        }
+        try requireEmptyNotes(.shared)
 
         let server = try FakeCompletions(replies: [
             FakeCompletions.tool("finish_task", [
