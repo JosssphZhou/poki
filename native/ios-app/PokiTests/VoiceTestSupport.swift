@@ -129,7 +129,7 @@ final class BridgeTroubleStub: URLProtocol {
 }
 
 /// A voice bridge stub whose `/token` response stays suspended until released by the test.
-final class DelayedBridgeStub: URLProtocol, @unchecked Sendable {
+final class DelayedBridgeStub: URLProtocol {
     static let address = "http://voice-delayed-bridge.test/voice/0123456789abcdef"
     private static let lock = NSLock()
     nonisolated(unsafe) private static var pending: [DelayedBridgeStub] = []
@@ -187,12 +187,22 @@ final class DelayedBridgeStub: URLProtocol, @unchecked Sendable {
 
 /// OpenAI's client_secrets endpoint, served without the network: it keeps the session Poki asked for.
 final class OpenAIStub: URLProtocol {
-    nonisolated(unsafe) static var session: [String: Any]?
-    nonisolated(unsafe) static var responsesReply: (status: Int, body: String)?
+    private static let capturedSession = LockedBox<[String: Any]?>(nil)
+    private static let reply = LockedBox<(status: Int, body: String)?>(nil)
+    static var session: [String: Any]? {
+        get { capturedSession.get() }
+        set { capturedSession.set(newValue) }
+    }
+    static var responsesReply: (status: Int, body: String)? {
+        get { reply.get() }
+        set { reply.set(newValue) }
+    }
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "api.openai.com" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        Self.session = (try? JSONSerialization.jsonObject(with: request.testHTTPBodyData) as? [String: Any])?["session"] as? [String: Any]
+        if request.url?.path() == "/v1/realtime/client_secrets" || request.url?.path() == "/v1/live/sessions" {
+            Self.session = (try? JSONSerialization.jsonObject(with: request.testHTTPBodyData) as? [String: Any])?["session"] as? [String: Any]
+        }
         if request.url?.path() == "/v1/responses", let reply = Self.responsesReply {
             respond(status: reply.status, body: reply.body)
             return
