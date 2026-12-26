@@ -4663,7 +4663,22 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertEqual(Self.cards(in: widenChat).count, 1, "Widened task must still render the 12306 card")
     }
 
+    private func requireEmptyMigrationStore(_ store: SkillStore) throws {
+        try XCTSkipUnless(store.skills.isEmpty && store.notes.isEmpty && store.pages.isEmpty && store.runLog.isEmpty,
+                          "Migration exports the entire memory store. Use a fresh test host.")
+    }
+
+    func testMigrationFixturePreservesExistingMemory() throws {
+        let store = SkillStore(url: nil)
+        try requireEmptyMigrationStore(store)
+        let note = try XCTUnwrap(store.remember("n101", by: SkillStore.owner))
+        XCTAssertThrowsError(try requireEmptyMigrationStore(store)) { XCTAssertTrue($0 is XCTSkip) }
+        XCTAssertEqual(store.notes.map(\.id), [note.id])
+    }
+
     func testChineseAppTaskOffersMatchingSkillInPromptAndOmitsUnrelatedSkills() async throws {
+        let store = SkillStore.shared
+        try requireEmptyMigrationStore(store)
         let skillName = "查电池健康"
         let session = FakeAutomation()
         _ = session.prepare()
@@ -4697,12 +4712,7 @@ final class ChatHarnessTests: XCTestCase {
         let chat = chat(on: server, transport: transport)
         let app = try XCTUnwrap(self.app)
 
-        for old in ["查电池健康", "查看本机版本", "查看今日日程", "返回主屏幕"] {
-            _ = await app.runTool("skills", arguments: Self.json(["action": "forget", "name": old]))
-        }
-        for noteID in ["n101", "n102"] {
-            _ = await app.runTool("skills", arguments: Self.json(["action": "forget_note", "text": noteID]))
-        }
+        defer { SessionStore.shared.delete(chat.sessionID) }
 
         // Scenario (d): Legacy v1 (`poki.agent-backup/1`) routines migration & Settings > Memory UI rendering
         let legacyV1Backup = """
@@ -4819,7 +4829,15 @@ final class ChatHarnessTests: XCTestCase {
         }
         """
         let importedLegacy = await app.runTool("skills", arguments: Self.json(["action": "import", "data": legacyV1Backup]))
-        XCTAssertFalse(importedLegacy.isError, importedLegacy.text)
+        guard !importedLegacy.isError else { return XCTFail(importedLegacy.text) }
+        defer {
+            for name in [skillName, "查看本机版本", "查看今日日程", "返回主屏幕"] {
+                _ = store.forget(name, by: "Poki")
+            }
+            for id in ["n101", "n102"] where store.note(id)?.id == id {
+                _ = store.forgetNote(id, by: "Poki")
+            }
+        }
         XCTAssertTrue(importedLegacy.text.contains("4 skills added"), importedLegacy.text)
 
         let exportedV2 = await app.runTool("skills", arguments: Self.json(["action": "export"]))
@@ -4865,16 +4883,6 @@ final class ChatHarnessTests: XCTestCase {
         // Remove the 3 extra migrated skills so only "查电池健康" remains for scenarios (a) and (c)
         for extra in ["查看本机版本", "查看今日日程", "返回主屏幕"] {
             _ = await app.runTool("skills", arguments: Self.json(["action": "forget", "name": extra]))
-        }
-        defer {
-            Task {
-                for name in ["查电池健康", "查看本机版本", "查看今日日程", "返回主屏幕"] {
-                    _ = await app.runTool("skills", arguments: Self.json(["action": "forget", "name": name]))
-                }
-                for noteText in ["美团外卖饮品默认少冰三分糖", "妈妈在通讯录里存的名字是 Mama"] {
-                    _ = await app.runTool("skills", arguments: Self.json(["action": "forget_note", "text": noteText]))
-                }
-            }
         }
 
         // Scenario (a): Chinese skill selection & first-step replay
