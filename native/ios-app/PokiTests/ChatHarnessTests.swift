@@ -33,11 +33,11 @@ final class ChatHarnessTests: XCTestCase {
     /// without a session (the Debug probe's call), so routines reaches the app's own memory.
     private func chat(on server: FakeCompletions, transport: HTTPTransport? = nil,
                       automation: InProcessAutomation = PKInProcess.shared(), kind: SavedSession.Kind = .handoff, readyForProbe: Bool = true,
-                      store: SessionStore? = nil) -> ChatModel {
+                      store: SessionStore? = nil, memory: SkillStore = .shared) -> ChatModel {
         ModelKeys.customURL = "http://127.0.0.1:\(server.port)/v1"
         ModelKeys.customModel = "fake-model"
         ModelKeys.selectedProvider = .custom
-        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: automation, transport: transport)
+        let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing(), automation: automation, transport: transport, memory: memory)
         if readyForProbe { app.inProcessReadyForProbe() }
         self.app = app
         return ChatModel(app: app, kind: kind, requester: kind == .handoff ? "Test agent" : nil, store: store)
@@ -4663,7 +4663,25 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertEqual(Self.cards(in: widenChat).count, 1, "Widened task must still render the 12306 card")
     }
 
-    func testChineseAppTaskOffersMatchingSkillInPromptAndOmitsUnrelatedSkills() async throws {
+    func testMigrationFixturePreservesExistingMemory() async throws {
+        let store = SkillStore(url: nil)
+        let note = try XCTUnwrap(store.remember("n101", by: SkillStore.owner))
+        let locked = try XCTUnwrap(store.remember("n102", by: SkillStore.owner, locked: true))
+        let changes = store.changes.count
+        do {
+            _ = try await prepareMigrationFixture(store: store)
+            XCTFail("Expected populated memory to skip migration")
+        } catch is XCTSkip {}
+        XCTAssertEqual(Set(store.notes.map(\.id)), [note.id, locked.id])
+        XCTAssertEqual(store.note(note.id)?.by, SkillStore.owner)
+        XCTAssertEqual(store.note(locked.id)?.locked, true)
+        XCTAssertEqual(store.changes.count, changes)
+        XCTAssertTrue(store.runLog.isEmpty)
+    }
+
+    private func prepareMigrationFixture(store: SkillStore) async throws -> (ChatModel, FakeCompletions, AppModel, String) {
+        try XCTSkipUnless(store.skills.isEmpty && store.notes.isEmpty && store.pages.isEmpty && store.runLog.isEmpty,
+                          "Migration requires an empty fixture store.")
         let skillName = "查电池健康"
         let session = FakeAutomation()
         _ = session.prepare()
@@ -4694,15 +4712,8 @@ final class ChatHarnessTests: XCTestCase {
             calendarFinish,
             FakeCompletions.text("今天没有日程安排。"),
         ])
-        let chat = chat(on: server, transport: transport)
+        let chat = chat(on: server, transport: transport, automation: session, memory: store)
         let app = try XCTUnwrap(self.app)
-
-        for old in ["查电池健康", "查看本机版本", "查看今日日程", "返回主屏幕"] {
-            _ = await app.runTool("skills", arguments: Self.json(["action": "forget", "name": old]))
-        }
-        for noteID in ["n101", "n102"] {
-            _ = await app.runTool("skills", arguments: Self.json(["action": "forget_note", "text": noteID]))
-        }
 
         // Scenario (d): Legacy v1 (`poki.agent-backup/1`) routines migration & Settings > Memory UI rendering
         let legacyV1Backup = """
@@ -4821,6 +4832,13 @@ final class ChatHarnessTests: XCTestCase {
         let importedLegacy = await app.runTool("skills", arguments: Self.json(["action": "import", "data": legacyV1Backup]))
         XCTAssertFalse(importedLegacy.isError, importedLegacy.text)
         XCTAssertTrue(importedLegacy.text.contains("4 skills added"), importedLegacy.text)
+        return (chat, server, app, skillName)
+    }
+
+    func testChineseAppTaskOffersMatchingSkillInPromptAndOmitsUnrelatedSkills() async throws {
+        let store = SkillStore(url: nil)
+        let (chat, server, app, skillName) = try await prepareMigrationFixture(store: store)
+        defer { SessionStore.shared.delete(chat.sessionID) }
 
         let exportedV2 = await app.runTool("skills", arguments: Self.json(["action": "export"]))
         XCTAssertFalse(exportedV2.isError, exportedV2.text)
@@ -4833,6 +4851,8 @@ final class ChatHarnessTests: XCTestCase {
         try Data(exportedV2.text.utf8).write(to: evidenceDir.appendingPathComponent("migrated-v2-poki-agent-backup.json"))
 
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            let library = MemoryLibrary(store: store)
+            store.onChange = nil // This snapshot must not refresh the shared library during replay.
             let savedLang = AppLocalization.shared.preference
             let window = UIWindow(windowScene: scene)
             window.frame = scene.screen.bounds
@@ -4844,7 +4864,7 @@ final class ChatHarnessTests: XCTestCase {
             for (pref, fileName) in [("zh-Hans", "memory-migrated-skills-zh.png"), ("en", "memory-migrated-skills-en.png")] {
                 AppLocalization.shared.preference = pref
                 let root = NavigationStack {
-                    MemoryView(back: {})
+                    MemoryView(back: {}, library: library)
                 }
                 .environment(\.locale, AppLocalization.locale)
                 window.rootViewController = UIHostingController(rootView: root)
@@ -4866,19 +4886,10 @@ final class ChatHarnessTests: XCTestCase {
         for extra in ["查看本机版本", "查看今日日程", "返回主屏幕"] {
             _ = await app.runTool("skills", arguments: Self.json(["action": "forget", "name": extra]))
         }
-        defer {
-            Task {
-                for name in ["查电池健康", "查看本机版本", "查看今日日程", "返回主屏幕"] {
-                    _ = await app.runTool("skills", arguments: Self.json(["action": "forget", "name": name]))
-                }
-                for noteText in ["美团外卖饮品默认少冰三分糖", "妈妈在通讯录里存的名字是 Mama"] {
-                    _ = await app.runTool("skills", arguments: Self.json(["action": "forget_note", "text": noteText]))
-                }
-            }
-        }
 
         // Scenario (a): Chinese skill selection & first-step replay
         let batteryReply = await chat.runDelegated("帮我看看手机电池现在健康度还有多少")
+        XCTAssertEqual(store.runLog.last?.skill, skillName)
         XCTAssertEqual(batteryReply.success, true)
         XCTAssertTrue(batteryReply.text.contains("电池最大容量目前是 96%。"), batteryReply.text)
         XCTAssertEqual(server.requests.count, 3)
