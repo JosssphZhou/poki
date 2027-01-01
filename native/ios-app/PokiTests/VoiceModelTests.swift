@@ -165,6 +165,28 @@ final class VoiceModelTests: XCTestCase {
         }
     }
 
+    func testRepeatedLiveSpeechStartPreservesTheCurrentPartialUtterance() async {
+        let h = Harness()
+        await h.liveTalk()
+        defer { h.voice.stop(immediately: true) }
+        let start = ["type": "input_audio_buffer.speech_started", "event_id": "start-1", "item_id": "one"]
+        h.link.play(start)
+        let before = h.voice.goalTracker
+        h.link.playLiveTranscript("Open Notes", itemID: "one")
+        let pending = h.voice.goalTracker
+        XCTAssertNotEqual(pending, before)
+
+        h.link.play(start)
+        XCTAssertEqual(h.voice.goalTracker, pending)
+
+        h.link.play(["type": "input_audio_buffer.speech_started", "event_id": "start-2", "item_id": "two"])
+        XCTAssertNotEqual(h.voice.goalTracker, pending)
+        h.link.playLiveTranscript("Open Calendar", itemID: "two")
+        let second = h.voice.goalTracker
+        h.link.play(start)
+        XCTAssertEqual(h.voice.goalTracker, second)
+    }
+
     func testLiveDeduplicatesByItemOrOverlappingAudio() async {
         var operations: [String] = []
         let h = Harness(phoneTool: { _, arguments in
