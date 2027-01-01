@@ -646,7 +646,7 @@ final class VoiceModelTests: XCTestCase {
     func testLiveOfflineReplayDistinguishesGreetingsScreenQuestionsAndLookBeforeAction() async throws {
         try await withURLProtocols([OpenAIStub.self]) {
             try await withLocalization("en") {
-                _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test")
+                _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test", storage: storage.storage)
                 let session = try XCTUnwrap(OpenAIStub.session)
                 let backend = try XCTUnwrap((session["delegation"] as? [String: Any])?["responses"] as? [String: Any])
                 let backendTools = try XCTUnwrap(backend["tools"] as? [[String: Any]])
@@ -1951,9 +1951,23 @@ final class VoiceModelTests: XCTestCase {
 }
 
 final class VoiceLanguageTests: XCTestCase {
+    private var fixture: IsolatedTestStorage!
+    private var storage: PokiStorage { fixture.storage }
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        fixture = try IsolatedTestStorage(prefix: "voice-language")
+    }
+
+    override func tearDownWithError() throws {
+        try fixture?.tearDown()
+        fixture = nil
+        try super.tearDownWithError()
+    }
+
     func testDirectLiveVoiceInstructionsCoverTaskStagesAndCasualChat() async throws {
         try await withURLProtocols([OpenAIStub.self]) {
-            let answer = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test")
+            let answer = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test", storage: storage)
             XCTAssertEqual(answer, "sdp-answer")
             let prompt = try XCTUnwrap(OpenAIStub.session?["instructions"] as? String)
             for rule in [
@@ -1969,7 +1983,7 @@ final class VoiceLanguageTests: XCTestCase {
 
     func testDirectLiveOfferExposesCancellationOnlyInLive() async throws {
         try await withURLProtocols([OpenAIStub.self]) {
-            _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test")
+            _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test", storage: storage)
             let session = try XCTUnwrap(OpenAIStub.session)
             let backend = try XCTUnwrap((session["delegation"] as? [String: Any])?["responses"] as? [String: Any])
             let tools = try XCTUnwrap(backend["tools"] as? [[String: Any]])
@@ -1979,7 +1993,7 @@ final class VoiceLanguageTests: XCTestCase {
                 XCTAssertTrue(prompt.contains("cancel_current_task"))
                 XCTAssertTrue(prompt.contains("把停字发过去"))
             }
-            let realtime = try XCTUnwrap(VoiceDirect.session["tools"] as? [[String: Any]])
+            let realtime = try XCTUnwrap(VoiceDirect.session(in: storage)["tools"] as? [[String: Any]])
             XCTAssertFalse(realtime.contains { $0["name"] as? String == "cancel_current_task" })
         }
     }
@@ -1987,7 +2001,7 @@ final class VoiceLanguageTests: XCTestCase {
     func testLiveAndRealtimeSessionPayloadsScopeScreenDelegationExcludeGreetingsAndStayWithinBaseline() async throws {
         try await withURLProtocols([OpenAIStub.self]) {
             try await withLocalization("en") {
-                _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test")
+                _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test", storage: storage)
                 let liveSession = try XCTUnwrap(OpenAIStub.session)
                 let foreground = try XCTUnwrap(liveSession["instructions"] as? String)
                 for rule in [
@@ -2011,8 +2025,8 @@ final class VoiceLanguageTests: XCTestCase {
                 XCTAssertLessThanOrEqual(backendInstructions.count + backendToolsCount, 11952,
                                          "Backend Live prompt+tools exceeded 0.4.7 baseline (11952): \(backendInstructions.count + backendToolsCount)")
 
-                let realtimeInstructions = try XCTUnwrap(VoiceDirect.session["instructions"] as? String)
-                let realtimeTools = try XCTUnwrap(VoiceDirect.session["tools"] as? [[String: Any]])
+                let realtimeInstructions = try XCTUnwrap(VoiceDirect.session(in: storage)["instructions"] as? String)
+                let realtimeTools = try XCTUnwrap(VoiceDirect.session(in: storage)["tools"] as? [[String: Any]])
                 let realtimeLook = try XCTUnwrap(realtimeTools.first { $0["name"] as? String == "look" }?["description"] as? String)
                 for expected in ["screenshot image", "Call first for screen questions or current-screen actions", "report failures"] {
                     XCTAssertTrue(realtimeLook.localizedCaseInsensitiveContains(expected), realtimeLook)
@@ -2051,12 +2065,16 @@ final class VoiceLanguageTests: XCTestCase {
     }
 
     func testDirectVoiceInstructionsCoverSourceControlProgressAndNoise() async throws {
+        // A different settings provider must not redirect this OpenAI fixture.
+        storage.defaults.set(true, forKey: "voice.gemini.enabled")
+        XCTAssertEqual(VoiceDirect.settingsAccount(in: storage), .gemini)
         try await withURLProtocols([OpenAIStub.self]) {
             for language in ["zh-Hans", "en", "zh-Hant"] {
                 try await withLocalization(language) {
-                    _ = try await VoiceDirect.token(apiKey: "sk-test")
+                    let token = try await VoiceDirect.token(apiKey: "sk-test", account: .openai, storage: storage)
+                    XCTAssertEqual(token.base, "https://api.openai.com/v1")
                     let realtimeSession = try XCTUnwrap(OpenAIStub.session)
-                    _ = try await VoiceDirect.exchangeLiveOffer("sdp-offer", model: "gpt-live-1.1", apiKey: "sk-test")
+                    _ = try await VoiceDirect.exchangeLiveOffer("sdp-offer", model: "gpt-live-1.1", apiKey: "sk-test", storage: storage)
                     let liveSession = try XCTUnwrap(OpenAIStub.session)
 
                     let realtimePrompt = try XCTUnwrap(realtimeSession["instructions"] as? String)
@@ -3060,13 +3078,13 @@ extension VoiceModelTests {
         defer { AppLocalization.shared.preference = saved }
         for (language, name) in [("zh-Hans", "Chinese, Simplified"), ("en", "English")] {
             AppLocalization.shared.preference = language
-            let instructions = VoiceDirect.session["instructions"] as? String ?? ""
+            let instructions = VoiceDirect.session(in: storage.storage)["instructions"] as? String ?? ""
             XCTAssertTrue(instructions.contains("Speak \(name), the language of Poki's interface, from your first sentence on."), language)
         }
     }
 
     func testLiveVoiceLetsThePhoneToolsHandleAutomaticUnlock() throws {
-        let session = VoiceDirect.session
+        let session = VoiceDirect.session(in: storage.storage)
         let instructions = try XCTUnwrap(session["instructions"] as? String)
         XCTAssertTrue(instructions.contains("even if the iPhone is locked"))
         XCTAssertTrue(instructions.contains("only if the tool reports that the iPhone remains locked"))
@@ -4502,7 +4520,7 @@ extension VoiceModelTests {
                     }
                     XCTAssertLessThanOrEqual(realtimePrompt.count, entry.realtime, "\(entry.language) realtime exceeded main budget")
 
-                    _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test")
+                    _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test", storage: storage.storage)
                     let live = try XCTUnwrap(OpenAIStub.session)
                     let liveVoicePrompt = try XCTUnwrap(live["instructions"] as? String)
                     let backend = try XCTUnwrap((live["delegation"] as? [String: Any])?["responses"] as? [String: Any])
@@ -4538,7 +4556,7 @@ extension VoiceModelTests {
                 XCTAssertFalse(realtimePrompt.contains(VoiceDirect.cancelCurrentTask))
                 XCTAssertEqual(realtimePrompt, VoiceBehaviorSpec.shared.build(role: .realtime, language: "zh-Hans", tools: realtimeTools, host: .phone).text)
 
-                _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test")
+                _ = try await VoiceDirect.exchangeLiveOffer("offer", model: "gpt-live-1.1", apiKey: "sk-test", storage: storage.storage)
                 let liveSession = try XCTUnwrap(OpenAIStub.session)
                 let liveBackend = try XCTUnwrap((liveSession["delegation"] as? [String: Any])?["responses"] as? [String: Any])
                 let liveTools = try XCTUnwrap(liveBackend["tools"] as? [[String: Any]]).compactMap { $0["name"] as? String }
