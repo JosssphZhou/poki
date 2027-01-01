@@ -1453,8 +1453,7 @@ final class ApprovalTests: XCTestCase {
         let wda = FakeWDA()
         wda.source([("Button", "Continue")], app: "Shop")
         let (core, _, _) = makeCore(wda)
-        let events = LockedBox<[CoreEvent]>([])
-        Task { for await e in core.events { events.update { $0.append(e) } } }
+        let events = TestEventLog(core.events)
         _ = await core.call("look", [:])
         let handed = await core.call("do", ["actions": [["handoff": ["kind": "password", "text": "Enter account password"]]]])
         XCTAssertFalse(handed.isError, handed.text)
@@ -1711,8 +1710,7 @@ final class ApprovalTests: XCTestCase {
     func testEndingATaskReleasesItsPendingAndGrantedApprovals() async throws {
         let wda = screenWithDelete()
         let (core, _, _) = makeCore(wda) { $0.approvalWait = 0 }
-        let events = LockedBox<[CoreEvent]>([])
-        Task { for await e in core.events { events.update { $0.append(e) } } }
+        let events = TestEventLog(core.events)
         _ = await core.call("look", [:])
         _ = await core.call("do", ["actions": [["tap": 1]]])
         let stale = try XCTUnwrap(core.pendingApproval)
@@ -1740,8 +1738,7 @@ final class ApprovalTests: XCTestCase {
         let wda = FakeWDA()
         wda.source([("Button", "Continue")], app: "Shop")
         let (core, _, _) = makeCore(wda)
-        let events = LockedBox<[CoreEvent]>([])
-        Task { for await e in core.events { events.update { $0.append(e) } } }
+        let events = TestEventLog(core.events)
         _ = await core.call("look", [:])
         _ = await core.call("do", ["actions": [["handoff": ["kind": "password", "text": "Enter account password"]]]])
         let first = try XCTUnwrap(core.handoff?.id)
@@ -1938,8 +1935,7 @@ final class ApprovalTests: XCTestCase {
     func testAVoiceResendKeepsItsWaitingCard() async throws {
         let wda = screenWithDelete()
         let (core, _, _) = makeCore(wda) { $0.approvalWait = 0 }
-        let events = LockedBox<[CoreEvent]>([])
-        Task { for await e in core.events { events.update { $0.append(e) } } }
+        let events = TestEventLog(core.events)
         _ = await core.tool("look", arguments: "{}")
         _ = await core.tool("do", arguments: #"{"actions":[{"tap":1}]}"#)
         let card = try XCTUnwrap(core.pendingApproval)
@@ -2137,8 +2133,7 @@ final class RelayTests: XCTestCase {
     func testHandshakeRequestsAndKeepalive() async throws {
         let (core, _, _) = makeCore { $0.relayAppVersion = "0.4.2 (1505)" }
         let sockets = FakeSockets()
-        let events = LockedBox<[CoreEvent]>([])
-        Task { for await e in core.events { events.update { $0.append(e) } } }
+        let events = TestEventLog(core.events)
         core.start(relay: testRelay, socketFactory: sockets)
         core.relay?.pingEvery = 0.1
         do { let ok = await eventually { !sockets.sockets.value.isEmpty }; XCTAssertTrue(ok) }
@@ -2238,11 +2233,42 @@ final class RelayTests: XCTestCase {
     }
 }
 
+private final class TestEventLog {
+    private let entries = LockedBox<[CoreEvent]>([])
+    private let observer: Task<Void, Never>
+
+    init(_ stream: AsyncStream<CoreEvent>) {
+        observer = Task { [entries] in
+            for await event in stream { entries.update { $0.append(event) } }
+        }
+    }
+
+    deinit { observer.cancel() }
+
+    var value: [CoreEvent] { entries.value }
+}
+
 final class EventTests: XCTestCase {
+    func testReleasingEventLogCancelsObservationWhileProducerIsLive() async {
+        let cancelled = LockedBox(false)
+        let (stream, producer) = AsyncStream<CoreEvent>.makeStream()
+        producer.onTermination = { reason in
+            if case .cancelled = reason { cancelled.value = true }
+        }
+        defer { producer.finish() }
+        do {
+            let events = TestEventLog(stream)
+            producer.yield(.handoffEnded(id: "test", how: "taskEnded"))
+            let received = await eventually { events.value.count == 1 }
+            XCTAssertTrue(received)
+        }
+        let stopped = await eventually { cancelled.value }
+        XCTAssertTrue(stopped, "The observer outlived the test log")
+    }
+
     func testAFinishedCallCarriesTheAppAndAThumbnail() async {
         let (core, _, _) = makeCore()
-        let events = LockedBox<[CoreEvent]>([])
-        Task { for await e in core.events { events.update { $0.append(e) } } }
+        let events = TestEventLog(core.events)
         _ = await core.call("look", [:])
         let finished = await eventually { events.value.contains { if case .toolFinished = $0 { return true }; return false } }
         XCTAssertTrue(finished)
@@ -2256,8 +2282,7 @@ final class EventTests: XCTestCase {
         let wda = FakeWDA()
         wda.source([("SearchField", "Search")])
         let (core, _, _) = makeCore(wda)
-        let events = LockedBox<[CoreEvent]>([])
-        Task { for await e in core.events { events.update { $0.append(e) } } }
+        let events = TestEventLog(core.events)
         _ = await core.call("do", ["actions": [["type": "door code 4412"]]])
         _ = await core.call("look", [:])
         _ = await core.call("do", ["actions": [["tap": 1], ["type": "meet at 5, door code 4412"]]])
