@@ -801,26 +801,23 @@ final class ApprovalTests: XCTestCase {
 
     /// A phone connected to a relay that gives up on a request `reqTimeoutMs` after it arrives, with a
     /// `do` that taps the Delete button sent through it.
-    private func relayedDelete(_ core: PokiCore, reqTimeoutMs: Int) async -> FakeSocket {
+    private func relayedDelete(_ core: PokiCore, reqTimeoutMs: Int, delayedReady: Bool = false) async throws -> (FakeSocket, Approval, Date) {
         let sockets = FakeSockets()
         core.start(relay: testRelay, socketFactory: sockets)
         let connected = await eventually(3) { !sockets.sockets.value.isEmpty }
-        XCTAssertTrue(connected)
-        let socket = sockets.sockets.value[0]
+        let socket = try XCTUnwrap(connected ? sockets.sockets.value.first : nil, "Relay did not connect")
         socket.push((["t": "challenge", "nonce": .string(Data(repeating: 1, count: 32).base64EncodedString())] as JSON).serialized())
         let shook = await eventually(3) { socket.sent.contains { $0.contains("\"t\":\"hello\"") } }
-        XCTAssertTrue(shook)
+        guard shook else { throw RelayFailure("Relay did not send hello") }
+        // Outlast the old 300 ms approval timer to exercise a slow handshake.
+        if delayedReady { try await Task.sleep(nanoseconds: 400_000_000) }
         socket.push((["t": "ready", "max_body": 4_194_304, "req_timeout_ms": .number(Double(reqTimeoutMs))] as JSON).serialized())
         let body: JSON = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "do", "arguments": ["actions": [["tap": 1]]]]]
+        let sent = Date()
         socket.push((["t": "req", "id": "r1", "method": "POST", "headers": ["content-type": "application/json"], "body": .string(body.serialized())] as JSON).serialized())
-        return socket
-    }
-
-    private func approveAfter(_ seconds: Double, _ core: PokiCore) {
-        Task {
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
-            if let p = core.pendingApproval { core.resolveApproval(id: p.id, approved: true) }
-        }
+        let asked = await eventually(3) { core.pendingApproval != nil }
+        let approval = try XCTUnwrap(asked ? core.pendingApproval : nil, "No pending deletion request")
+        return (socket, approval, sent)
     }
 
     /// The relay answers the caller with a 504 once `req_timeout_ms` of its ready frame has passed. A
@@ -829,11 +826,10 @@ final class ApprovalTests: XCTestCase {
     func testTheApprovalWaitEndsBeforeTheRelayGivesUp() async throws {
         let (core, wda, _) = makeCore(screenWithDelete()) { $0.approvalWait = 30 }
         _ = await core.call("look", [:])
-        let socket = await relayedDelete(core, reqTimeoutMs: 8000)
-        let sent = Date()
+        defer { core.stop() }
+        let (socket, _, sent) = try await relayedDelete(core, reqTimeoutMs: 8000)
         let answered = await eventually(8) { socket.sent.contains { $0.contains("\"t\":\"res\"") } }
         let took = Date().timeIntervalSince(sent)
-        core.stop()
         XCTAssertTrue(answered, "no answer before the relay's 8 s")
         XCTAssertLessThan(took, 7.5)
         XCTAssertGreaterThan(took, 1.5, "it held for the owner instead of failing at once")
@@ -849,16 +845,17 @@ final class ApprovalTests: XCTestCase {
     func testAnApprovalTooLateForTheRelayIsKeptForTheNextCallInsteadOfRunning() async throws {
         let (core, wda, _) = makeCore(screenWithDelete()) { $0.approvalWait = 30 }
         _ = await core.call("look", [:])
-        approveAfter(3.5, core)
-        let socket = await relayedDelete(core, reqTimeoutMs: 9000)
-        let sent = Date()
+        defer { core.stop() }
+        let (socket, approval, sent) = try await relayedDelete(core, reqTimeoutMs: 9000)
+        try await Task.sleep(nanoseconds: 3_500_000_000)
+        core.resolveApproval(id: approval.id, approved: true)
         let answered = await eventually(9) { socket.sent.contains { $0.contains("\"t\":\"res\"") } }
         let took = Date().timeIntervalSince(sent)
-        core.stop()
         XCTAssertTrue(answered)
         XCTAssertLessThan(took, 8)
         XCTAssertTrue(socket.sent.contains { $0.contains("approval_required") })
         XCTAssertTrue(wda.bodies("POST /wda/tap").isEmpty, "the actions were sent after the owner approved too late")
+        core.stop()
         let again = await core.call("do", ["actions": [["tap": 1]]])
         XCTAssertFalse(again.isError, again.text)
         XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, "the kept approval runs the same actions once")
@@ -868,10 +865,10 @@ final class ApprovalTests: XCTestCase {
     func testAnApprovalWithTimeToSpareRunsInTheSameCallBehindARelay() async throws {
         let (core, wda, _) = makeCore(screenWithDelete()) { $0.approvalWait = 30 }
         _ = await core.call("look", [:])
-        approveAfter(0.3, core)
-        let socket = await relayedDelete(core, reqTimeoutMs: 9000)
+        defer { core.stop() }
+        let (socket, approval, _) = try await relayedDelete(core, reqTimeoutMs: 9000, delayedReady: true)
+        core.resolveApproval(id: approval.id, approved: true)
         let answered = await eventually(9) { socket.sent.contains { $0.contains("\"t\":\"res\"") } }
-        core.stop()
         XCTAssertTrue(answered)
         XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1)
         XCTAssertTrue(socket.sent.contains { $0.contains("approved on the phone") })
@@ -883,14 +880,12 @@ final class ApprovalTests: XCTestCase {
     func testACancelledCallDoesNotRunWhenTheOwnerApprovesLater() async throws {
         let (core, wda, _) = makeCore(screenWithDelete()) { $0.approvalWait = 30 }
         _ = await core.call("look", [:])
-        let socket = await relayedDelete(core, reqTimeoutMs: 60_000)
-        let asked = await eventually(3) { core.pendingApproval != nil }
-        XCTAssertTrue(asked)
+        defer { core.stop() }
+        let (socket, approval, _) = try await relayedDelete(core, reqTimeoutMs: 60_000)
         socket.push((["t": "cancel", "id": "r1"] as JSON).serialized())
         try await Task.sleep(nanoseconds: 300_000_000)
-        core.resolveApproval(id: core.pendingApproval!.id, approved: true)
+        core.resolveApproval(id: approval.id, approved: true)
         try await Task.sleep(nanoseconds: 700_000_000)
-        core.stop()
         XCTAssertTrue(wda.bodies("POST /wda/tap").isEmpty, "the cancelled call ran its actions")
     }
 
