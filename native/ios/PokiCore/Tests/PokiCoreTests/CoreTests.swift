@@ -2138,8 +2138,10 @@ final class RelayTests: XCTestCase {
         let (core, _, _) = makeCore { $0.relayAppVersion = "0.4.2 (1505)" }
         let sockets = FakeSockets()
         let events = LockedBox<[CoreEvent]>([])
-        Task { for await e in core.events { events.update { $0.append(e) } } }
+        let observer = Task { for await e in core.events { events.update { $0.append(e) } } }
+        defer { observer.cancel() }
         core.start(relay: testRelay, socketFactory: sockets)
+        defer { core.stop() }
         core.relay?.pingEvery = 0.1
         do { let ok = await eventually { !sockets.sockets.value.isEmpty }; XCTAssertTrue(ok) }
         let socket = sockets.sockets.value[0]
@@ -2149,7 +2151,7 @@ final class RelayTests: XCTestCase {
         let nonce = Data(repeating: 7, count: 32)
         socket.push((["t": "challenge", "nonce": .string(nonce.base64EncodedString())] as JSON).serialized())
         do { let ok = await eventually { !socket.sent.isEmpty }; XCTAssertTrue(ok) }
-        let hello = try JSON.parse(socket.sent[0])
+        let hello = try JSON.parse(XCTUnwrap(socket.sent.first))
         XCTAssertEqual(hello["t"], "hello")
         XCTAssertEqual(hello["app"], "0.4.2 (1505)")
         XCTAssertEqual(hello["v"], 1)
@@ -2165,11 +2167,27 @@ final class RelayTests: XCTestCase {
         let body = (["jsonrpc": "2.0", "id": 1, "method": "tools/list"] as JSON).serialized()
         socket.push((["t": "req", "id": "q1", "method": "POST", "headers": ["Content-Type": "application/json"], "body": .string(body)] as JSON).serialized())
         do { let ok = await eventually { socket.sent.contains { $0.contains("\"t\":\"res\"") } }; XCTAssertTrue(ok) }
-        let res = try JSON.parse(socket.sent.first { $0.contains("\"t\":\"res\"") }!)
+        let (res, reply) = try response(in: socket.sent)
         XCTAssertEqual(res["id"], "q1")
         XCTAssertEqual(res["status"], 200)
-        XCTAssertNotNil(try JSON.parse(res["body"]!.string!)["result"]?["tools"])
-        core.stop()
+        XCTAssertNotNil(reply["result"]?["tools"])
+    }
+
+    private func response(in frames: [String]) throws -> (JSON, JSON) {
+        for frame in frames where frame != "ping" {
+            let message = try JSON.parse(frame)
+            guard message["t"] == "res" else { continue }
+            guard let body = message["body"]?.string else { throw RelayFailure("Missing response body") }
+            return (message, try JSON.parse(body))
+        }
+        throw RelayFailure("Missing relay response")
+    }
+
+    func testMissingRelayFramesAndBodiesThrow() {
+        XCTAssertThrowsError(try response(in: []))
+        XCTAssertThrowsError(try response(in: ["ping", #"{"t":"hello"}"#]))
+        XCTAssertThrowsError(try response(in: [#"{"t":"res"}"#]))
+        XCTAssertThrowsError(try response(in: [#"{"t":"res","body":false}"#]))
     }
 
     func testTheRelayAddressThePersonEntersDecidesWhereThePhoneDials() {
@@ -2195,6 +2213,7 @@ final class RelayTests: XCTestCase {
         wda.delay("GET /source", 0.7)
         let sockets = FakeSockets()
         core.start(relay: testRelay, socketFactory: sockets)
+        defer { core.stop() }
         core.relay?.maxBackoff = 0.05
         func ready(_ socket: FakeSocket) async {
             socket.push((["t": "challenge", "nonce": .string(Data(repeating: 7, count: 32).base64EncodedString())] as JSON).serialized())
@@ -2206,35 +2225,34 @@ final class RelayTests: XCTestCase {
             socket.push((["t": "req", "id": .string(id), "method": "POST", "headers": ["Content-Type": "application/json"], "body": .string(body)] as JSON).serialized())
         }
         do { let ok = await eventually { !sockets.sockets.value.isEmpty }; XCTAssertTrue(ok) }
-        let first = sockets.sockets.value[0]
+        let first = try XCTUnwrap(sockets.sockets.value.first)
         await ready(first)
         call(first, "q1")
         try await Task.sleep(nanoseconds: 200_000_000)
         first.close(code: 1006, reason: "reset")
         do { let ok = await eventually(5) { sockets.sockets.value.count >= 2 }; XCTAssertTrue(ok) }
-        let second = sockets.sockets.value[1]
+        let second = try XCTUnwrap(sockets.sockets.value.dropFirst().first)
         await ready(second)
         try await Task.sleep(nanoseconds: 800_000_000)
         XCTAssertFalse(first.sent.contains { $0.contains("\"t\":\"res\"") }, "nothing goes to the dropped connection")
         call(second, "q2")
         do { let ok = await eventually(5) { second.sent.contains { $0.contains("\"t\":\"res\"") } }; XCTAssertTrue(ok) }
-        let res = try JSON.parse(second.sent.first { $0.contains("\"t\":\"res\"") }!)
+        let (res, reply) = try response(in: second.sent)
         XCTAssertEqual(res["id"], "q2")
-        let text = try JSON.parse(res["body"]!.string!)["result"]?["content"]?[0]?["text"]?.string ?? ""
+        let text = reply["result"]?["content"]?[0]?["text"]?.string ?? ""
         XCTAssertTrue(text.hasPrefix("earlier, never delivered to you: the look call whose connection dropped (finished at "), text)
         XCTAssertTrue(text.contains("\n\nnow:\napp: Settings"), text)
-        core.stop()
     }
 
-    func testTheRelayIsDialedAgainAfterADrop() async {
+    func testTheRelayIsDialedAgainAfterADrop() async throws {
         let (core, _, _) = makeCore()
         let sockets = FakeSockets()
         core.start(relay: testRelay, socketFactory: sockets)
+        defer { core.stop() }
         core.relay?.maxBackoff = 0.05
         do { let ok = await eventually { !sockets.sockets.value.isEmpty }; XCTAssertTrue(ok) }
-        sockets.sockets.value[0].close(code: 1006, reason: "gone")
+        try XCTUnwrap(sockets.sockets.value.first).close(code: 1006, reason: "gone")
         do { let ok = await eventually(5) { sockets.sockets.value.count >= 2 }; XCTAssertTrue(ok) }
-        core.stop()
     }
 }
 
