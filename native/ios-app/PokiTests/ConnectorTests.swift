@@ -323,6 +323,31 @@ final class ConnectorTests: XCTestCase {
     }
 
     @MainActor
+    func testLateSignInFailureCannotRestoreARemovedConnectorWarning() async throws {
+        for failure in [MCPConnectorError.cancelled as Error, URLError(.timedOut)] {
+            let (store, suiteName) = makeIsolatedStore()
+            defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+            let connector = store.addCustom(makeDeferredConnector())
+            var attempt: UUID?
+            var deleted: [UUID] = []
+            let outcome = await ConnectorTools.prepare(
+                .init(deferredConnectors: [connector.id]), store: store,
+                authorize: { account, _ in
+                    attempt = account.id
+                    store.remove(connector)
+                    throw failure
+                },
+                deleteCredentials: { deleted.append($0) },
+                refresh: { _, _ in XCTFail("A removed connector must not refresh") }
+            )
+            XCTAssertEqual(deleted, [try XCTUnwrap(attempt)])
+            XCTAssertNil(store.connector(connector.id))
+            XCTAssertNil(store.signInProblems[connector.id])
+            XCTAssertEqual(outcome, ConnectorTools.PreparationOutcome())
+        }
+    }
+
+    @MainActor
     func testManuallyRemovedAccountDuringRefreshDoesNotReappear() async throws {
         let (store, suiteName) = makeIsolatedStore()
         defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
