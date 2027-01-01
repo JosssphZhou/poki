@@ -2673,6 +2673,11 @@ final class LookDoTests: XCTestCase {
     }
 
     func testStreamContinueRejectsSameLabelAndFrameWithDifferentIdentifier() async {
+        await checkStreamFollowUp(replaceID: true)
+        await checkStreamFollowUp(replaceID: false)
+    }
+
+    private func checkStreamFollowUp(replaceID: Bool) async {
         let wda = FakeWDA()
         let (core, _, _) = makeCore(wda) { $0.humanize = false }
         let changed = LockedBox(false)
@@ -2680,7 +2685,7 @@ final class LookDoTests: XCTestCase {
             (200, ["value": ["bundleId": "com.example.shop", "name": "Shop"]])
         }
         wda.set("GET /source") { _ in
-            let name: JSON = changed.value ? "replacement" : "original"
+            let name: JSON = changed.value && replaceID ? "replacement" : "original"
             let children: [JSON] = [
                 ["type": "XCUIElementTypeButton", "label": "Next", "rect": ["x": 40, "y": 380, "width": 120, "height": 44]],
                 ["type": "XCUIElementTypeButton", "name": name, "label": "Continue", "rect": ["x": 200, "y": 380, "width": 120, "height": 44]],
@@ -2695,7 +2700,17 @@ final class LookDoTests: XCTestCase {
         XCTAssertFalse(look.isError, look.text)
         let step = await core.tool("do", arguments: #"{"actions":[{"tap":1}],"light":true,"picture":false,"stream_continue":true}"#)
         XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1)
-        XCTAssertFalse(step.text.contains("stream_step: same_screen_confirmed"), step.text)
+        XCTAssertTrue(step.text.contains("stream_step: same_screen_dispatched"), step.text)
+
+        // No hit-check route: the follow-up must verify Continue against the refreshed tree.
+        let followUp = await core.tool("do", arguments: #"{"actions":[{"tap":2}],"light":true,"picture":false,"stream_continue":true}"#)
+        if replaceID {
+            XCTAssertTrue(followUp.text.contains("not_sent: target_changed"), followUp.text)
+            XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1)
+        } else {
+            XCTAssertTrue(followUp.text.contains("stream_step: same_screen_dispatched"), followUp.text)
+            XCTAssertEqual(wda.bodies("POST /wda/tap").count, 2)
+        }
     }
 
     func testStreamContinueDetectsSameAppAlertPageSwitchAndPreventsStaleApprovalReuse() async throws {
