@@ -53,7 +53,7 @@ final class LiveMacForwardBonjourBrowser: NSObject, MacForwardServiceBrowsing, N
     private var browser: NWBrowser?
     private var resolvers: [String: NetService] = [:]
     private var resolvedPaths: [String: String] = [:]
-    private var discovered: [String: MacForwardDiscoveredMac] = [:]
+    private(set) var discovered: [String: MacForwardDiscoveredMac] = [:]
     private var onEvent: (@MainActor (MacForwardDiscoveryEvent) -> Void)?
 
     static func isLocalNetworkPermissionError(_ error: NWError) -> Bool {
@@ -139,9 +139,8 @@ final class LiveMacForwardBonjourBrowser: NSObject, MacForwardServiceBrowsing, N
             if resolvers[key] == nil && discovered[key] == nil {
                 let normalizedType = type.hasSuffix(".") ? type : "\(type)."
                 let service = NetService(domain: domain, type: normalizedType, name: name)
-                service.delegate = self
+                trackResolver(service)
                 service.schedule(in: .main, forMode: .common)
-                resolvers[key] = service
                 service.resolve(withTimeout: 5)
             }
         }
@@ -162,55 +161,40 @@ final class LiveMacForwardBonjourBrowser: NSObject, MacForwardServiceBrowsing, N
         }
     }
 
+    func trackResolver(_ service: NetService) {
+        service.delegate = self
+        resolvers[Self.serviceKey(name: service.name, type: service.type, domain: service.domain)] = service
+    }
+
     nonisolated func netServiceDidResolveAddress(_ sender: NetService) {
-        let name = sender.name
-        let type = sender.type
-        let domain = sender.domain
-        let hostName = sender.hostName
-        let port = sender.port
-        let addresses = sender.addresses
-        let txtData = sender.txtRecordData()
-        Task { @MainActor [weak self] in
-            self?.finishResolve(
-                name: name,
-                type: type,
-                domain: domain,
-                hostName: hostName,
-                port: port,
-                addresses: addresses,
-                txtData: txtData
-            )
-        }
+        enqueueResolution(sender, succeeded: true)
     }
 
     nonisolated func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
-        let name = sender.name
-        let type = sender.type
-        let domain = sender.domain
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let key = Self.serviceKey(name: name, type: type, domain: domain)
-            self.resolvers[key]?.delegate = nil
-            self.resolvers[key]?.stop()
-            self.resolvers.removeValue(forKey: key)
+        enqueueResolution(sender, succeeded: false)
+    }
+
+    @discardableResult
+    nonisolated func enqueueResolution(_ sender: NetService, succeeded: Bool) -> Task<Void, Never> {
+        Task { @MainActor [weak self, weak sender] in
+            guard let self, let sender else { return }
+            self.finishResolve(sender, succeeded: succeeded)
         }
     }
 
-    private func finishResolve(
-        name: String,
-        type: String,
-        domain: String,
-        hostName: String?,
-        port: Int,
-        addresses: [Data]?,
-        txtData: Data?
-    ) {
-        let key = Self.serviceKey(name: name, type: type, domain: domain)
-        defer {
-            resolvers[key]?.delegate = nil
-            resolvers[key]?.stop()
-            resolvers.removeValue(forKey: key)
-        }
+    private func finishResolve(_ sender: NetService, succeeded: Bool) {
+        let name = sender.name
+        let key = Self.serviceKey(name: name, type: sender.type, domain: sender.domain)
+        // The service can disappear and return under the same name before this task runs.
+        guard resolvers[key] === sender else { return }
+        resolvers.removeValue(forKey: key)
+        sender.delegate = nil
+        defer { sender.stop() }
+        guard succeeded else { return }
+        let port = sender.port
+        let hostName = sender.hostName
+        let addresses = sender.addresses
+        let txtData = sender.txtRecordData()
         guard (1...65535).contains(port) else { return }
 
         let cleanedHost = hostName?.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
