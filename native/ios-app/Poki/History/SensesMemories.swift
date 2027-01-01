@@ -92,6 +92,7 @@ final class SensesMemories: ObservableObject {
     }
 
     private var saved = Saved()
+    private var counting: UUID?
     private var countedAt = Date.distantPast
     private var learningTopics = false
     private var epoch = UUID()
@@ -151,11 +152,11 @@ final class SensesMemories: ObservableObject {
             if !habits.isEmpty || !topics.isEmpty { forgetAll() }
             return
         }
+        guard !Task.isCancelled else { return }
         // The file is unreadable while the iPhone is locked; nothing is counted then.
         let now = Date()
         let requested = epoch
-        if force || now.timeIntervalSince(countedAt) > Self.countEvery {
-            countedAt = now
+        if force || (counting == nil && now.timeIntervalSince(countedAt) > Self.countEvery) {
             await count(now: now)
         }
         guard epoch == requested, learning(), !Task.isCancelled else { return }
@@ -166,9 +167,14 @@ final class SensesMemories: ObservableObject {
 
     private func count(now: Date) async {
         let requested = epoch
+        // A forced refresh may supersede a suspended read.
+        let id = UUID()
+        counting = id
+        defer { if counting == id { counting = nil } }
         let capture = HistoryCapture.shared
         let since = max(now.addingTimeInterval(-SensesHabits.twoWeeks), saved.floor ?? .distantPast)
         let sightings = await readSightings(since)
+        guard counting == id, !Task.isCancelled else { return }
         // Poki's own steps and outside agents' steps, from the Activity Log: an app an agent worked in
         // is not the owner's use of it.
         let log = ActionLog.shared
@@ -181,6 +187,7 @@ final class SensesMemories: ObservableObject {
             capture.keeps(app) && !HistoryCapture.isPoki(app) && !HistoryAppNames.isProcess(app) && !HistoryCapture.isWeb(app)
         }
         guard epoch == requested, learning(), !Task.isCancelled else { return }
+        countedAt = now
         habits = SensesHabits.habits(from: uses, now: now).filter { !isForgotten($0.id, now: now) }
     }
 
@@ -266,6 +273,7 @@ final class SensesMemories: ObservableObject {
         habits = []
         topics = []
         saved = Saved(floor: Date())
+        counting = nil
         countedAt = .distantPast
         store()
     }
@@ -278,6 +286,7 @@ final class SensesMemories: ObservableObject {
         topics = []
         saved.topics = []
         saved.topicsAt = Date()
+        counting = nil
         countedAt = .distantPast
         store()
         Task { await refresh(force: true) }
