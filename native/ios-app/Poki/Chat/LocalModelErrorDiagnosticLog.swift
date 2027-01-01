@@ -188,10 +188,7 @@ final class LocalModelDiagnosticHTTPClient: ProviderHTTPClient, @unchecked Senda
             response = try await underlying.send(request, timeoutPolicy: timeoutPolicy)
         } catch {
             let nsError = error as NSError
-            if error is CancellationError
-                || (nsError.domain == NSURLErrorDomain && nsError.code == URLError.cancelled.rawValue) {
-                throw error
-            }
+            if suppressCancellation(error, for: diagnostic) { throw error }
             let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
             let status = (error as? ProviderError)?.providerStatusCode
             recordOnce(diagnostic,
@@ -217,6 +214,10 @@ final class LocalModelDiagnosticHTTPClient: ProviderHTTPClient, @unchecked Senda
                         }
                         continuation.finish()
                     } catch {
+                        if self.suppressCancellation(error, for: diagnostic) {
+                            continuation.finish(throwing: error)
+                            return
+                        }
                         let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
                         let nsError = error as NSError
                         self.recordOnce(diagnostic,
@@ -300,6 +301,15 @@ final class LocalModelDiagnosticHTTPClient: ProviderHTTPClient, @unchecked Senda
             elapsedMs: elapsedMs,
             rawErrorText: message
         )
+    }
+
+    // A provider may also report the cancellation as a fallback model error.
+    private func suppressCancellation(_ error: Error, for diagnostic: RequestDiagnostic) -> Bool {
+        let nsError = error as NSError
+        guard error is CancellationError ||
+            (nsError.domain == NSURLErrorDomain && nsError.code == URLError.cancelled.rawValue) else { return false }
+        lock.withLock { diagnostic.recorded = true }
+        return true
     }
 
     private func recordOnce(
