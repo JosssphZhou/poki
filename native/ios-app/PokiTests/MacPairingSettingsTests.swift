@@ -358,6 +358,36 @@ final class MacPairingSettingsTests: XCTestCase {
         }
     }
 
+    func testRefreshWithoutResultsDropsStaleMacsButKeepsManualAddress() throws {
+        var browsers: [FakeBonjourBrowser] = []
+        let discovery = MacForwardDiscovery {
+            let browser = FakeBonjourBrowser()
+            browsers.append(browser)
+            return browser
+        }
+        let settings = discovery.beginSession()
+        let manualEntry = discovery.beginSession()
+        let mac = MacForwardDiscoveredMac(
+            id: "studio", serviceName: "Studio", displayName: "Studio",
+            endpoint: try XCTUnwrap(MacForwardEndpoint(string: "http://studio.local:47210"))
+        )
+        browsers[0].emit(.updated([mac]))
+        let manual = MacPairingManualModel()
+        manual.selectNearbyMac(mac)
+        discovery.endSession(manualEntry)
+        XCTAssertEqual(discovery.macs, [mac], "Settings still owns this scan")
+
+        discovery.restart()
+        XCTAssertEqual(browsers.count, 2)
+        XCTAssertTrue(discovery.macs.isEmpty, "An empty scan may never publish an update")
+        XCTAssertEqual(manual.serverAddress, "http://studio.local:47210")
+
+        browsers[1].emit(.updated([mac]))
+        XCTAssertEqual(discovery.macs, [mac])
+        discovery.endSession(settings)
+        XCTAssertTrue(discovery.macs.isEmpty)
+    }
+
     func testDiscoveryLifecycleStartsStopsDetectsLocalNetworkDenialAndAllowsManualFallbackWhenEmpty() async throws {
         var createdBrowsers: [FakeBonjourBrowser] = []
         let discovery = MacForwardDiscovery {

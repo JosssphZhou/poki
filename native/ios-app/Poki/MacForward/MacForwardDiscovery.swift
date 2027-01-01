@@ -381,6 +381,8 @@ final class MacForwardDiscovery {
     private func stopBrowser() {
         browser?.stop()
         browser = nil
+        // A fresh scan with no services may never publish a replacement list.
+        macs = []
         isRunning = false
         state = .idle
     }
