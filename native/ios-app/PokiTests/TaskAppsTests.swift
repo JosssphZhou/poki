@@ -72,6 +72,38 @@ final class TaskAppsTests: XCTestCase {
         XCTAssertEqual(apps.target(request: "Open Photos and Notes"), notes)
     }
 
+    func testNewestTaskWithoutAnAppDoesNotBorrowAnEarlierTaskIcon() {
+        var earlier = ChatEntry(.plan([]))
+        earlier.app = notes
+        var latest = ChatEntry(.plan([PlanStep("Answer", state: .done)]))
+        latest.ended = Date()
+        let session = SavedSession(id: "fixture", kind: .poki, client: nil, title: "Fixture",
+                                   started: Date(), updated: Date(), live: false, outcome: .done,
+                                   entries: [earlier, latest], calls: [])
+        XCTAssertNil(session.app)
+    }
+
+    func testPlaceholderPlansPreserveThePreviousAppAndHandoffFallback() {
+        var old = ChatEntry(.plan([]))
+        old.app = notes
+        var step = ChatEntry(.step("Read", ok: true))
+        step.app = notes
+        var empty = ChatEntry(.plan([]))
+        empty.ended = Date()
+        let running = ChatEntry(.plan([PlanStep("Draft", state: .done)]))
+        var interrupted = running
+        interrupted.ended = Date()
+        interrupted.interrupted = true
+        for card in [empty, running, interrupted] {
+            for handoff in [false, true] {
+                let saved = SavedSession(id: "fixture", kind: handoff ? .handoff : .poki, client: nil,
+                                         title: "Fixture", started: Date(), updated: Date(), live: false,
+                                         outcome: .done, entries: [handoff ? step : old, card], calls: [])
+                XCTAssertEqual(saved.app, notes)
+            }
+        }
+    }
+
     func testPokiAndTheHomeScreenAreNoApp() {
         let apps = task(launching: [Bundle.main.bundleIdentifier ?? "Poki"], steps: ["Poki", "Home screen (SpringBoard: the home screen)", "unknown", nil])
         XCTAssertNil(apps.target(request: "打开微信"), "nothing it worked in: no icon rather than the app it names")
