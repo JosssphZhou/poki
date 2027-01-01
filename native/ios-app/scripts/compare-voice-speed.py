@@ -98,8 +98,10 @@ def _cleanup_owned_simulators() -> None:
     for udid in list(OWNED_SIMULATORS):
         OWNED_SIMULATORS.discard(udid)
         try:
-            subprocess.run(["xcrun", "simctl", "shutdown", udid], capture_output=True, timeout=15)
-            subprocess.run(["xcrun", "simctl", "delete", udid], capture_output=True, timeout=30)
+            try:
+                subprocess.run(["xcrun", "simctl", "shutdown", udid], capture_output=True, timeout=15)
+            finally:
+                subprocess.run(["xcrun", "simctl", "delete", udid], capture_output=True, timeout=30)
         except Exception:
             pass
 
@@ -1712,8 +1714,10 @@ def simulator_context(udid: str | None, device_type: str | None, runtime: str | 
         yield lookup_simulator_info(created)
     finally:
         OWNED_SIMULATORS.discard(created)
-        simctl("shutdown", created, check=False, timeout=30)
-        simctl("delete", created, check=False, timeout=60)
+        try:
+            simctl("shutdown", created, check=False, timeout=30)
+        finally:
+            simctl("delete", created, check=False, timeout=60)
 
 
 def read_app_metadata(app_path: Path) -> dict[str, str]:
