@@ -615,24 +615,73 @@ final class PasscodeTests: XCTestCase {
     }
 }
 
+@MainActor
+final class InProcessAllowanceTests: XCTestCase {
+    func testAllowanceRestoresAbsentAndPopulatedValues() throws {
+        for original in [nil, [111.0, 222.0]] as [[Double]?] {
+            let suite = try IsolatedDefaultsSuite(prefix: "AllowanceRestore")
+            suite.defaults.set(original, forKey: AutomationAllowance.key)
+            // Registered first so the assertion runs after the fixture cleanup.
+            addTeardownBlock { @MainActor in
+                defer { suite.tearDown() }
+                XCTAssertEqual(suite.defaults.array(forKey: AutomationAllowance.key) as? [Double], original)
+            }
+            clearAllowanceForTest(in: suite.defaults)
+            XCTAssertNil(suite.defaults.object(forKey: AutomationAllowance.key))
+            suite.defaults.set([333.0, 444.0], forKey: AutomationAllowance.key)
+        }
+    }
+
+    func testRunnerSkipPreservesExistingAllowance() async throws {
+        let suite = try IsolatedDefaultsSuite(prefix: "RunnerSkip")
+        defer { suite.tearDown() }
+        let original = [111.0, 222.0]
+        suite.defaults.set(original, forKey: AutomationAllowance.key)
+        let fixture = InProcessPasscodeTests(selector: #selector(InProcessPasscodeTests.runnerSkipProbe))
+        fixture.fixturePath = .runner
+        fixture.allowanceDefaults = suite.defaults
+        do {
+            try await fixture.setUp()
+            XCTFail("Runner setup should skip")
+        } catch is XCTSkip {
+            // XCTest still invokes tearDown after a setup skip.
+        }
+        try await fixture.tearDown()
+        XCTAssertEqual(suite.defaults.array(forKey: AutomationAllowance.key) as? [Double], original)
+    }
+}
+
+@MainActor
+private extension XCTestCase {
+    func clearAllowanceForTest(in defaults: UserDefaults) {
+        let allowance = defaults.object(forKey: AutomationAllowance.key)
+        addTeardownBlock { @MainActor in
+            defaults.set(allowance, forKey: AutomationAllowance.key)
+        }
+        defaults.removeObject(forKey: AutomationAllowance.key)
+    }
+}
+
 /// iOS asks the owner for the passcode before it allows automation, after Poki restarts and 8 hours
 /// after the last time. An in-process open that waits on it is named: Poki's home asks the owner, and
 /// the agent reads that only the owner can enter it, also after iOS gives up.
 @MainActor
 final class InProcessPasscodeTests: XCTestCase {
+    fileprivate var fixturePath: AutomationPath?
+    fileprivate var allowanceDefaults = UserDefaults.standard
+    @objc fileprivate func runnerSkipProbe() { XCTFail("Runner setup must skip the test body") }
+
     private var saved: (relay: String?, relayEnabled: Any?, setup: SetupState)!
-    private var savedAllowance: Any?
     private var model: AppModel!
     private var session: FakeAutomation!
     private var launcher: FakeLauncher!
 
     override func setUp() async throws {
-        try XCTSkipUnless(AutomationPath.current == .inProcess, "Poki Runner path")
+        try XCTSkipUnless((fixturePath ?? AutomationPath.current) == .inProcess, "Poki Runner path")
         // The open gate is process-wide: a suite that sent Poki to the background before this one
         // must not leave each open here refused as "open Poki first".
         InProcessWDA.gate.withLock { $0 = InProcessWDA.OpenGate() }
-        savedAllowance = UserDefaults.standard.object(forKey: AutomationAllowance.key)
-        UserDefaults.standard.removeObject(forKey: AutomationAllowance.key)
+        clearAllowanceForTest(in: allowanceDefaults)
         saved = (UserDefaults.standard.string(forKey: "relayAddress"), UserDefaults.standard.object(forKey: "relayEnabled"), SetupState.load())
         session = FakeAutomation()
         launcher = FakeLauncher()
@@ -654,7 +703,6 @@ final class InProcessPasscodeTests: XCTestCase {
     override func tearDown() async throws {
         session?.answer(nil)
         session?.releasePause()
-        UserDefaults.standard.set(savedAllowance, forKey: AutomationAllowance.key)
         guard let saved, let model else { return }
         model.stopSession()
         UserDefaults.standard.set(saved.relay, forKey: "relayAddress")
