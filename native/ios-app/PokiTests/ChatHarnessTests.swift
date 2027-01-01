@@ -1156,7 +1156,7 @@ final class ChatHarnessTests: XCTestCase {
         _ = await chat.runDelegated("What is the sample document identifier?")
 
         let requests = server.requests
-        XCTAssertEqual(requests.count, 5)
+        guard requests.count == 5 else { return XCTFail("Expected 5 model requests, got \(requests.count)") }
         XCTAssertFalse(Self.toolNames(requests[0]).contains("ask_user"), "an outside agent's task has nobody to answer a question")
         XCTAssertFalse(FakeCompletions.system(requests[0]).contains(note))
         XCTAssertTrue(FakeCompletions.system(requests[3]).contains(note), "the second task's prompt has the note the first saved")
@@ -2541,6 +2541,7 @@ final class ChatHarnessTests: XCTestCase {
         await library.importFile(file)
         let restored = try XCTUnwrap(sessions.session(saved.id), library.message ?? "")
         XCTAssertEqual(restored.outcome, .interrupted)
+        guard restored.entries.count >= 3 else { return XCTFail("Missing imported task card or receipt") }
         XCTAssertEqual(restored.entries[1].interrupted, true)
         XCTAssertEqual(restored.entries[2], receipt)
         XCTAssertFalse(chat.running)
@@ -2905,7 +2906,8 @@ final class ChatHarnessTests: XCTestCase {
         let question = try XCTUnwrap(chat.waitingQuestion)
         XCTAssertEqual(question.options.map(\.label), ["Search on the web", "Install it first"], "the suggested option comes first")
         XCTAssertTrue(question.suggested)
-        XCTAssertTrue(Self.toolNames(server.requests[0]).contains("ask_user"), "the in-app chat's model may ask")
+        let firstRequest = try XCTUnwrap(server.requests.first)
+        XCTAssertTrue(Self.toolNames(firstRequest).contains("ask_user"), "the in-app chat's model may ask")
         // Nobody answers: the task waits where it is.
         try await Task.sleep(for: .seconds(3))
         XCTAssertTrue(chat.running)
@@ -2915,7 +2917,7 @@ final class ChatHarnessTests: XCTestCase {
         chat.answer("Search on the web", picked: true)
         try await until(10) { !chat.running }
 
-        let answered = Self.messages(server.requests[1])
+        let answered = Self.messages(try XCTUnwrap(server.requests.dropFirst().first))
         XCTAssertTrue(answered.contains("The owner chose: Search on the web"), answered)
         XCTAssertTrue(answered.contains("not an approval"), answered)
         XCTAssertNil(chat.waitingQuestion)
@@ -3250,8 +3252,9 @@ final class ChatHarnessTests: XCTestCase {
 
         let refusedCalls = chat.savedCalls.filter { $0.name == "ask_user" }
         XCTAssertEqual(refusedCalls.count, 1, "the sensitive ask_user call must be refused before reaching the UI")
-        XCTAssertFalse(refusedCalls[0].ok, "sensitive ask_user must return an error: \(refusedCalls[0].arguments)")
-        XCTAssertTrue(refusedCalls[0].answer.lowercased().contains("handoff"), "refusal should direct the model to handoff: \(refusedCalls[0].answer)")
+        let refusal = try XCTUnwrap(refusedCalls.first)
+        XCTAssertFalse(refusal.ok, "sensitive ask_user must return an error: \(refusal.arguments)")
+        XCTAssertTrue(refusal.answer.lowercased().contains("handoff"), "refusal should direct the model to handoff: \(refusal.answer)")
         XCTAssertFalse(chat.entries.contains {
             if case .question(let q) = $0.kind { return q.text == "Type the 6-digit code you just got" }
             return false
@@ -3808,7 +3811,7 @@ final class ChatHarnessTests: XCTestCase {
         try await until(10) { !chat.running }
 
         let requests = server.requests
-        XCTAssertEqual(requests.count, 8)
+        guard requests.count == 8 else { return XCTFail("Expected 8 model requests, got \(requests.count)") }
         XCTAssertTrue(Self.toolNames(requests[0]).contains("ask_user"), "a typed task may ask")
         XCTAssertTrue(FakeCompletions.system(requests[0]).contains("Ask with ask_user"))
         for spoken in requests[2...5] {
@@ -3886,7 +3889,7 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertTrue(description.contains("installed apps listed for this iPhone"), "ask_user description should include installed apps listed for this iPhone")
         XCTAssertFalse(description.contains("Never ask which app when the owner named one or one is usual for the task"), "ask_user description should not contradict web-vs-app uncertainty or multi-app selection")
 
-        let spoken = server.requests[typedCount]
+        let spoken = try XCTUnwrap(server.requests.dropFirst(typedCount).first)
         let spokenSystem = FakeCompletions.system(spoken)
         XCTAssertFalse(spokenSystem.contains("ask_user"), "Voice dictation instructions never mention ask_user")
         XCTAssertTrue(spokenSystem.contains("unsure between the web and an app"), "agent-system.md web-vs-app clarification remains visible in Voice mode without ask_user")
@@ -4212,7 +4215,7 @@ final class ChatHarnessTests: XCTestCase {
         try await Self.ask(chat, "打开设置看看，顺便查一下明天车次")
 
         let requests = OpenAIResponsesStub.requests.filter { $0.json["tools"] != nil }
-        XCTAssertGreaterThanOrEqual(requests.count, 3)
+        guard requests.count >= 3 else { return XCTFail("Expected at least three model requests, got \(requests.count)") }
         XCTAssertNil(finishTaskCardKinds(in: requests[0].json),
                      "Direct engine turn 1 in Settings should omit finish_task.card before switching apps")
         XCTAssertEqual(Set(try XCTUnwrap(finishTaskCardKinds(in: requests[1].json))),
@@ -4522,7 +4525,7 @@ final class ChatHarnessTests: XCTestCase {
             let tools = request["tools"] as? [[String: Any]] ?? []
             return Set(tools.compactMap { (($0["function"] as? [String: Any]) ?? $0)["name"] as? String })
         }
-        XCTAssertGreaterThanOrEqual(server.requests.count, 3)
+        guard server.requests.count >= 3 else { return XCTFail("Expected at least three model requests, got \(server.requests.count)") }
         XCTAssertFalse(toolNames(in: server.requests[0]).contains("get_screenshot"),
                        "Non-card task omitting screenshot_id should omit get_screenshot")
         let settingsAnswer = Self.toolAnswer(server.requests[1])
@@ -4654,7 +4657,7 @@ final class ChatHarnessTests: XCTestCase {
         defer { SessionStore.shared.delete(widenChat.sessionID) }
         try await Self.ask(widenChat, "打开设置看看，顺便查一下明天车次")
 
-        XCTAssertGreaterThanOrEqual(widenServer.requests.count, 3)
+        guard widenServer.requests.count >= 3 else { return XCTFail("Expected at least three model requests, got \(widenServer.requests.count)") }
         XCTAssertNil(finishTaskCardKinds(in: widenServer.requests[0]),
                      "Turn 1 in Settings should omit finish_task.card before another app is observed")
         XCTAssertEqual(Set(try XCTUnwrap(finishTaskCardKinds(in: widenServer.requests[1]))),
@@ -4881,7 +4884,7 @@ final class ChatHarnessTests: XCTestCase {
         let batteryReply = await chat.runDelegated("帮我看看手机电池现在健康度还有多少")
         XCTAssertEqual(batteryReply.success, true)
         XCTAssertTrue(batteryReply.text.contains("电池最大容量目前是 96%。"), batteryReply.text)
-        XCTAssertEqual(server.requests.count, 3)
+        guard server.requests.count == 3 else { return XCTFail("Expected 3 model requests, got \(server.requests.count)") }
 
         let firstPrompt = FakeCompletions.system(server.requests[0])
         XCTAssertTrue(firstPrompt.contains("Saved skills:"), firstPrompt)
@@ -4899,7 +4902,7 @@ final class ChatHarnessTests: XCTestCase {
         let calendarReply = await chat.runDelegated("打开日历看看今天有什么安排")
         XCTAssertEqual(calendarReply.success, true)
         XCTAssertTrue(calendarReply.text.contains("今天没有日程安排。"), calendarReply.text)
-        XCTAssertEqual(server.requests.count, 7)
+        guard server.requests.count == 7 else { return XCTFail("Expected 7 model requests, got \(server.requests.count)") }
 
         let unrelatedPrompt = FakeCompletions.system(server.requests[3])
         XCTAssertFalse(unrelatedPrompt.contains("Saved skills:"), unrelatedPrompt)
@@ -4960,6 +4963,7 @@ final class ChatHarnessTests: XCTestCase {
         let counts = snapshots.all
         let taskLogs = Array(AppLog.shared.lines.drop(while: { !$0.hasSuffix(marker) }))
         XCTAssertEqual(counts.count, 5, "Expected 5 scripted turns: \(counts)")
+        guard counts.count == 5 else { return }
         XCTAssertGreaterThanOrEqual(counts[3], 1, "Launch must read the screen before empty finish")
         XCTAssertEqual(counts[4], counts[3], "Empty finish do must not trigger an extra screen read")
         XCTAssertEqual(transport.screenReads, counts[3], "Empty finish do must not trigger an extra screen read")
