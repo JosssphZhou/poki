@@ -16,6 +16,7 @@ final class Hold: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var experiment: Experiment = .none
     @Published var log: [String] = []
     @Published var holding = false
+    private var runID: UUID?
     private var connection: NWConnection?
     private var heartbeat: Timer?
     private var lastBeat: Date?
@@ -24,6 +25,7 @@ final class Hold: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var engine: AVAudioEngine?
     private var location: CLLocationManager?
     private var observers: [NSObjectProtocol] = []
+    private let center: NotificationCenter
     private let file: URL
     private let makeConnection: @MainActor (NWEndpoint.Port) -> NWConnection?
     private let makeHeartbeat: @MainActor (@escaping @Sendable (Timer) -> Void) -> Timer
@@ -33,13 +35,14 @@ final class Hold: NSObject, ObservableObject, CLLocationManagerDelegate {
             .appendingPathComponent("hold-log.txt"))
     }
 
-    init(file: URL,
+    init(file: URL, center: NotificationCenter = .default,
          makeConnection: @escaping @MainActor (NWEndpoint.Port) -> NWConnection? = {
              NWConnection(host: "10.7.0.1", port: $0, using: .tcp)
          },
          makeHeartbeat: @escaping @MainActor (@escaping @Sendable (Timer) -> Void) -> Timer = {
              Timer.scheduledTimer(withTimeInterval: 1, repeats: true, block: $0)
          }) {
+        self.center = center
         self.file = file
         self.makeConnection = makeConnection
         self.makeHeartbeat = makeHeartbeat
@@ -67,10 +70,17 @@ final class Hold: NSObject, ObservableObject, CLLocationManagerDelegate {
         try? FileManager.default.removeItem(at: file)
         log = []; started = Date(); holding = true
         note("hold 10.7.0.1:\(number), experiment: \(experiment.rawValue)")
-        observe()
+        let run = UUID()
+        runID = run
+        observe(run: run)
         startExperiment()
         if let c = makeConnection(nwPort) {
-            c.stateUpdateHandler = { [weak self] state in Task { @MainActor in self?.note("connection: \(state)") } }
+            c.stateUpdateHandler = { [weak self] state in
+                Task { @MainActor in
+                    guard let self, self.runID == run else { return }
+                    self.note("connection: \(state)")
+                }
+            }
             c.start(queue: .main)
             receive(c)
             connection = c
@@ -78,7 +88,7 @@ final class Hold: NSObject, ObservableObject, CLLocationManagerDelegate {
         lastBeat = Date()
         heartbeat = makeHeartbeat { [weak self] _ in
             Task { @MainActor in
-                guard let self, let last = self.lastBeat else { return }
+                guard let self, self.runID == run, let last = self.lastBeat else { return }
                 let gap = Date().timeIntervalSince(last)
                 if gap > 2.5 { self.note(String(format: "heartbeat gap %.1fs (suspended)", gap)) }
                 self.lastBeat = Date()
@@ -87,12 +97,13 @@ final class Hold: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func stop() {
+        runID = nil
         connection?.cancel(); connection = nil
         heartbeat?.invalidate(); heartbeat = nil
         endTask()
         engine?.stop(); engine = nil
         location?.stopUpdatingLocation(); location = nil
-        for o in observers { NotificationCenter.default.removeObserver(o) }; observers = []
+        for o in observers { center.removeObserver(o) }; observers = []
         if holding { note("stopped") }
         holding = false
     }
@@ -100,7 +111,7 @@ final class Hold: NSObject, ObservableObject, CLLocationManagerDelegate {
     private func receive(_ c: NWConnection) {
         c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, complete, error in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.connection === c else { return }
                 if let data, !data.isEmpty { self.note("received \(data.count) bytes") }
                 if let error { self.note("receive error: \(error)"); return }
                 if complete { self.note("closed by the other side"); return }
@@ -109,8 +120,7 @@ final class Hold: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
     }
 
-    private func observe() {
-        let center = NotificationCenter.default
+    private func observe(run: UUID) {
         let events: [(Notification.Name, String)] = [
             (UIApplication.willResignActiveNotification, "will resign active"),
             (UIApplication.didEnterBackgroundNotification, "entered background"),
@@ -121,7 +131,7 @@ final class Hold: NSObject, ObservableObject, CLLocationManagerDelegate {
         for (name, text) in events {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.runID == run else { return }
                     self.note(text)
                     if name == UIApplication.didEnterBackgroundNotification { self.beginTask() }
                     if name == UIApplication.didBecomeActiveNotification { self.endTask() }
@@ -131,9 +141,13 @@ final class Hold: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     private func beginTask() {
-        guard task == .invalid else { return }
+        guard task == .invalid, let run = runID else { return }
         task = UIApplication.shared.beginBackgroundTask(withName: "poki-probe-hold") { [weak self] in
-            Task { @MainActor in self?.note("background task expired"); self?.endTask() }
+            Task { @MainActor in
+                guard let self, self.runID == run else { return }
+                self.note("background task expired")
+                self.endTask()
+            }
         }
         note(String(format: "background task begun, %.0fs remaining", UIApplication.shared.backgroundTimeRemaining))
     }
@@ -181,9 +195,17 @@ final class Hold: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus.rawValue
-        Task { @MainActor in self.note("location authorization: \(status)") }
+        let source = ObjectIdentifier(manager)
+        Task { @MainActor in
+            guard self.location.map(ObjectIdentifier.init) == source else { return }
+            self.note("location authorization: \(status)")
+        }
     }
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        Task { @MainActor in self.note("location error: \(error)") }
+        let source = ObjectIdentifier(manager)
+        Task { @MainActor in
+            guard self.location.map(ObjectIdentifier.init) == source else { return }
+            self.note("location error: \(error)")
+        }
     }
 }
