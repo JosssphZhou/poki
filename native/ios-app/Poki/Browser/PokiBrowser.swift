@@ -84,7 +84,8 @@ final class PokiBrowser: NSObject {
     }
 
     func end(_ id: UUID, ok: Bool, started: Date) {
-        guard let i = steps.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = steps.firstIndex(where: { $0.id == id }),
+              steps[i].state == .working || steps[i].state == .waiting else { return }
         steps[i].state = ok ? .done : .failed
         steps[i].ms = Int(Date().timeIntervalSince(started) * 1000)
     }

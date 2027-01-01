@@ -16,6 +16,22 @@ import XCTest
 /// was tapped into the page, so a test reads the page to see whether a tap happened.
 @MainActor
 final class BrowserGuardTests: XCTestCase {
+    func testStoppedStepsIgnoreLateSuccessAfterRestart() {
+        let browser = PokiBrowser()
+        let started = Date()
+        let read = browser.begin("Read")
+        let handoff = browser.begin("Hand off")
+        browser.markWaiting(handoff)
+        browser.taskStopped()
+
+        let next = browser.begin("New read")
+        browser.end(read, ok: true, started: started)
+        browser.end(handoff, ok: true, started: started)
+        browser.end(next, ok: true, started: started)
+
+        XCTAssertEqual(browser.steps.map(\.state), [.failed, .failed, .done])
+    }
+
     func testStopClearsLoadingAndIgnoresLateNavigationCallbacks() throws {
         let browser = PokiBrowser()
         let navigation = try XCTUnwrap(browser.webView.loadHTMLString("<p>Page</p>", baseURL: nil))
