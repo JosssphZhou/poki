@@ -779,7 +779,8 @@ final class BailianStreamingTranscriber: FastVoiceTranscriptionSession {
         let currentTaskID = taskID
         writerTask = Task { @MainActor [weak self, transport] in
             for await item in stream {
-                guard let self, !self.cancelled, !self.emittedFinal else { break }
+                // A cancelled AsyncStream iterator can still yield buffered audio after task-finished.
+                guard let self, !self.cancelled, !self.terminated, !self.emittedFinal else { break }
                 do {
                     switch item {
                     case .pcm(let data):
