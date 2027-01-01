@@ -329,7 +329,7 @@ struct VoiceAdvancedRows: View {
                     voice.removeBridge()
                     bridgeText = ""
                     // Now, not a second later: Poki closed in between would get the address back at its next launch.
-                    SettingsVault.save()
+                    SettingsVault.save(removing: ["voiceBridge"])
                 }
             } message: {
                 Text("Talk with Poki then needs an OpenAI API key, or the address entered again.")

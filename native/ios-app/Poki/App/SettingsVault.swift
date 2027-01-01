@@ -7,6 +7,7 @@ import Foundation
 /// launch arguments) are never kept.
 enum SettingsVault {
     private static let account = "settings.v1"
+    private static let pendingRemovalsKey = "settingsVault.pendingRemovals"
     private static let containerRestoredKey = "settingsVault.containerRestored"
     /// The settings kept: exact keys and prefixes.
     private static let keys: Set<String> = ["setup", "relayAddress", "relayEnabled", "voiceBridge", "wantsOn", "automationPath", "chatEngine", "appearance", AppLocalization.key, AppInterfaceSize.defaultsKey, WhatsNew.seenVersionKey, ComposerSettingsView.modelKey, FieldDictation.buttonKey, FieldDictation.buttonSettledKey]
@@ -24,9 +25,7 @@ enum SettingsVault {
         write: @escaping @Sendable (Data) throws -> Void = { try Keychain.write($0, account: account) }
     ) {
         if !defaults.bool(forKey: containerRestoredKey) {
-            if restore(defaults: defaults, read: read, write: write) {
-                defaults.set(true, forKey: containerRestoredKey)
-            }
+            save(defaults: defaults, read: read, write: write)
         } else {
             nonisolated(unsafe) let targetDefaults = defaults
             ioQueue.async {
@@ -47,8 +46,9 @@ enum SettingsVault {
         let data: Data?
         do { data = try read() } catch { return false }
         guard let saved = decodeSettings(in: data) else { return false }
+        let excluding = Set(defaults.stringArray(forKey: pendingRemovalsKey) ?? [])
         var restored = 0
-        for (key, value) in saved where kept(key) && defaults.object(forKey: key) == nil {
+        for (key, value) in saved where kept(key) && !excluding.contains(key) && defaults.object(forKey: key) == nil {
             defaults.set(value, forKey: key)
             restored += 1
         }
@@ -57,13 +57,25 @@ enum SettingsVault {
         return true
     }
 
-    /// The current kept settings, written to the Keychain.
-    static func save() {
-        save(defaults: .standard, read: { try Keychain.read(account) },
+    /// Restores missing settings on an unmarked container before backing up local settings.
+    static func save(removing: Set<String> = []) {
+        save(defaults: .standard, removing: removing, read: { try Keychain.read(account) },
              write: { try Keychain.write($0, account: account) })
     }
 
-    static func save(defaults: UserDefaults, read: () throws -> Data?, write: (Data) throws -> Void) {
+    static func save(defaults: UserDefaults, removing: Set<String> = [], read: () throws -> Data?, write: (Data) throws -> Void) {
+        // Keep deletion intent through failed reads and the next launch, never the values.
+        if !removing.isEmpty {
+            let pending = Set(defaults.stringArray(forKey: pendingRemovalsKey) ?? [])
+            defaults.set(Array(pending.union(removing)), forKey: pendingRemovalsKey)
+        }
+        if !defaults.bool(forKey: containerRestoredKey) {
+            let restored = withoutActuallyEscaping(write) { restore(defaults: defaults, read: read, write: $0) }
+            if restored {
+                defaults.set(true, forKey: containerRestoredKey)
+            }
+            return
+        }
         let data: Data?
         do { data = try read() } catch { return }
         guard let saved = decodeSettings(in: data) else { return }
@@ -79,9 +91,15 @@ enum SettingsVault {
 
     private static func save(ifChangedFrom saved: [String: Any], defaults: UserDefaults, write: (Data) throws -> Void) {
         let settings = defaults.dictionaryRepresentation().filter { kept($0.key) }
-        guard !settings.isEmpty, !NSDictionary(dictionary: saved).isEqual(to: settings),
+        let pending = defaults.stringArray(forKey: pendingRemovalsKey) ?? []
+        if NSDictionary(dictionary: saved).isEqual(to: settings) {
+            if !pending.isEmpty { defaults.removeObject(forKey: pendingRemovalsKey) }
+            return
+        }
+        guard !settings.isEmpty || !pending.isEmpty,
               let data = try? PropertyListSerialization.data(fromPropertyList: settings, format: .binary, options: 0) else { return }
-        try? write(data)
+        do { try write(data) } catch { return }
+        if !pending.isEmpty { defaults.removeObject(forKey: pendingRemovalsKey) }
     }
 
     private static let ioQueue = DispatchQueue(label: "nz.zheha.poki.settings-vault", qos: .utility)
@@ -96,15 +114,7 @@ enum SettingsVault {
         observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { _ in
             ioQueue.async {
                 pending?.cancel()
-                let work = DispatchWorkItem {
-                    if !UserDefaults.standard.bool(forKey: containerRestoredKey) {
-                        if restore() {
-                            UserDefaults.standard.set(true, forKey: containerRestoredKey)
-                        }
-                    } else {
-                        save()
-                    }
-                }
+                let work = DispatchWorkItem { save() }
                 pending = work
                 ioQueue.asyncAfter(deadline: .now() + 1, execute: work)
             }
