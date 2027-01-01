@@ -162,7 +162,8 @@ final class FakeHost: CoreHost, @unchecked Sendable {
     }
     func recognizeText(inPNG png: Data) async -> [RecognizedText]? { texts.value }
     func signingKey() throws -> RelayKey { FakeKey() }
-    func accessHashes() -> [String] { ["abc123"] }
+    let access = LockedBox(["abc123"])
+    func accessHashes() -> [String] { access.value }
     func jpeg(fromPNG png: Data, width: Int, quality: Double) throws -> Data { widths.update { $0.append(width) }; return Data("jpeg:\(png.count)".utf8) }
     var currentRunner: RunnerState { readRunnerState.value?() ?? state.value }
     func runnerState() -> RunnerState {
@@ -190,7 +191,9 @@ final class FakeSocket: WebSocketConnection, @unchecked Sendable {
     }
     /// Sent after the close: a real socket refuses it, and the test lists it.
     private(set) var late: [String] = []
+    let beforeSend = LockedBox<(@Sendable (String) async -> Void)?>(nil)
     func send(_ text: String) async throws {
+        await beforeSend.value?(text)
         lock.lock()
         if closed { late.append(text); lock.unlock(); throw RelayFailure("closed") }
         outbox.append(text)

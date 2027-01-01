@@ -105,6 +105,7 @@ final class RelayClient: @unchecked Sendable {
 
     private let state = LockedBox<(running: Bool, socket: WebSocketConnection?, lastHeard: Double, describe: String, maxBody: Int, requestTimeout: Double?, inflight: [String: (token: UUID, task: Task<Void, Never>)])>((false, nil, 0, "not started", 4 << 20, nil, [:]))
     private var loop: Task<Void, Never>?
+    private let accessUpdate = LockedBox<Task<Void, Never>?>(nil)
 
     init(baseURL: URL, host: CoreHost, factory: WebSocketFactory, handler: @escaping @Sendable (RelayRequest) async -> RelayResponse, emit: @escaping @Sendable (RelayState) -> Void) {
         self.baseURL = baseURL
@@ -162,9 +163,18 @@ final class RelayClient: @unchecked Sendable {
     }
 
     func sendAccess() {
-        guard let socket = state.value.socket, let host else { return }
-        let frame: JSON = ["t": "access", "access": .array(host.accessHashes().prefix(8).map(JSON.string))]
-        Task { try? await socket.send(frame.serialized()) }
+        guard let socket = state.value.socket else { return }
+        // One at a time, each with the list as it is when sent: the relay keeps the last one it hears,
+        // so an older list arriving late would bring a revoked connector back or drop a new one.
+        accessUpdate.update { update in
+            let earlier = update
+            update = Task { [weak self] in
+                await earlier?.value
+                guard let hashes = self?.host?.accessHashes() else { return }
+                let frame: JSON = ["t": "access", "access": .array(hashes.prefix(8).map(JSON.string))]
+                try? await socket.send(frame.serialized())
+            }
+        }
     }
 
     private func set(_ describe: String, _ s: RelayState) {
