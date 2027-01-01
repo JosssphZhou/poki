@@ -12,6 +12,27 @@ final class ResultCardLookTests: XCTestCase {
         return try decoder.decode(ResultCard.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
+    @MainActor
+    func testRestoredEmptyCardHasNoSelectionOrContext() throws {
+        var card = try make("list", "Example", [["id": "a", "title": "A"]])
+        card.items = []
+        let restored = try JSONDecoder().decode(ResultCard.self, from: JSONEncoder().encode(card))
+
+        XCTAssertNil(restored.selected("a"))
+        XCTAssertEqual(restored.context(chosen: "a"), "")
+        XCTAssertNotNil(restored.problem)
+        _ = ResultCardView(entry: UUID(), card: restored, chosen: "a", actions: nil).body
+    }
+
+    func testCardSelectionFallsBackToRecommendationThenFirstItem() throws {
+        var card = try make("list", "Example", [["id": "a", "title": "A"], ["id": "b", "title": "B"]])
+        card.recommended = "b"
+        XCTAssertEqual(card.selected("a")?.id, "a")
+        XCTAssertEqual(card.selected("missing")?.id, "b")
+        card.recommended = "missing"
+        XCTAssertEqual(card.selected(nil)?.id, "a")
+    }
+
     private var dedicatedFixtures: [(kind: String, app: String, fields: [String: Any], required: String)] {
         [
             (Ctrip.flights, Ctrip.app, ["depart": "17:30", "arrive": "13:00", "arrive_day": "+2", "price": "¥19,852"], "price"),
@@ -83,8 +104,8 @@ final class ResultCardLookTests: XCTestCase {
         card.primary.say = "在 12306 打开 {date} {title}（{from} {depart} 开）"
 
         XCTAssertNil(card.problem)
-        XCTAssertEqual(card.selected(nil).fill(card.primary.say), "在 12306 打开 11.19 G84 → G7（上海虹桥 19:05 开）")
-        XCTAssertEqual(card.selected("b").fill(card.primary.say), "在 12306 打开 11.19 G26 → G8（上海站 17:00 开）")
+        XCTAssertEqual(card.selected(nil)?.fill(card.primary.say), "在 12306 打开 11.19 G84 → G7（上海虹桥 19:05 开）")
+        XCTAssertEqual(card.selected("b")?.fill(card.primary.say), "在 12306 打开 11.19 G26 → G8（上海站 17:00 开）")
     }
 
     func testRoomActionsKeepTheHotelAcrossSelections() throws {
@@ -94,9 +115,9 @@ final class ResultCardLookTests: XCTestCase {
         ])
         card.primary.say = "Open {title} at {hotel} for {price}"
 
-        XCTAssertEqual(card.selected(nil).fill(card.primary.say), "Open King Room at Harbor Hotel for ¥700")
-        XCTAssertEqual(card.selected("twin").fill(card.primary.say), "Open Twin Room at Harbor Hotel for ¥800")
-        XCTAssertEqual(card.selected("king").fill(card.primary.say), "Open King Room at Harbor Hotel for ¥700")
+        XCTAssertEqual(card.selected(nil)?.fill(card.primary.say), "Open King Room at Harbor Hotel for ¥700")
+        XCTAssertEqual(card.selected("twin")?.fill(card.primary.say), "Open Twin Room at Harbor Hotel for ¥800")
+        XCTAssertEqual(card.selected("king")?.fill(card.primary.say), "Open King Room at Harbor Hotel for ¥700")
     }
 
     @MainActor
@@ -179,7 +200,7 @@ final class ResultCardLookTests: XCTestCase {
             XCTAssertTrue(roomWords.contains(Substring(field)), "The room instructions must carry \(field).")
         }
         let roomAction = try XCTUnwrap(String(rooms).components(separatedBy: " / ").last)
-        let selectedAction = roomCard.selected("twin").fill(roomAction)
+        let selectedAction = try XCTUnwrap(roomCard.selected("twin")).fill(roomAction)
         XCTAssertTrue(selectedAction.contains("Twin Room") && selectedAction.contains("Dec 2–4"), selectedAction)
 
         let fareCard = try make(Ctrip.fares, Ctrip.app, [

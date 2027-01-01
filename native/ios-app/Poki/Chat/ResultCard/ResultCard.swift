@@ -68,8 +68,8 @@ struct ResultCard: Codable, Equatable {
     }
 
     /// The selected item: the one you chose, or Poki's suggestion.
-    func selected(_ chosen: String?) -> Item {
-        var item = items.first { $0.id == chosen } ?? items.first { $0.id == recommended } ?? items[0]
+    func selected(_ chosen: String?) -> Item? {
+        guard var item = items.first(where: { $0.id == chosen }) ?? items.first(where: { $0.id == recommended }) ?? items.first else { return nil }
         if let roomHotelName {
             item.fields["hotel"] = .string(roomHotelName)
         } else if kind == RailwayTransfers.kind, let legs = ResultCardLeg.legs(of: item), let ends = RailwayTransfers.Ends(item, legs) {
@@ -105,7 +105,7 @@ struct ResultCard: Codable, Equatable {
         }
         let fields = action.label.matches(of: Self.field) + sayFields
         for item in items {
-            let selection = selected(item.id)
+            guard let selection = selected(item.id) else { return "a card needs at least one item" }
             if let missing = fields.first(where: { selection.text(String($0.1)) == nil }) {
                 return "\(name) references missing field {\(missing.1)} on item \(item.id)"
             }
@@ -115,7 +115,7 @@ struct ResultCard: Codable, Equatable {
 
     /// The card's facts for the model when a conversation is opened again.
     func context(chosen: String?) -> String {
-        let choice = selected(chosen)
+        guard let choice = selected(chosen) else { return "" }
         let rows = items.map { item in
             ([item.title] + item.fields.keys.sorted().filter { $0 != "id" && $0 != "title" && $0 != "image_screenshot" }.compactMap { key in
                 item.text(key).map { "\(key) \($0)" }

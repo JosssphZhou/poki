@@ -2142,7 +2142,7 @@ final class ChatHarnessTests: XCTestCase {
         let entry = try XCTUnwrap(cards().last)
         guard case .card(let card) = entry.kind, let next = card.next else { return XCTFail("no card") }
         guard server.requests.count == 4 else { return XCTFail("\(server.requests.count) model requests") }
-        XCTAssertEqual(card.selected(entry.chosen).fill(next.say), "把 G1 次发到公司差旅群")
+        XCTAssertEqual(card.selected(entry.chosen)?.fill(next.say), "把 G1 次发到公司差旅群")
         let cardAnswer = Self.toolAnswer(server.requests[3])
         XCTAssertTrue(cardAnswer.contains("what matters for the user's decision"), cardAnswer)
         XCTAssertFalse(cardAnswer.contains("one plain sentence"), cardAnswer)
@@ -2151,7 +2151,7 @@ final class ChatHarnessTests: XCTestCase {
         let saved = try JSONDecoder().decode([ChatEntry].self, from: JSONEncoder().encode(chat.entries))
         let reopened = try XCTUnwrap(saved.first { $0.id == entry.id })
         guard case .card(let again) = reopened.kind else { return XCTFail("the saved card") }
-        XCTAssertEqual(again.selected(reopened.chosen).fill(next.say), "把 G3 次发到公司差旅群")
+        XCTAssertEqual(again.selected(reopened.chosen)?.fill(next.say), "把 G3 次发到公司差旅群")
     }
 
     /// A button whose sentence names no field of the item would send the suggested train whichever
@@ -2195,7 +2195,7 @@ final class ChatHarnessTests: XCTestCase {
         let entry = try XCTUnwrap(Self.cards(in: chat).last)
         guard case .card(let card) = entry.kind else { return XCTFail("Expected a result card") }
         XCTAssertNil(card.next)
-        XCTAssertEqual(card.selected("G3").fill(card.primary.say), "在 12306 打开 G3 次")
+        XCTAssertEqual(card.selected("G3")?.fill(card.primary.say), "在 12306 打开 G3 次")
     }
 
     /// A query with a single train ("the first high-speed train tomorrow") still gets the train card, as
@@ -2224,7 +2224,7 @@ final class ChatHarnessTests: XCTestCase {
         try await Self.ask(chat, "打开12306看一下明天上海到北京的第一班高铁")
         let entry = try XCTUnwrap(Self.cards(in: chat).last)
         guard case .card(let card) = entry.kind else { return XCTFail("no card") }
-        XCTAssertEqual(card.selected(entry.chosen).fill(card.primary.say), "在 12306 打开 11月20日 周五 G532 次（上海虹桥 06:31 开）")
+        XCTAssertEqual(card.selected(entry.chosen)?.fill(card.primary.say), "在 12306 打开 11月20日 周五 G532 次（上海虹桥 06:31 开）")
 
         let items = try XCTUnwrap(((Harness.finishTask.schema["properties"] as? [String: Any])?["card"] as? [String: Any])
             .flatMap { ($0["properties"] as? [String: Any])?["items"] as? [String: Any] })
