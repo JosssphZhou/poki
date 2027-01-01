@@ -11,6 +11,22 @@ import XCTest
 
 @MainActor
 final class VoiceModelTests: XCTestCase {
+    func testVoiceLinkLogsOnlyThatParametersWereIgnored() throws {
+        let h = Harness()
+        let bridge = h.voice.bridge
+        let link = try XCTUnwrap(URL(string: "poki://voice?private%20name%0Asecond&bridge=private-value"))
+        h.voice.open(link)
+        let line = try XCTUnwrap(AppLog.shared.lines.last)
+        XCTAssertTrue(line.hasSuffix("[voice] ignored link parameters and brought the chat to the front"))
+        XCTAssertFalse(line.contains("private"))
+        XCTAssertFalse(line.contains("\n"))
+        XCTAssertEqual(h.voice.bridge, bridge)
+        XCTAssertFalse(h.voice.isOn)
+
+        h.voice.open(try XCTUnwrap(URL(string: "poki://voice")))
+        XCTAssertEqual(AppLog.shared.lines.last, line)
+    }
+
     func testSavedVoiceIntentIsHiddenWithoutDeprecatingExistingShortcuts() {
         let savedIntent: Any.Type = TalkToPokiIntent.self
         XCTAssertFalse(savedIntent is any DeprecatedAppIntent.Type)
