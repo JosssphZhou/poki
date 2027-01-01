@@ -53,6 +53,52 @@ final class BacktapeDownloadLifecycleTests: XCTestCase {
         try await body(model, fetches, { completed })
     }
 
+    func testCompletionMarkerCannotHideMissingOrTruncatedFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("fixture")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let choice = BacktapeModel.Choice(id: "fixture", name: "Fixture", repo: "unused", revision: "fixture",
+                                          files: ["first", "second"], sizes: [1, 2])
+        try Data().write(to: folder.appendingPathComponent(".complete"))
+        try Data([1]).write(to: folder.appendingPathComponent("first"))
+        for partial in [nil, Data([2])] {
+            if let partial { try partial.write(to: folder.appendingPathComponent("second")) }
+            let model = BacktapeModel(choice: choice, directory: root)
+            XCTAssertEqual(model.state, .missing)
+            XCTAssertEqual(model.kept, 1)
+        }
+        try Data([2, 3]).write(to: folder.appendingPathComponent("second"))
+        XCTAssertTrue(BacktapeModel(choice: choice, directory: root).ready)
+    }
+
+    func testFailedMarkerWriteKeepsWholeFilesForRetry() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("fixture")
+        let marker = folder.appendingPathComponent(".complete")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data([1]).write(to: folder.appendingPathComponent("part"))
+        let choice = BacktapeModel.Choice(id: "fixture", name: "Fixture", repo: "unused", revision: "fixture",
+                                          files: ["part"], sizes: [1])
+        var completed = 0
+        let model = BacktapeModel(choice: choice, directory: root, downloadSupported: { true },
+                                  downloadFinished: { completed += 1 })
+        try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
+        XCTAssertFalse(BacktapeModel(choice: choice, directory: root).ready)
+        model.download()
+        await settle()
+        XCTAssertEqual(model.state, .failed)
+        XCTAssertEqual(model.kept, 1)
+        XCTAssertEqual(completed, 0)
+        try FileManager.default.removeItem(at: marker)
+        model.download()
+        await settle()
+        XCTAssertTrue(model.ready)
+        XCTAssertEqual(completed, 1)
+        XCTAssertTrue(BacktapeModel(choice: choice, directory: root).ready)
+    }
+
     func testRemovedDownloadCannotPublishReadyAfterReturningSuccess() async throws {
         try await withModel { model, fetches, completed in
             model.download()

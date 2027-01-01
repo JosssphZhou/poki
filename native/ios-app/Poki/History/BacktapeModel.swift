@@ -134,9 +134,11 @@ final class BacktapeModel {
         self.downloadFinished = downloadFinished
         let keptID = defaults.string(forKey: "history.summaryModel")
         self.choice = choice ?? Self.choices.first { $0.id == keptID } ?? Self.choices[0]
-        if FileManager.default.fileExists(atPath: folder.appendingPathComponent(".complete").path) { state = .ready }
         // A download the app was closed in the middle of: its whole files are still there.
-        kept = state == .ready ? self.choice.bytes : wholeBytes()
+        kept = wholeBytes()
+        if kept == self.choice.bytes, Self.fileSize(folder.appendingPathComponent(".complete")) != nil {
+            state = .ready
+        }
         memoryWarningObserver = BacktapeMemoryWarningObserver { [weak self] in
             Task { @MainActor in self?.release() }
         }
@@ -200,12 +202,17 @@ final class BacktapeModel {
         }
     }
 
+    private static func fileSize(_ url: URL) -> Int64? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
+        return (attributes[.size] as? NSNumber)?.int64Value
+    }
+
     /// The whole files of the picked model on the phone, in bytes.
     private func wholeBytes() -> Int64 {
-        let manager = FileManager.default
         var sum: Int64 = 0
         for (name, bytes) in zip(choice.files, choice.sizes) {
-            let size = (try? manager.attributesOfItem(atPath: folder.appendingPathComponent(name).path)[.size] as? NSNumber)?.int64Value
+            let size = Self.fileSize(folder.appendingPathComponent(name))
             if size == bytes { sum += bytes }
         }
         return sum
@@ -264,7 +271,7 @@ final class BacktapeModel {
             try Task.checkCancellation()
             let file = (name: name, bytes: bytes)
             let target = folder.appendingPathComponent(file.name)
-            let size = (try? manager.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.int64Value
+            let size = Self.fileSize(target)
             if size != file.bytes {
                 try? manager.removeItem(at: target)
                 let url = URL(string: "https://huggingface.co/\(picked.repo)/resolve/\(picked.revision)/\(file.name)")!
@@ -292,7 +299,7 @@ final class BacktapeModel {
             guard epoch == requested, choice == picked else { throw CancellationError() }
             state = .downloading(min(0.999, Double(done) / Double(total)))
         }
-        manager.createFile(atPath: folder.appendingPathComponent(".complete").path, contents: Data())
+        try Data().write(to: folder.appendingPathComponent(".complete"), options: .atomic)
     }
 
     /// Commits one completed transfer only while its model generation still owns it.
