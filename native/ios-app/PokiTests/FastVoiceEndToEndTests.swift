@@ -320,7 +320,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
         let measuredMS = try XCTUnwrap(voice.lastEndpointToFirstActionMS)
         XCTAssertEqual(measuredMS, 370, "First-action timing must equal stream (250 ms) + confirmed input (120 ms) and exclude the 800 ms post-action read")
         XCTAssertEqual(voice.lastTurnMS, measuredMS)
-        let turn = try XCTUnwrap(startedSession)
+        let turn = 1 // First transcription in this fresh voice model.
         let timing = capture.lines().compactMap { line -> String? in
             guard let prefix = line.range(of: "[voice] fast voice timing ") else { return nil }
             return String(line[prefix.upperBound...])
@@ -396,7 +396,8 @@ final class FastVoiceEndToEndTests: XCTestCase {
             }
         )
         let session = await voice.start()
-        let turn = try XCTUnwrap(session)
+        XCTAssertNotNil(session)
+        let turn = 1
         let capture = VoiceLogCapture("fast-blocked")
         let first = try XCTUnwrap(recognizers.first)
         first.emit("tap and send", isFinal: true)
@@ -410,6 +411,7 @@ final class FastVoiceEndToEndTests: XCTestCase {
         let timings = capture.lines().filter { $0.contains("[voice] fast voice timing ") }
         XCTAssertEqual(timings.count, 2)
         XCTAssertTrue(timings.first?.hasSuffix("turn=\(turn) step=0 kind=final endpoint_ms=0") == true)
+        XCTAssertTrue(timings.last?.hasSuffix("turn=\(turn + 1) step=0 kind=final endpoint_ms=0") == true)
         XCTAssertNil(voice.lastEndpointToFirstActionMS)
     }
 
