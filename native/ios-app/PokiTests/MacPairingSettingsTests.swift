@@ -440,6 +440,35 @@ final class MacPairingSettingsTests: XCTestCase {
         XCTAssertEqual(createdBrowsers[1].stopCount, 1, "Leaving page must stop Bonjour browsing immediately")
     }
 
+    func testCancelledSettingsProbeAllowsReopeningAndPreservesLastResult() async throws {
+        let storage = isolated.storage
+        let config = try XCTUnwrap(MacForwardConfig(urlString: "http://192.0.2.1:47210", token: "fixture-probe"))
+        try MacForwardStore.save(config, in: storage)
+        let transport = ScriptedMacTransport { request in
+            ScriptedMacTransport.mcpProbeResponse(for: request, toolNames: ["list_mac_files"])
+        }
+        let voice = TestAppFactory.makeVoice(transport: transport, storage: storage)
+        func cancelBeforePublication() async {
+            let task = Task { @MainActor in
+                await voice.probeMacForwardConnection {
+                    // The response arrived just as the settings view disappeared.
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return Date()
+                }
+            }
+            let result = await task.value
+            XCTAssertNil(result)
+        }
+
+        await cancelBeforePublication()
+        XCTAssertEqual(voice.macForward.probeState, .idle)
+        await voice.probeMacForwardConnectionIfNeeded()
+        let previous = try XCTUnwrap(voice.macForward.probeState.result(for: config.endpoint))
+        XCTAssertEqual(previous.outcome, .connected(toolCount: 1))
+        await cancelBeforePublication()
+        XCTAssertEqual(voice.macForward.probeState, .finished(previous))
+    }
+
     func testOnDemandProbeUpdatesSettingsStatusWithoutMutatingActiveVoiceSessionTools() async throws {
         let storage = isolated.storage
         let config = try XCTUnwrap(MacForwardConfig(urlString: "http://192.168.1.42:47210", token: "poki_0000000000000012.fixture-probe-token", label: "Mac Studio"))
