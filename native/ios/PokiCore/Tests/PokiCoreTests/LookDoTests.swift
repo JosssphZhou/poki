@@ -3485,6 +3485,58 @@ final class LookDoTests: XCTestCase {
         }
     }
 
+    private func voiceToolEvents(_ events: AsyncStream<CoreEvent>, from start: CoreEvent, to end: CoreEvent,
+                                 timeout: UInt64 = 2_000_000_000) async -> [String]? {
+        await withTaskGroup(of: [String]?.self) { group in
+            group.addTask {
+                var foundStart = false
+                var fastVoiceEvents: [String] = []
+                for await event in events {
+                    if event == end { return foundStart ? fastVoiceEvents : nil }
+                    if event == start { foundStart = true; continue }
+                    guard foundStart else { continue }
+                    switch event {
+                    case .toolStarted(let a): fastVoiceEvents.append("started:\(a.name)")
+                    case .toolFinished(let a, _, _): fastVoiceEvents.append("finished:\(a.name)")
+                    default: break
+                    }
+                }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: timeout)
+                return nil
+            }
+            defer { group.cancelAll() }
+            return await group.next() ?? nil
+        }
+    }
+
+    func testFastVoiceEventWindowDetectsNormalToolEvents() async {
+        let (core, _, _) = makeCore()
+        let start = CoreEvent.sessionNote(session: nil, text: "start")
+        let end = CoreEvent.sessionNote(session: nil, text: "end")
+        core.emit(start)
+        _ = await core.call("look", [:])
+        core.emit(end)
+        let observed = await voiceToolEvents(core.events, from: start, to: end)
+        XCTAssertEqual(observed, ["started:look", "finished:look"])
+    }
+
+    func testMissingFastVoiceEventBoundaryDoesNotHang() async {
+        let (core, _, _) = makeCore()
+        let start = CoreEvent.sessionNote(session: nil, text: "start")
+        let end = CoreEvent.sessionNote(session: nil, text: "end")
+        core.emit(start)
+        let rescue = Task {
+            do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+            core.emit(end)
+        }
+        defer { rescue.cancel() }
+        let observed = await voiceToolEvents(core.events, from: start, to: end, timeout: 10_000_000)
+        XCTAssertNil(observed)
+    }
+
     func testFastVoiceIsolatesFirstActionVerificationScreenReadsUnlockAndIdleCleanup() async throws {
         // 1. Fast Voice skips first-action and per-step hit-check verification so missing/unavailable
         // `hitCheck` never falsely blocks taps, while keeping zero trailing `/source` reads and
@@ -3723,20 +3775,8 @@ final class LookDoTests: XCTestCase {
             XCTAssertEqual(host.localUnlockCalls.value, 0)
             XCTAssertEqual(core.pendingApproval?.id, pending.id)
             core.emit(end)
-            var foundStart = false
-            var foundEnd = false
-            var fastVoiceEvents: [String] = []
-            for await event in core.events {
-                if event == end { foundEnd = true; break }
-                if event == start { foundStart = true; continue }
-                guard foundStart else { continue }
-                switch event {
-                case .toolStarted(let a): fastVoiceEvents.append("started:\(a.name)")
-                case .toolFinished(let a, _, _): fastVoiceEvents.append("finished:\(a.name)")
-                default: break
-                }
-            }
-            XCTAssertTrue(foundStart && foundEnd)
+            let observed = await voiceToolEvents(core.events, from: start, to: end)
+            let fastVoiceEvents = try XCTUnwrap(observed, "Missing Fast Voice event boundary")
             XCTAssertTrue(fastVoiceEvents.isEmpty, "Fast Voice must never emit normal-task tool events: \(fastVoiceEvents)")
         }
     }
