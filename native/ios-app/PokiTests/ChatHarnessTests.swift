@@ -5613,10 +5613,36 @@ final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
                 reads += 1
                 if firstRead == nil { firstRead = ProcessInfo.processInfo.systemUptime }
             }
-            value = .string(#"<AppiumAUT><XCUIElementTypeApplication name="Settings" label="Settings" x="0" y="0" width="390" height="844"><XCUIElementTypeButton name="\#(screenLabel())" label="\#(screenLabel())" x="16" y="100" width="358" height="44" /></XCUIElementTypeApplication></AppiumAUT>"#)
+            let label = screenLabel()
+            value = .string(#"<AppiumAUT><XCUIElementTypeApplication name="Settings" label="Settings" x="0" y="0" width="390" height="844"><XCUIElementTypeButton name="\#(label)" label="\#(label)" x="16" y="100" width="358" height="44" /></XCUIElementTypeApplication></AppiumAUT>"#)
         default: value = .null
         }
         let response: JSON = ["value": value]
         return (200, response.data())
+    }
+}
+
+final class SessionScreenTransportTests: XCTestCase {
+    func testSourceReadsOneDynamicLabelPerScreen() async throws {
+        final class Pages: @unchecked Sendable {
+            private let lock = NSLock()
+            private var page = 0
+            func next() -> String {
+                lock.withLock {
+                    page += 1
+                    return "Page \(page)"
+                }
+            }
+        }
+        let pages = Pages()
+        let session = FakeAutomation()
+        _ = session.prepare()
+        let transport = SessionScreenTransport(session: session, screenLabel: { pages.next() })
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1/session/fixture-session/source"))
+        for page in 1...2 {
+            let response = try await transport.send(method: "GET", url: url, body: nil, timeout: 1)
+            let xml = try XCTUnwrap(try JSON.parse(response.body)["value"]?.string)
+            XCTAssertTrue(xml.contains("name=\"Page \(page)\" label=\"Page \(page)\""), xml)
+        }
     }
 }
