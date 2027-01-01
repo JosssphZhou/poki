@@ -7,7 +7,7 @@ import XCTest
 final class FirstRunDecisionTests: XCTestCase {
     private var folder: URL!
     private var defaults: UserDefaults!
-    private let suite = "FirstRunDecisionTests"
+    private let suite = "FirstRunDecisionTests-" + UUID().uuidString
 
     override func setUp() async throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("FirstRunDecisionTests-\(UUID().uuidString)", isDirectory: true)
@@ -71,12 +71,23 @@ final class FirstRunDecisionTests: XCTestCase {
     /// Closing the welcome lets the hint on Poki's picture show, but only for the app's own records: a
     /// test's defaults leave the shared tip state alone.
     func testFinishReleasesTheMenuHintOnlyForTheAppsOwnRecords() {
+        let original = PokiMenuTip.welcomeUp
+        defer { PokiMenuTip.welcomeUp = original }
+        for initial in [true, false] {
+            PokiMenuTip.welcomeUp = initial
+            checkMenuHintRelease()
+            XCTAssertEqual(PokiMenuTip.welcomeUp, initial, "The fixture must restore the welcome gate")
+        }
+    }
+
+    private func checkMenuHintRelease() {
         let standard = UserDefaults.standard
+        let welcomeUp = PokiMenuTip.welcomeUp
         let saved = (standard.object(forKey: FirstRun.key), standard.object(forKey: FirstRun.versionKey))
         defer {
             standard.set(saved.0, forKey: FirstRun.key)
             standard.set(saved.1, forKey: FirstRun.versionKey)
-            PokiMenuTip.welcomeUp = false
+            PokiMenuTip.welcomeUp = welcomeUp
         }
 
         PokiMenuTip.welcomeUp = true
