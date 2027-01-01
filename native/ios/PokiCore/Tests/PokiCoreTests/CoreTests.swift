@@ -450,12 +450,18 @@ final class ToolTests: XCTestCase {
 
     func testTheSecondCallIsBusyInsteadOfQueued() async {
         let (core, wda, _) = makeCore()
-        wda.set("GET /source") { _ in try await Task.sleep(nanoseconds: 800_000_000); return (200, ["value": ["type": "XCUIElementTypeApplication"]]) }
+        let held = LockedBox(true)
+        wda.hold("GET /source", while: held)
         async let first = core.call("look", [:])
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        guard await eventually(2, { wda.sent.contains { $0.hasSuffix("/source") } }) else {
+            held.value = false
+            return XCTFail("The first look never requested the screen")
+        }
         let second = await core.call("look", [:])
+        held.value = false
         XCTAssertTrue(second.text.hasPrefix("busy"), second.text)
-        _ = await first
+        let result = await first
+        XCTAssertFalse(result.isError, result.text)
     }
 }
 
