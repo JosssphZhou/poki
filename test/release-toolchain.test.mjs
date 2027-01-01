@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { gitFixtureEnv } from './git-fixture.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { accessSync, chmodSync, constants, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -881,7 +882,7 @@ process.exit(1);
     const workDir = join(replayRoot, 'workspace');
     mkdirSync(originRepo, { recursive: true });
     mkdirSync(workDir, { recursive: true });
-    const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+    const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: gitFixtureEnv() }).trim();
     const commit = msg => git(originRepo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgSign=false', 'commit', '-qm', msg);
 
     git(originRepo, 'init', '-q', '-b', 'main');
@@ -927,7 +928,7 @@ process.exit(1);
     const countRes = spawnSync('bash', ['-e', '-c', stepCommands(countStep)], {
       cwd: workDir,
       encoding: 'utf8',
-      env: { ...process.env, GITHUB_OUTPUT: ghOut, GITHUB_STEP_SUMMARY: join(replayRoot, 'summary.md') },
+      env: { ...gitFixtureEnv(), GITHUB_OUTPUT: ghOut, GITHUB_STEP_SUMMARY: join(replayRoot, 'summary.md') },
     });
     assert.equal(countRes.status, 0, countRes.stdout + countRes.stderr);
     assert.equal(readFileSync(ghOut, 'utf8').trim(), 'build=2');
@@ -944,7 +945,7 @@ process.exit(1);
     // Step 4: execute the real overlay step from prealpha.yml.
     const overlayRes = spawnSync('bash', ['-e', '-c', stepCommands(overlayStep)], {
       cwd: workDir,
-      encoding: 'utf8',
+      encoding: 'utf8', env: gitFixtureEnv(),
     });
     assert.equal(overlayRes.status, 0, overlayRes.stdout + overlayRes.stderr);
 
@@ -961,7 +962,7 @@ process.exit(1);
     const codexVoiceStep = overlaidAction.split('\n    - name: Codex Voice (Rust static library for the phone)\n')[1].split('\n    - name:')[0];
     const codexRunMatch = codexVoiceStep.match(/\n {6}run: \|\n([\s\S]+)$/);
     assert.ok(codexRunMatch, 'overlaid build-ipa Codex Voice step has a run block');
-    const codexRes = spawnSync('bash', ['-e', '-c', codexRunMatch[1]], { cwd: workDir, encoding: 'utf8' });
+    const codexRes = spawnSync('bash', ['-e', '-c', codexRunMatch[1]], { cwd: workDir, encoding: 'utf8', env: gitFixtureEnv() });
     assert.equal(codexRes.status, 0, codexRes.stdout + codexRes.stderr);
     assert.match(codexRes.stdout, /Codex Voice not present on this commit; skipping/);
 
