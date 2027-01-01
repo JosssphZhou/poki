@@ -1009,7 +1009,8 @@ public final class PokiCore: @unchecked Sendable {
             if fastVoiceDirect { return ToolResult(text: "busy: another call is still running; nothing was sent.", jpeg: nil, isError: true) }
             // The screenshot is served apart from the runner's queue, so a busy answer still shows
             // the screen (the owner's rule: every answer carries the picture while the runner is up).
-            return await computer.withPicture("busy: another call is still running (\(gate.current ?? "a tool")); nothing was sent. Call again in a moment.", timeout: 3, remember: false, isErrorWithoutPicture: false)
+            let busy = await computer.withPicture("busy: another call is still running (\(gate.current ?? "a tool")); nothing was sent. Call again in a moment.", timeout: 3, remember: false, isErrorWithoutPicture: false)
+            return Self.applyPicture(args["picture"], to: busy, png: busy.freshPNG)
         }
         if PhoneOperationCancellation.stopped {
             gate.leave()
@@ -1106,7 +1107,9 @@ public final class PokiCore: @unchecked Sendable {
         if !fastVoiceDirect {
             emit(.toolFinished(activity, output.isError ? .failed(line) : .done(line), ToolFacts(app: output.observedApp, thumbnail: thumbnail, error: errorLine)))
         }
-        return Self.applyPicture(args["picture"], to: output, png: fastVoiceDirect ? output.freshPNG : computer.lastPNG)
+        // A host fallback can supply a current capture without updating the runner cache.
+        let png = output.freshPNG ?? (fastVoiceDirect ? nil : computer.lastPNG)
+        return Self.applyPicture(args["picture"], to: output, png: png)
     }
 
     /// picture: true (the default) keeps the screenshot as it is; false leaves it out of the answer
