@@ -450,6 +450,7 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     /// 0 mutes Poki's voice (silent test runs); 1 is normal.
     func setRemoteVolume(_ value: Double) {
         lock.withLock {
+            guard !audioReleased, !closing else { return }
             volume = value
             guard !audioSuspended, !audioReleased else {
                 remoteAudio?.source.volume = 0
@@ -611,6 +612,11 @@ final class VoiceLink: NSObject, VoiceConnection, RTCPeerConnectionDelegate, RTC
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
         guard let track = rtpReceiver.track as? RTCAudioTrack else { return }
         lock.withLock {
+            guard !audioReleased, !closing else {
+                track.isEnabled = false
+                track.source.volume = 0
+                return
+            }
             remoteAudio = track
             track.source.volume = volume
             track.isEnabled = volume > 0
