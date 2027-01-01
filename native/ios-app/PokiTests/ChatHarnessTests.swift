@@ -1090,6 +1090,20 @@ final class ChatHarnessTests: XCTestCase {
         XCTAssertFalse(chat.running, "Scripted task did not finish")
     }
 
+    func testLateDelegatedAnswerPreservesReplacementInSameSession() async {
+        let first = AskPoki.Job { ("first", true) }
+        let next = AskPoki.Job { ("next", true) }
+        var pending = ["session": first]
+        _ = await first.value
+        // Another request registered its job before the old waiter resumed.
+        pending["session"] = next
+        AskPoki.consume(first, key: "session", in: &pending)
+        XCTAssertEqual(pending["session"], next)
+        _ = await next.value
+        AskPoki.consume(next, key: "session", in: &pending)
+        XCTAssertNil(pending["session"])
+    }
+
     func testCancellingADelegationStopsItsChat() async throws {
         let started = expectation(description: "Delegated request reached HTTP transport")
         let server = try FakeCompletions(replies: [

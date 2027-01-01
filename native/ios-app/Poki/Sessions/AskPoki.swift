@@ -15,8 +15,9 @@ enum AskPoki {
     /// The owner's chat (the Debug probe's `chat` mode sends to it).
     private(set) static weak var chat: ChatModel?
     private static var running: [String: ChatModel] = [:]
+    typealias Job = Task<(text: String, success: Bool?), Never>
     /// Hand-offs by the requester's session: the task under way, then its answer until it is read.
-    private static var jobs: [String: Task<(text: String, success: Bool?), Never>] = [:]
+    private static var jobs: [String: Job] = [:]
 
     static func install(app: AppModel, chat: ChatModel) {
         self.app = app
@@ -71,8 +72,13 @@ enum AskPoki {
         return await answer(jobs[key]!, key: key, within: timeLeft)
     }
 
+    static func consume(_ job: Job, key: String, in pending: inout [String: Job]) {
+        // A newer hand-off can register while this waiter is suspended.
+        if pending[key] == job { pending[key] = nil }
+    }
+
     /// The task's answer when it ends within `seconds` (nil: however long it takes), else "still working".
-    private static func answer(_ job: Task<(text: String, success: Bool?), Never>, key: String, within seconds: Double?) async -> PokiCore.ToolAnswer {
+    private static func answer(_ job: Job, key: String, within seconds: Double?) async -> PokiCore.ToolAnswer {
         let result: (text: String, success: Bool?)?
         if let seconds {
             // Whichever comes first: the task's end or the caller's deadline (the task goes on either way).
@@ -87,7 +93,7 @@ enum AskPoki {
         guard let result else {
             return PokiCore.ToolAnswer(text: "working: Poki is still on the task. Call ask_poki with {\"check\": true} in a minute for the result.", jpeg: nil, isError: false)
         }
-        jobs[key] = nil
+        consume(job, key: key, in: &jobs)
         return PokiCore.ToolAnswer(text: result.text, jpeg: nil, isError: false)
     }
 
