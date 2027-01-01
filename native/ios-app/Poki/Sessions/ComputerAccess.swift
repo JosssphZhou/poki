@@ -10,7 +10,7 @@ import SwiftUI
 @MainActor
 @Observable
 final class ComputerAccess {
-    static let shared = ComputerAccess()
+    static let shared = ComputerAccess(defaults: .standard)
 
     struct Known: Codable, Identifiable, Equatable {
         var computer: ClientComputer
@@ -22,12 +22,16 @@ final class ComputerAccess {
     }
 
     private(set) var computers: [Known] = []
+    private static let limit = 50
     private static let listKey = "computers.list"
     /// The owner's answers alone, by fingerprint, for PokiCore to read at each call from any thread.
     nonisolated private static let accessKey = "computers.access"
 
-    private init() {
-        if let data = UserDefaults.standard.data(forKey: Self.listKey),
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.listKey),
            let list = try? JSONDecoder().decode([Known].self, from: data) {
             computers = list
         }
@@ -45,6 +49,13 @@ final class ComputerAccess {
             computers[i].computer = computer
             computers[i].lastSeen = now
         } else {
+            // Reconnecting updates lastSeen without moving the row. Make room among
+            // existing computers so even a clock change cannot drop the new request.
+            if computers.count == Self.limit, let oldest = computers.indices.reversed().min(by: {
+                computers[$0].lastSeen < computers[$1].lastSeen
+            }) {
+                computers.remove(at: oldest)
+            }
             computers.insert(Known(computer: computer, allowed: nil, firstSeen: now, lastSeen: now), at: 0)
         }
         save()
@@ -65,11 +76,11 @@ final class ComputerAccess {
     var waiting: [Known] { computers.filter { $0.allowed == nil } }
 
     private func save() {
-        if computers.count > 50 { computers = Array(computers.prefix(50)) }
-        if let data = try? JSONEncoder().encode(computers) { UserDefaults.standard.set(data, forKey: Self.listKey) }
+        if computers.count > Self.limit { computers = Array(computers.prefix(Self.limit)) }
+        if let data = try? JSONEncoder().encode(computers) { defaults.set(data, forKey: Self.listKey) }
         var answers: [String: Bool] = [:]
         for known in computers { if let allowed = known.allowed { answers[known.id] = allowed } }
-        UserDefaults.standard.set(answers, forKey: Self.accessKey)
+        defaults.set(answers, forKey: Self.accessKey)
     }
 }
 
