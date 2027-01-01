@@ -149,6 +149,7 @@ final class MacForwardRuntime {
     private(set) var configRevision: Int = 0
     private(set) var probeState: MacForwardProbeState = .idle
     @ObservationIgnored private var registeredSessionTools: Set<String> = []
+    @ObservationIgnored private var sessionGeneration = 0
     @ObservationIgnored private var sessionConfigRevision = 0
     @ObservationIgnored private var pairingGeneration = 0
     @ObservationIgnored private var probeGeneration = 0
@@ -294,6 +295,7 @@ final class MacForwardRuntime {
     }
 
     func activateSession(_ snapshot: MacForwardSessionSnapshot) {
+        sessionGeneration += 1
         sessionSnapshot = snapshot
         sessionConfigRevision = configRevision
         registeredSessionTools = Set(snapshot.registeredToolNames)
@@ -322,8 +324,19 @@ final class MacForwardRuntime {
             return await MacReceivedDocument.present(arguments: arguments)
         }
         if name == MacForwardSessionSnapshot.fallbackToolName {
+            let generation = sessionGeneration
+            let discovery: Result<[MacForwardTool], Error>
             do {
-                let tools = try await client.discoverTools(config: config, reservedNames: reservedPhoneToolNames)
+                discovery = .success(try await client.discoverTools(config: config, reservedNames: reservedPhoneToolNames))
+            } catch {
+                discovery = .failure(error)
+            }
+            // The same Mac can be active again in a different voice session.
+            guard generation == sessionGeneration, sessionConfigRevision == configRevision else {
+                return ("error: The Mac session changed during discovery. Nothing ran on the Mac.", true, nil)
+            }
+            switch discovery {
+            case .success(let tools):
                 if tools.isEmpty {
                     let error = MacForwardError.protocolError("paired Mac returned no tools")
                     sessionSnapshot = .unavailable(endpoint: config.endpoint, error: error)
@@ -332,11 +345,11 @@ final class MacForwardRuntime {
                 sessionSnapshot = .ready(endpoint: config.endpoint, tools: tools)
                 let names = tools.map(\.exposedName).joined(separator: ", ")
                 return ("error: The paired Mac at \(config.endpoint.displayHost) is now reachable with tools (\(names)), but this voice session cannot load new Mac tools mid-session. Nothing ran on the Mac. Tell the user honestly that the Mac is back online and ask them to end and restart the voice conversation to load the Mac tools.", true, nil)
-            } catch let error as MacForwardError {
+            case .failure(let error as MacForwardError):
                 sessionSnapshot = .unavailable(endpoint: config.endpoint, error: error)
                 AppLog.shared.add("voice", "mac forward probe failed: \(error.logSummary)")
                 return (error.modelReport, true, nil)
-            } catch {
+            case .failure(let error):
                 let wrapped = MacForwardError.unreachable(
                     host: config.endpoint.displayHost,
                     detail: VoiceDirect.scrubSecrets(error.localizedDescription)

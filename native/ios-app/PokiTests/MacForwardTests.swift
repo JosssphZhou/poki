@@ -707,6 +707,12 @@ final class MacForwardTests: XCTestCase {
 
         stateLock.withLock { macReachable = true }
 
+        func waitForCall(_ id: String) async {
+            await TestWindowHost.settleAsync {
+                voice.calls.contains { $0.id == id && $0.state != .running }
+            }
+        }
+
         fakeLink().play([
             "type": "response.output_item.done",
             "item": [
@@ -716,7 +722,7 @@ final class MacForwardTests: XCTestCase {
                 "arguments": #"{"request":"transfer latest quote"}"#,
             ],
         ])
-        await time.settle()
+        await waitForCall("call-recover-1")
 
         let firstCall = try XCTUnwrap(voice.calls.first(where: { $0.id == "call-recover-1" }))
         XCTAssertEqual(firstCall.state, .failed)
@@ -739,7 +745,7 @@ final class MacForwardTests: XCTestCase {
                 "arguments": #"{"request":"transfer latest quote again"}"#,
             ],
         ])
-        await time.settle()
+        await waitForCall("call-recover-2")
 
         let secondCall = try XCTUnwrap(voice.calls.first(where: { $0.id == "call-recover-2" }))
         XCTAssertEqual(secondCall.state, .failed, "Repeated mac_action in the same session must stay failed, not done")
@@ -758,7 +764,7 @@ final class MacForwardTests: XCTestCase {
                 "arguments": #"{"request":"transfer latest quote"}"#,
             ],
         ])
-        await time.settle()
+        await waitForCall("call-recover-3-down")
 
         let thirdCall = try XCTUnwrap(voice.calls.first(where: { $0.id == "call-recover-3-down" }))
         XCTAssertEqual(thirdCall.state, .failed)
@@ -785,7 +791,7 @@ final class MacForwardTests: XCTestCase {
                 "arguments": "{}",
             ],
         ])
-        await time.settle()
+        await waitForCall("call-after-restart")
 
         let restartedCall = try XCTUnwrap(voice.calls.first(where: { $0.id == "call-after-restart" }))
         XCTAssertEqual(restartedCall.state, .done)
@@ -803,7 +809,7 @@ final class MacForwardTests: XCTestCase {
                     "arguments": "{}",
                 ],
             ])
-            await time.settle()
+            await waitForCall(callID)
             let unpairedCall = try XCTUnwrap(voice.calls.first(where: { $0.id == callID }))
             XCTAssertEqual(unpairedCall.state, .failed, callID)
             XCTAssertTrue(unpairedCall.output.contains("No paired Mac"), unpairedCall.output)

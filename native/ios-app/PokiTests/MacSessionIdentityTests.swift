@@ -58,4 +58,43 @@ final class MacSessionIdentityTests: XCTestCase {
         XCTAssertEqual(calls, 2)
     }
 
+
+    private struct ReconnectingTransport: MacForwardHTTPTransport {
+        let reactivate: @MainActor @Sendable () -> Void
+        let fail: Bool
+
+        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            let response = ScriptedMacTransport { request in
+                ScriptedMacTransport.mcpProbeResponse(for: request, toolNames: ["old_tool"])
+            }
+            let result = try await response.send(request)
+            if response.requests.first?.json?["method"] as? String == "tools/list" {
+                await reactivate()
+                if fail { throw URLError(.cannotConnectToHost) }
+            }
+            return result
+        }
+    }
+
+    func testOldFallbackCannotReplaceRestartedSessionOnSuccessOrFailure() async throws {
+        let isolated = try IsolatedTestStorage(prefix: "mac-fallback-restart")
+        defer { try? isolated.tearDown() }
+        let config = try XCTUnwrap(MacForwardConfig(urlString: "http://192.0.2.1:47210", token: "fixture"))
+        try MacForwardStore.save(config, in: isolated.storage)
+        let tool = MacForwardTool(remoteName: "new_tool", exposedName: "new_tool",
+                                  description: "Fixture", inputSchemaJSON: Data("{}".utf8))
+        let fresh = MacForwardSessionSnapshot.ready(endpoint: config.endpoint, tools: [tool])
+        for fail in [false, true] {
+            let runtime = MacForwardRuntime()
+            runtime.client = MacForwardClient(transport: ReconnectingTransport(reactivate: { [weak runtime] in
+                runtime?.activateSession(fresh)
+            }, fail: fail))
+            runtime.activateSession(.unavailable(endpoint: config.endpoint, error: .protocolError("offline")))
+            let (_, failed, _) = await runtime.callTool(name: MacForwardSessionSnapshot.fallbackToolName,
+                                                        arguments: "{}", storage: isolated.storage)
+            XCTAssertTrue(failed)
+            XCTAssertEqual(runtime.sessionSnapshot, fresh)
+            XCTAssertTrue(runtime.handlesTool("new_tool"))
+        }
+    }
 }
