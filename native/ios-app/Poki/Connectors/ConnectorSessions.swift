@@ -12,11 +12,49 @@ actor MCPSessions {
     nonisolated static let client = McpImplementation(name: "Poki", version: "1.0.0")
 
     private var clients: [UUID: McpClient] = [:]
+    private struct Connecting {
+        let id: UUID
+        let task: Task<McpClient, Error>
+    }
+    private var connecting: [UUID: Connecting] = [:]
 
     /// The account's client, connected; the tools it offers are saved on `MCPConnectors`.
     func client(for account: MCPConnectorAccount, connector: MCPConnector) async throws -> McpClient {
-        if let client = clients[account.id], await client.isConnected() { return client }
-        clients[account.id] = nil
+        while true {
+            if let pending = connecting[account.id] {
+                return try await connected(pending, for: account.id)
+            }
+            guard let client = clients[account.id] else { break }
+            let ready = await client.isConnected()
+            guard clients[account.id] === client else { continue }
+            if ready { return client }
+            clients[account.id] = nil
+            break
+        }
+        let pending = Connecting(id: UUID(), task: Task { try await self.open(account, connector: connector) })
+        connecting[account.id] = pending
+        return try await connected(pending, for: account.id)
+    }
+
+    private func connected(_ pending: Connecting, for account: UUID) async throws -> McpClient {
+        let client: McpClient
+        do {
+            client = try await pending.task.value
+        } catch {
+            if connecting[account]?.id == pending.id { connecting[account] = nil }
+            throw error
+        }
+        guard connecting[account]?.id == pending.id || clients[account] === client else {
+            throw CancellationError()
+        }
+        if connecting[account]?.id == pending.id {
+            clients[account] = client
+            connecting[account] = nil
+        }
+        return client
+    }
+
+    private func open(_ account: MCPConnectorAccount, connector: MCPConnector) async throws -> McpClient {
         guard let url = URL(string: connector.url) else { throw MCPConnectorError.badAddress }
         let auth: (any McpAuthProvider)?
         // A custom connector's own request headers, their values from the keychain.
@@ -41,19 +79,26 @@ actor MCPSessions {
         }
         let transport = StreamableHTTPTransport(url: url, headers: headers, authProvider: auth, openGetStream: false)
         let client = McpClient(requestTimeoutMs: 60_000, clientInfo: Self.client)
-        try await client.connect(transport: transport)
-        clients[account.id] = client
-        return client
+        do {
+            try await client.connect(transport: transport)
+            try Task.checkCancellation()
+            return client
+        } catch {
+            await client.close()
+            throw error
+        }
     }
 
     /// Connects and lists the account's tools.
     func refresh(_ account: MCPConnectorAccount, connector: MCPConnector) async {
+        var refreshing: McpClient?
         do {
             let client = try await client(for: account, connector: connector)
+            refreshing = client
             let tools = try await client.listAllTools()
             await MainActor.run { MCPConnectors.shared.reached(account.id, tools: tools) }
         } catch {
-            clients[account.id] = nil
+            if let refreshing, clients[account.id] === refreshing { clients[account.id] = nil }
             let words = MCPConnectorError.words(error)
             await MainActor.run { MCPConnectors.shared.failed(account.id, words) }
         }
@@ -61,16 +106,15 @@ actor MCPSessions {
 
     func call(_ tool: String, arguments: [String: AnyCodable], account: MCPConnectorAccount, connector: MCPConnector,
               signal: CancellationToken?) async throws -> McpToolResult {
+        let current = try await client(for: account, connector: connector)
         do {
-            return try await client(for: account, connector: connector).callTool(name: tool, arguments: arguments, signal: signal)
+            return try await current.callTool(name: tool, arguments: arguments, signal: signal)
         } catch where Self.retriesOnFreshSession(error) {
-            // Once more on a fresh connection: the server ended the session, so the call never ran.
-            clients[account.id] = nil
+            // A late expiry must not discard a newer connection opened by another caller.
+            if clients[account.id] === current { clients[account.id] = nil }
             return try await client(for: account, connector: connector).callTool(name: tool, arguments: arguments, signal: signal)
         } catch {
-            // A timeout, a server error or a cancel may come after the tool ran: sending it again could
-            // write twice. The connection is dropped so the next call starts clean.
-            if !(error is CancellationError) { clients[account.id] = nil }
+            if !(error is CancellationError), clients[account.id] === current { clients[account.id] = nil }
             throw error
         }
     }
@@ -81,8 +125,16 @@ actor MCPSessions {
     }
 
     func close(_ account: UUID) async {
-        await clients[account]?.close()
-        clients[account] = nil
+        if let pending = connecting.removeValue(forKey: account) {
+            pending.task.cancel()
+            // Own the unpublished result exactly once, even if open already returned.
+            // Do not block close on a transport that ignores cancellation.
+            Task {
+                if let client = try? await pending.task.value { await client.close() }
+            }
+        }
+        let client = clients.removeValue(forKey: account)
+        await client?.close()
     }
 
     nonisolated static var metadata: McpOAuthClientMetadata {
