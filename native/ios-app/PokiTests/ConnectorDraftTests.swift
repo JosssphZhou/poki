@@ -5,6 +5,56 @@ import XCTest
 
 @MainActor
 final class ConnectorDraftTests: XCTestCase {
+    func testServerCheckDiscardsResultsAfterAddressEdit() async {
+        let check = ConnectorServerCheck()
+        check.address = "https://first.invalid/mcp"
+        await check.start { _, progress in
+            progress(.server, 200)
+            check.address = "https://second.invalid/mcp"
+            progress(.provider, 200)
+            return ConnectorProbe(serverName: "First")
+        }
+        XCTAssertNil(check.found)
+        XCTAssertTrue(check.done.isEmpty)
+        XCTAssertFalse(check.checking)
+
+        await check.start { _, _ in
+            check.address = "https://third.invalid/mcp"
+            throw URLError(.timedOut)
+        }
+        XCTAssertNil(check.failure)
+        await check.start { url, progress in
+            XCTAssertEqual(url.host, "third.invalid")
+            progress(.server, 200)
+            return ConnectorProbe(serverName: "Third")
+        }
+        XCTAssertEqual(check.found?.serverName, "Third")
+        XCTAssertEqual(check.done[.server], 200)
+        XCTAssertEqual(check.name, "Third")
+        check.address = "https://fourth.invalid/mcp"
+        XCTAssertEqual(check.name, "")
+        XCTAssertNil(check.found)
+        XCTAssertTrue(check.done.isEmpty)
+    }
+
+    func testReplacementCheckKeepsItsResultAndCustomName() async {
+        let check = ConnectorServerCheck()
+        check.address = "https://first.invalid/mcp"
+        check.name = "My connector"
+        await check.start { _, stale in
+            check.address = "https://second.invalid/mcp"
+            await check.start { _, progress in
+                progress(.server, 401)
+                return ConnectorProbe(needsSignIn: true)
+            }
+            stale(.server, 200)
+            return ConnectorProbe(serverName: "First")
+        }
+        XCTAssertEqual(check.found?.needsSignIn, true)
+        XCTAssertEqual(check.done[.server], 401)
+        XCTAssertEqual(check.name, "My connector")
+    }
+
     func testSavingTheSameDraftAgainReplacesItsDescriptor() async throws {
         let suite = "connector-draft-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
