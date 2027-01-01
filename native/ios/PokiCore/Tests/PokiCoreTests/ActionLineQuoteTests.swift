@@ -15,7 +15,7 @@ final class ActionLineQuoteTests: XCTestCase {
         var parser = SingleLineActionParser()
         let result = parser.feed(#"type "line\nnext\tvalue""# + "\n" + #"done "line\nnext\tvalue""# + "\n")
         guard result.count == 2 else { return XCTFail("Missing lines") }
-        if case .action(_, let action, _) = result[0] { XCTAssertEqual(action["type"]?.string, "line\nnext\tvalue") }
-        if case .done(_, let summary) = result[1] { XCTAssertEqual(summary, "line\nnext\tvalue") }
+        if case .action(_, let action, _) = result[0] { XCTAssertEqual(action["type"]?.string, "line\nnext\tvalue") } else { XCTFail("Expected a type action") }
+        if case .done(_, let summary) = result[1] { XCTAssertEqual(summary, "line\nnext\tvalue") } else { XCTFail("Expected a done summary") }
     }
 }

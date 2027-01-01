@@ -12,6 +12,7 @@ final class ScreenGeometryParsingTests: XCTestCase {
     }
     func testValidGeometryStillSuppliesTouchCoordinates() {
         let rows = FastVoiceSafetyGuard.parseScreenTextRows(in: #"1 Button "Continue" [1,2,30,40]"# + "\n" + #"2 Button "Next" (20,30)"#)
+        guard rows.count == 2 else { return XCTFail("Expected two screen rows, got \(rows.count)") }
         XCTAssertEqual(rows[0].center?.x, 16)
         XCTAssertEqual(rows[0].center?.y, 22)
         XCTAssertEqual(rows[1].center?.x, 20)
