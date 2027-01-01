@@ -6,6 +6,42 @@ import XCTest
 final class VoiceUtteranceGoalTests: XCTestCase {
     private var storage: IsolatedTestStorage!
 
+    func testEmptyNewScreenInvalidatesPriorElementsWithinSameApp() throws {
+        var screen = VoiceObservedScreen()
+        screen.apply(try XCTUnwrap(VoiceObservedScreen.parseUpdate("""
+        app: Notes   read: 2026-12-09T08:08:48Z (635 ms)
+        elements (1):
+         1 Button "Done" [10,20,30,40]
+        """)))
+        XCTAssertEqual(screen.elements[1]?.text, "Done")
+
+        // A picture without a tree or OCR text retains the previous numbers.
+        screen.apply(try XCTUnwrap(VoiceObservedScreen.parseUpdate("""
+        app: Notes   read: 2026-12-09T08:08:49Z (635 ms)   note: the elements of the read before keep their numbers (nothing newer was read)
+        elements (0):
+        """)))
+        XCTAssertEqual(screen.elements[1]?.text, "Done")
+
+        screen.apply(try XCTUnwrap(VoiceObservedScreen.parseUpdate("""
+        app: Notes   read: 2026-12-09T08:08:50Z (635 ms)
+        elements (0; a new screen: numbered from 1 again, the numbers of the read before no longer apply):
+        """)))
+        XCTAssertTrue(screen.elements.isEmpty)
+    }
+
+    func testNewScreenWithoutAppIdentityStillResetsReferences() throws {
+        var screen = VoiceObservedScreen()
+        screen.apply(try XCTUnwrap(VoiceObservedScreen.parseUpdate("1 Button \"Done\" [10,20,30,40]")))
+        screen.apply(try XCTUnwrap(VoiceObservedScreen.parseUpdate("elements: none changed (1 on screen keep their numbers)")))
+        XCTAssertEqual(screen.elements[1]?.text, "Done")
+
+        screen.apply(try XCTUnwrap(VoiceObservedScreen.parseUpdate("""
+        app: unknown   read: 2026-12-09T08:08:50Z (635 ms)
+        elements (0; a new screen: new numbers, the numbers of the read before no longer apply):
+        """)))
+        XCTAssertTrue(screen.elements.isEmpty)
+    }
+
     override func setUpWithError() throws {
         try super.setUpWithError()
         storage = try IsolatedTestStorage(prefix: "voice-goal")

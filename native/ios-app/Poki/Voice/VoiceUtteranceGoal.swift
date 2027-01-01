@@ -133,6 +133,7 @@ struct VoiceObservedScreenUpdate: Equatable, Sendable {
     let elements: [Int: VoiceObservedElement]
     let goneRefs: Set<Int>
     let isDelta: Bool
+    let isFreshScreen: Bool
     let hasUsableEvidence: Bool
 }
 
@@ -150,7 +151,7 @@ struct VoiceObservedScreen: Equatable, Sendable {
         if update.isDelta && !appChanged {
             for gone in update.goneRefs { elements.removeValue(forKey: gone) }
             for (ref, element) in update.elements { elements[ref] = element }
-        } else if !update.elements.isEmpty || appChanged {
+        } else if update.isFreshScreen || !update.elements.isEmpty || appChanged {
             elements = update.elements
         }
     }
@@ -212,13 +213,14 @@ struct VoiceObservedScreen: Equatable, Sendable {
         }
 
         if sawFreshScreen { isDelta = false }
-        guard app != nil || !elements.isEmpty || isDelta || !goneRefs.isEmpty else { return nil }
+        guard app != nil || sawFreshScreen || !elements.isEmpty || isDelta || !goneRefs.isEmpty else { return nil }
         let usable = !readFailed && (!elements.isEmpty || isDelta || (app != nil && !lowerContainsNoTree(output)))
         return VoiceObservedScreenUpdate(
             app: app,
             elements: elements,
             goneRefs: goneRefs,
             isDelta: isDelta,
+            isFreshScreen: sawFreshScreen,
             hasUsableEvidence: usable
         )
     }
