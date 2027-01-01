@@ -264,6 +264,27 @@ final class MacPairingSettingsTests: XCTestCase {
         }
     }
 
+    func testManualAddressChangeDropsNearbyNameBeforePairing() throws {
+        let mac = MacForwardDiscoveredMac(
+            id: "studio", serviceName: "Poki-CLI-Studio", displayName: "Studio",
+            endpoint: try XCTUnwrap(MacForwardEndpoint(string: "http://studio.local:47210"))
+        )
+        let manual = MacPairingManualModel(preselected: mac)
+        manual.serverAddress += "/"
+        manual.didEditAddress()
+        XCTAssertEqual(manual.selectedMacName, "Studio")
+
+        manual.serverAddress = "http://other.local:47210"
+        manual.didEditAddress()
+        XCTAssertNil(manual.selectedMacName)
+
+        manual.selectNearbyMac(mac)
+        manual.didEditAddress()
+        XCTAssertEqual(manual.selectedMacName, "Studio")
+        manual.serverAddress = "http://studio.local:47211"
+        XCTAssertNil(manual.selectedMacName)
+    }
+
     func testManualPairingValidatesEndpointNormalizesShortCodesAndPreservesInputOnFailure() async throws {
         let storage = isolated.storage
         let invalidAddresses = [
