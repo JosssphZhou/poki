@@ -811,6 +811,34 @@ final class MacForwardTests: XCTestCase {
         }
     }
 
+    func testMacToolResponseMustMatchItsRequestInJSONAndEventStreams() async throws {
+        let config = try XCTUnwrap(MacForwardConfig(urlString: "http://192.0.2.1:47210", token: "fixture"))
+        func call(_ body: String, _ type: String) async throws -> String {
+            let transport = ScriptedMacTransport { request in
+                let http = HTTPURLResponse(url: request.url, statusCode: 200, httpVersion: nil,
+                                           headerFields: ["Content-Type": type])!
+                return (Data(body.utf8), http)
+            }
+            let client = MacForwardClient(transport: transport)
+            return try await client.callTool(remoteName: "read_cell", argumentsJSON: "{}", config: config).text
+        }
+
+        let other = #"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"other"}]}}"#
+        let mine = #"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"mine"}]}}"#
+        for (body, type) in [
+            (other, "application/json"),
+            (other.replacingOccurrences(of: "2,", with: "true,"), "application/json"),
+            ("data: \(other)\n\n", "text/event-stream")
+        ] {
+            do {
+                _ = try await call(body, type)
+                XCTFail("An unrelated result must not complete this Mac tool call")
+            } catch MacForwardError.protocolError { }
+        }
+        let matched = try await call("data: \(other)\n\ndata: \(mine)\n\n", "text/event-stream")
+        XCTAssertEqual(matched, "mine")
+    }
+
     func testMacForwardToolDescriptionsFollowPokiLanguage() {
         let saved = AppLocalization.shared.preference
         defer { AppLocalization.shared.preference = saved }
