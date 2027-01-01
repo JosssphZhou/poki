@@ -733,3 +733,52 @@ fn the_mirror_personalized_image_matches_its_manifest() {
     let image = std::fs::read(dir.join("Image.dmg")).unwrap();
     assert!(crate::ddi::personalized_image_matches(&manifest, &image));
 }
+
+#[test]
+fn launcher_context_outlives_a_worker_after_free() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    extern "C" fn ignore(_: *mut c_void, _: *const c_char) {}
+    extern "C" fn release(context: *mut c_void) {
+        unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    let releases = AtomicUsize::new(0);
+    let context = std::ptr::from_ref(&releases).cast_mut().cast();
+    let bad = CString::new("{}").unwrap();
+    assert!(unsafe { poki_launcher_new_owned(bad.as_ptr(), ignore, context, Some(release)) }.is_null());
+    assert_eq!(releases.load(Ordering::SeqCst), 0, "caller owns a rejected context");
+
+    let config = CString::new(r#"{"pairing_file":"unused"}"#).unwrap();
+    let launcher = unsafe { poki_launcher_new_owned(config.as_ptr(), ignore, context, Some(release)) };
+    assert!(!launcher.is_null());
+    // Hold exactly the Arc the supervisor thread keeps while it finishes shutdown.
+    let worker = unsafe { (*launcher).inner.clone() };
+    unsafe { poki_launcher_free(launcher) };
+    assert_eq!(releases.load(Ordering::SeqCst), 0);
+    drop(worker);
+    assert_eq!(releases.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn pairing_context_follows_the_task_even_if_cancelled_before_polling() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn ignore(_: *mut c_void, _: *const c_char) {}
+    extern "C" fn release(_: *mut c_void) {
+        RELEASES.fetch_add(1, Ordering::SeqCst);
+    }
+
+    let bad = CString::new("{}").unwrap();
+    assert!(unsafe { poki_pair_start_owned(bad.as_ptr(), ignore, std::ptr::null_mut(), Some(release)) }.is_null());
+    assert_eq!(RELEASES.load(Ordering::SeqCst), 0);
+
+    // A private runtime keeps the pairing future unpolled. No listener is started.
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let config = pair::PairConfig { host_name: "fixture".into(), out_path: "unused".into(), identity_path: None };
+    let callback = OwnedCallback { callback: Callback { function: ignore, context: std::ptr::null_mut() }, release: Some(release) };
+    let task = runtime.spawn(pair::run(config, callback.into_emitter()));
+    unsafe { poki_pair_cancel(Box::into_raw(Box::new(PokiPairing { task }))) };
+    assert_eq!(RELEASES.load(Ordering::SeqCst), 0);
+    drop(runtime);
+    assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
+}

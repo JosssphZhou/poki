@@ -15,6 +15,11 @@ typedef struct PokiLauncher PokiLauncher;
 typedef struct PokiPairing PokiPairing;
 typedef void (*poki_event_cb)(void *context, const char *event_json);
 
+// For the _owned variants, a non-null handle transfers the context to the worker.
+// It calls release once on its final thread after callbacks finish, possibly before
+// free/cancel returns or later. On a null handle the caller still owns the context.
+typedef void (*poki_release_cb)(void *context);
+
 // config_json: {"device_address": "10.7.0.1", "pairing_file": "...", "host_name": "Poki",
 //   "ddi_dir": "...", "runner_bundle": null, "wda_host": "127.0.0.1", "wda_port": 8100}
 // Or {"mounted_only":true,"in_process":true,"ddi_marker":"..."}: no pairing or device connection.
@@ -23,6 +28,7 @@ typedef void (*poki_event_cb)(void *context, const char *event_json);
 //   "attempt": n, "since_ms": n, "pairing": "remote|lockdown", "ios": "...", "runner": "...",
 //   "detail": "...", "fix": "..."}
 PokiLauncher *poki_launcher_new(const char *config_json, poki_event_cb cb, void *context);
+PokiLauncher *poki_launcher_new_owned(const char *config_json, poki_event_cb cb, void *context, poki_release_cb release);
 int32_t poki_launcher_start(PokiLauncher *launcher);
 void poki_launcher_restart(PokiLauncher *launcher);
 void poki_launcher_stop(PokiLauncher *launcher);
@@ -41,6 +47,7 @@ void poki_set_pairing_port_search(bool searching);
 //   "port": n, "txt": {...}} (publish it with Bonjour), {"event": "pin", "pin": "123456"},
 //   {"event": "paired", "path": "..."}, {"event": "failed", "detail": "..."}
 PokiPairing *poki_pair_start(const char *config_json, poki_event_cb cb, void *context);
+PokiPairing *poki_pair_start_owned(const char *config_json, poki_event_cb cb, void *context, poki_release_cb release);
 void poki_pair_cancel(PokiPairing *pairing);
 
 // Poki keeps its own signing (native/launcher/src/signer.rs, Poki Setup's core). The vault is the
