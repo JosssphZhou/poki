@@ -2541,9 +2541,8 @@ final class FrontendSubtractionTests: XCTestCase {
     /// reach the new screens: the failure is the hint line on Home and in the chat, and an issue row
     /// on Poki's details.
     func testUnreachableRunnerFailureAndAutoTurnOnSurfaceInNewHomeAndDetails() async throws {
-        defer { try? FileManager.default.removeItem(at: SelfSigner.handedIdentity) }
-        try FileManager.default.createDirectory(at: SelfSigner.handedIdentity.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("{}".utf8).write(to: SelfSigner.handedIdentity)
+        try XCTSkipIf(FileManager.default.fileExists(atPath: SelfSigner.handedIdentity.path), "Pending Poki Setup identity")
+        try installSetupIdentityFixture(at: SelfSigner.handedIdentity)
         UserDefaults.standard.removeObject(forKey: "wantsOn")
 
         let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
