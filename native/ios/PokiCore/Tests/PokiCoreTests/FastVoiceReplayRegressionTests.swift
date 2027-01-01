@@ -42,6 +42,24 @@ final class FastVoiceReplayRegressionTests: XCTestCase {
         XCTAssertEqual(tabs(["首页", "消息 = 12", "我"]), [1, 2, 3])
     }
 
+    func testDiagnosticRedactionRecognizesEmailNextToChineseText() {
+        func sanitize(_ partial: String) -> FastVoiceDiagnosticSanitizer.SanitizedTurnDiagnostic {
+            FastVoiceDiagnosticSanitizer.sanitizeTurnDiagnostic(
+                sttFinalRaw: "打开邮件", sttPartials: [partial],
+                modelGoalSent: "打开邮件", modelRemainingGoal: nil
+            )
+        }
+        for partial in ["联系alice@example.org", "alice@example.org发来的邮件", "搜索alice+work@example.org的邮件"] {
+            let turn = sanitize(partial)
+            XCTAssertTrue(turn.redacted)
+            XCTAssertTrue(turn.sttPartials.isEmpty)
+            XCTAssertEqual(turn.sttFinalRaw, "[redacted]")
+            XCTAssertNil(turn.modelGoalSent)
+        }
+        XCTAssertFalse(sanitize("搜索@Notes中的邮件").redacted)
+        XCTAssertFalse(sanitize("搜索alice@example中的邮件").redacted)
+    }
+
     func testDiagnosticRedactionDistinguishesDeclinedAndCompoundActions() {
         func redacted(_ label: String) -> Bool {
             FastVoiceSafetyGuard.hasHighRiskPage(
