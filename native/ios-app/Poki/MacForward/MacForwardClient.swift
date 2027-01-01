@@ -271,7 +271,7 @@ enum MacForwardWire {
             sanitized = remoteName
         } else {
             let replaced = remoteName.unicodeScalars.map { scalar -> Character in
-                CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "-" ? Character(scalar) : "_"
+                (scalar.isASCII && CharacterSet.alphanumerics.contains(scalar)) || scalar == "_" || scalar == "-" ? Character(scalar) : "_"
             }
             sanitized = String(replaced.prefix(56))
         }

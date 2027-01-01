@@ -264,7 +264,7 @@ final class MacForwardRuntime {
     }
 
     var reservedPhoneToolNames: Set<String> {
-        Set(VoiceDirect.localTools + [VoiceDirect.cancelCurrentTask, MacReceivedDocument.shareTool])
+        Set(VoiceDirect.localTools + [VoiceDirect.cancelCurrentTask, MacReceivedDocument.shareTool, MacForwardSessionSnapshot.fallbackToolName])
     }
 
     func discoverSession(storage: PokiStorage) async -> MacForwardSessionSnapshot {

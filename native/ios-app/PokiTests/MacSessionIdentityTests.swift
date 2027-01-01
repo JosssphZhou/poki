@@ -15,6 +15,36 @@ final class MacSessionIdentityTests: XCTestCase {
         func count() -> Int { calls.count }
     }
 
+    func testDiscoveredToolAliasesAreVoiceSafeAndNeverDispatchAsFallback() async throws {
+        let isolated = try IsolatedTestStorage(prefix: "mac-tool-aliases")
+        defer { try? isolated.tearDown() }
+        let config = try XCTUnwrap(MacForwardConfig(urlString: "http://192.0.2.1:47210", token: "fixture"))
+        try MacForwardStore.save(config, in: isolated.storage)
+        let names = ["mac_action", "mac_mac_action", "查找", "検索", "do", String(repeating: "x", count: 80)]
+        let transport = ScriptedMacTransport { request in
+            if request.json?["method"] as? String == "tools/call" {
+                return ScriptedMacTransport.jsonResponse(url: request.url, status: 200, object: [
+                    "jsonrpc": "2.0", "id": 1, "result": ["content": [["type": "text", "text": "done"]]]
+                ])
+            }
+            return ScriptedMacTransport.mcpProbeResponse(for: request, toolNames: names)
+        }
+        let runtime = MacForwardRuntime(client: MacForwardClient(transport: transport))
+        let snapshot = await runtime.discoverSession(storage: isolated.storage)
+        runtime.activateSession(snapshot)
+        XCTAssertEqual(snapshot.tools.map(\.remoteName), names)
+        XCTAssertEqual(Set(snapshot.registeredToolNames).count, names.count)
+        XCTAssertFalse(snapshot.registeredToolNames.contains(MacForwardSessionSnapshot.fallbackToolName))
+        XCTAssertFalse(snapshot.registeredToolNames.contains("do"))
+        for tool in snapshot.tools {
+            XCTAssertNotNil(tool.exposedName.range(of: #"^[A-Za-z0-9_-]{1,64}$"#, options: .regularExpression))
+            let (_, failed, _) = await runtime.callTool(name: tool.exposedName, arguments: "{}", storage: isolated.storage)
+            XCTAssertFalse(failed)
+            let params = transport.requests.last?.json?["params"] as? [String: Any]
+            XCTAssertEqual(params?["name"] as? String, tool.remoteName)
+        }
+    }
+
     func testRepairedMacDoesNotReceivePreviousSessionsToolCall() async throws {
         let isolated = try IsolatedTestStorage(prefix: "mac-session-identity")
         defer { try? isolated.tearDown() }
