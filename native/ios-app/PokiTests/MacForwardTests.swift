@@ -216,6 +216,47 @@ final class MacForwardTests: XCTestCase {
         )
     }
 
+    private struct RePairingTransport: MacForwardHTTPTransport {
+        let base: ScriptedMacTransport
+        let replace: @MainActor @Sendable () throws -> Void
+
+        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            let result = try await base.send(request)
+            if base.requests.last?.json?["method"] as? String == "tools/list" {
+                try await replace()
+            }
+            return result
+        }
+    }
+
+    func testPairingChangeDuringVoiceDiscoveryCannotAuthorizeOldTools() async throws {
+        let storage = isolated.storage
+        let endpoint = "http://192.0.2.1:47210/mcp"
+        try ModelKeys.save("sk-test", for: .openai, storage: storage)
+        VoiceDirect.setEnabled(true, in: storage)
+        URLProtocol.registerClass(MacForwardOpenAIStub.self)
+        MacForwardOpenAIStub.reset()
+        defer { URLProtocol.unregisterClass(MacForwardOpenAIStub.self) }
+
+        let base = ScriptedMacTransport { request in
+            ScriptedMacTransport.mcpProbeResponse(for: request, toolNames: ["old_tool"])
+        }
+        let (voice, _, _) = TestAppFactory.makeFakeConnectionVoice(storage: storage)
+        defer { voice.stop() }
+        try voice.configureMacForward(endpoint: endpoint, token: "fixture-first")
+        let transport = RePairingTransport(base: base) { [weak voice] in
+            _ = try voice?.configureMacForward(endpoint: endpoint, token: "fixture-second")
+        }
+        voice.macForward.client = MacForwardClient(transport: transport)
+        await voice.start(microphone: false)
+        XCTAssertEqual(base.requests.count, 2)
+        XCTAssertTrue(voice.macForward.handlesTool("old_tool"))
+        let (message, failed, _) = await voice.callMacForwardTool(name: "old_tool", arguments: "{}")
+        XCTAssertTrue(failed)
+        XCTAssertTrue(message.contains("configuration changed"), message)
+        XCTAssertEqual(base.requests.count, 2, "Do not forward the old tool under the replacement credentials")
+    }
+
     func testMacForwardConfigPersistsTokenOnlyInKeychainAndRedactsSecrets() throws {
         let fixtureToken = "poki_0000000000000001.fixture-token-redacted"
         XCTAssertNil(MacForwardEndpoint(string: "ftp://192.168.1.10:47210/mcp"))

@@ -1864,8 +1864,8 @@ final class VoiceModel {
             }
             return link
         }
-        func connect(_ link: VoiceConnection, _ token: VoiceBridge.Token, macSnapshot: MacForwardSessionSnapshot, direct: Bool) async throws {
-            macForward.activateSession(macSnapshot)
+        func connect(_ link: VoiceConnection, _ token: VoiceBridge.Token, macSnapshot: MacForwardSessionSnapshot, macRevision: Int, direct: Bool) async throws {
+            macForward.activateSession(macSnapshot, discoveredAt: macRevision)
             usesLive = token.live == true
             localTools = Set(token.local_tools)
             let mode = resolveStartupMode(for: token)
@@ -1965,6 +1965,7 @@ final class VoiceModel {
                 }
             }
             // Reuse the Mac tool list if the initial connection needs a retry.
+            let macRevision = macForward.configRevision
             let macSnapshot = await macForward.discoverSession(storage: storage)
             guard isStillActive() else { return nil }
             var token = try await configuration(macSnapshot: macSnapshot)
@@ -1979,7 +1980,7 @@ final class VoiceModel {
             }
             do {
                 let first = openingLink ?? makeLink(attempt: 1, direct: false)
-                try await connect(first, token, macSnapshot: macSnapshot, direct: false)
+                try await connect(first, token, macSnapshot: macSnapshot, macRevision: macRevision, direct: false)
             } catch VoiceError.noPath {
                 // No path opened: once more, off VPN interfaces (Poki's loopback, a proxy
                 // app) and with a fresh key, before telling the owner.
@@ -1999,7 +2000,7 @@ final class VoiceModel {
                 case nil:
                     second.useOpeningCapture(nil)
                 }
-                try await connect(second, token, macSnapshot: macSnapshot, direct: true)
+                try await connect(second, token, macSnapshot: macSnapshot, macRevision: macRevision, direct: true)
             }
             guard liveCloseTimeout == nil, let link, isStillActive() else { return nil }
             connectionOpen = true
