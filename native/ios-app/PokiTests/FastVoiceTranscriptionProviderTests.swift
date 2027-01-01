@@ -420,18 +420,12 @@ final class FastVoiceTranscriptionProviderTests: XCTestCase {
         var finishPartials: [String] = []
         var finishFinals: [String] = []
         var finishErrors: [Error] = []
-        var finishSleeps: [(Duration, CheckedContinuation<Void, Error>)] = []
         let finishSession = StrictOnDeviceSpeechSession(
             request: FastVoiceTranscriptionRequest(sampleRate: 16_000, locale: locale),
             checker: makeReadyChecker(localeIdentifier: locale.identifier),
             silenceDebounce: .milliseconds(650),
             finalResultTimeout: .seconds(3),
-            engineFactory: { finishEngine },
-            sleep: { duration in
-                try await withCheckedThrowingContinuation { continuation in
-                    Task { @MainActor in finishSleeps.append((duration, continuation)) }
-                }
-            }
+            engineFactory: { finishEngine }
         )
         try await finishSession.start(
             onPartial: { finishPartials.append($0) },
@@ -452,30 +446,24 @@ final class FastVoiceTranscriptionProviderTests: XCTestCase {
         let timeoutEngine = StubStrictOnDeviceSpeechEngine()
         var timeoutFinals: [String] = []
         var timeoutErrors: [Error] = []
-        var timeoutSleeps: [(Duration, CheckedContinuation<Void, Error>)] = []
+        let timedOut = expectation(description: "Final result timed out")
         let timeoutSession = StrictOnDeviceSpeechSession(
             request: FastVoiceTranscriptionRequest(sampleRate: 16_000, locale: locale),
             checker: makeReadyChecker(localeIdentifier: locale.identifier),
             silenceDebounce: .milliseconds(650),
-            finalResultTimeout: .seconds(3),
-            engineFactory: { timeoutEngine },
-            sleep: { duration in
-                try await withCheckedThrowingContinuation { continuation in
-                    Task { @MainActor in timeoutSleeps.append((duration, continuation)) }
-                }
-            }
+            finalResultTimeout: .zero,
+            engineFactory: { timeoutEngine }
         )
+        defer { timeoutSession.cancel() }
         try await timeoutSession.start(
             onPartial: { _ in },
             onFinal: { timeoutFinals.append($0) },
-            onError: { timeoutErrors.append($0) }
+            onError: { timeoutErrors.append($0); timedOut.fulfill() }
         )
         timeoutEngine.emit("打开", isFinal: false)
-        while timeoutSleeps.count < 1 { await Task.yield() }
         timeoutSession.finish()
-        while timeoutSleeps.count < 2 { await Task.yield() }
-        timeoutSleeps[1].1.resume()
-        while timeoutErrors.isEmpty { await Task.yield() }
+        XCTAssertEqual(timeoutEngine.endAudioCount, 1)
+        await fulfillment(of: [timedOut], timeout: 2)
         XCTAssertTrue(timeoutFinals.isEmpty)
         XCTAssertEqual(timeoutErrors.count, 1)
         XCTAssertEqual(timeoutErrors.first as? SystemOnDeviceSpeechError, .finalResultTimedOut)
