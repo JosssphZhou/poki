@@ -2018,6 +2018,10 @@ def select_samples(
 def cmd_run(args: argparse.Namespace) -> int:
     baseline = parse_target_spec(args.baseline, "baseline")
     candidate = parse_target_spec(args.candidate, "candidate")
+    if args.entry_mode == "bridge_replay" and not (args.bridge_url or "").strip():
+        raise ValueError("--bridge-url is required for --entry-mode bridge_replay")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        raise ValueError("--timeout must be finite and positive")
     manifest = load_samples_manifest(args.samples)
     errors = validate_samples_manifest(manifest)
     if errors:

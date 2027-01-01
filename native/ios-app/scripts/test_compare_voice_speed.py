@@ -115,6 +115,21 @@ def make_record(
     }
 
 
+class VoiceRunValidationTests(unittest.TestCase):
+    def test_voice_replay_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = Path(tmp) / "measurements.jsonl"
+            previous.write_text("keep")
+            args = ["run", "--baseline", "a=abc=a.app", "--candidate", "b=def=b.app",
+                    "--changed-variable", "model", "--out", tmp]
+            for extra in (["--entry-mode", "bridge_replay"], ["--timeout", "inf"], ["--timeout", "0"]):
+                with mock.patch.object(MOD, "simulator_context", side_effect=AssertionError("unexpected simulator access")) as simulator:
+                    with self.assertRaisesRegex(ValueError, "bridge-url|timeout"):
+                        MOD.main(args + extra)
+                    simulator.assert_not_called()
+                    self.assertEqual(previous.read_text(), "keep")
+
+
 def make_paired_rounds(baseline_specs: list[dict], candidate_specs: list[dict]) -> list[dict]:
     records = []
     order = 0
