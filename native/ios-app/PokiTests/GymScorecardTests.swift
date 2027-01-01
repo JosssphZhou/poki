@@ -4,6 +4,19 @@ import XCTest
 
 @MainActor
 final class GymScorecardTests: XCTestCase {
+    func testReportCountsFastCallsButNotChecks() async {
+        let card = GymScorecard(env: GymEnvironment(call: { _, _ in ("ok", [Data([1])]) }, log: { _ in }))
+        for index in 1...10 {
+            await card.call("read \(index)", "look")
+        }
+        card.check(true, "verified")
+        XCTAssertTrue(card.report.contains("calls: 10,"), card.report)
+        for row in card.rows.prefix(10) {
+            XCTAssertTrue(card.report.contains("| \(row.step) | \(row.ms) |"), card.report)
+        }
+        XCTAssertTrue(card.report.contains("| verified |  |"))
+    }
+
     private let privateLook = """
         app: Poki   read: 2026-12-20T10:56:40Z (705 ms)
         poki: Poki is in front. The owner's chat is private, so this read has no screenshot or element numbers.

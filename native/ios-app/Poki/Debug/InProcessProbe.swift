@@ -772,7 +772,7 @@ final class InProcessProbe: ObservableObject {
         let report = scorecard.report
         transcript.lines.append(report)
         NSLog("PokiGym %@", report)
-        note("gym scorecard: \(scorecard.rows.filter { $0.ms > 0 }.count) calls, \(scorecard.failures.count) failures", ["step": "gym", "failures": scorecard.failures])
+        note("gym scorecard: \(scorecard.rows.filter(\.isCall).count) calls, \(scorecard.failures.count) failures", ["step": "gym", "failures": scorecard.failures])
         try? transcript.lines.joined(separator: "\n").write(to: documents.appendingPathComponent("gym-scorecard.txt"), atomically: true, encoding: .utf8)
     }
 
