@@ -2,6 +2,40 @@ import XCTest
 @testable import PokiCore
 
 final class RelayRequestOwnershipTests: XCTestCase {
+    func testStopDuringReceiveDoesNotAdmitBufferedRequest() async {
+        final class BufferedSocket: WebSocketFactory, WebSocketConnection, @unchecked Sendable {
+            let input = FakeSocket()
+            weak var relay: RelayClient?
+            func connect(to url: URL) async throws -> WebSocketConnection { self }
+            func send(_ text: String) async throws { try await input.send(text) }
+            func close(code: Int, reason: String) { input.close(code: code, reason: reason) }
+            func receive() async throws -> String {
+                let frame = try await input.receive()
+                // The transport has buffered a frame when the owner disconnects.
+                if try JSON.parse(frame)["t"]?.string == "req" { relay?.stop() }
+                return frame
+            }
+        }
+        let host = FakeHost(), socket = BufferedSocket()
+        let stopped = expectation(description: "owner stopped the relay")
+        let handled = expectation(description: "request dispatched after disconnect")
+        handled.isInverted = true
+        let relay = RelayClient(baseURL: testRelay.phoneURL, host: host, factory: socket, handler: { request in
+            handled.fulfill()
+            return RelayResponse(id: request.id, status: 200, headers: [:], body: "")
+        }, emit: { state in
+            if case .offline("stopped") = state { stopped.fulfill() }
+        })
+        socket.relay = relay
+        socket.input.push((["t": "challenge", "nonce": .string(Data(repeating: 1, count: 32).base64EncodedString())] as JSON).serialized())
+        socket.input.push((["t": "ready"] as JSON).serialized())
+        socket.input.push((["t": "req", "id": "buffered"] as JSON).serialized())
+        relay.start()
+        await fulfillment(of: [stopped], timeout: 2)
+        await fulfillment(of: [handled], timeout: 0.2)
+        withExtendedLifetime((host, relay)) {}
+    }
+
     func testAnOldConnectionCannotRemoveANewConnectionsRequestWithTheSameID() async throws {
         let host = FakeHost(), sockets = FakeSockets()
         let pending = LockedBox<[String: CheckedContinuation<Void, Never>]>([:])
