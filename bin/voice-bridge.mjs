@@ -723,7 +723,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const { token, prompt } = await mintToken(options);
         console.log(JSON.stringify({ event: 'voice_startup', template_version: prompt.templateVersion, mode: 'realtime', commit_state: 'confirmed', host: voiceHost, sections: prompt.sectionIds, ms: Date.now() - started }));
-        console.log(JSON.stringify({ event: 'token', ms: Date.now() - started, entry_route: 'voice_bridge', voice_host: 'voice_bridge', action_host: defaultActionHost, transport: 'realtime', options }));
+        console.log(JSON.stringify({ event: 'token', ms: Date.now() - started, entry_route: 'voice_bridge', voice_host: 'voice_bridge', action_host: defaultActionHost, transport: 'realtime' }));
         return reply(200, token, templateHeaders);
       } catch (error) {
         console.log(JSON.stringify({ event: 'voice_startup', template_version: VOICE_SPEC_VERSION, mode: 'realtime', commit_state: 'failed', host: voiceHost, ms: Date.now() - started, error_code: startupErrorCode(error), status: Number(error?.status) || 500 }));
@@ -741,7 +741,7 @@ const server = http.createServer(async (req, res) => {
         const options = Object.fromEntries(['effort', 'voice', 'language'].map(key => [key, url.searchParams.get(key) || undefined]));
         const { sdp: answer, prompts } = await exchangeOffer(sdp, options);
         console.log(JSON.stringify({ event: 'voice_startup', template_version: VOICE_SPEC_VERSION, mode: 'live', commit_state: 'confirmed', host: voiceHost, sections: { voice: prompts.voice.sectionIds, executor: prompts.executor.sectionIds }, ms: Date.now() - started }));
-        console.log(JSON.stringify({ event: 'session', ms: Date.now() - started, entry_route: 'voice_bridge', voice_host: 'voice_bridge', action_host: defaultActionHost, transport: 'live', options }));
+        console.log(JSON.stringify({ event: 'session', ms: Date.now() - started, entry_route: 'voice_bridge', voice_host: 'voice_bridge', action_host: defaultActionHost, transport: 'live' }));
         return reply(200, { sdp: answer }, templateHeaders);
       } catch (error) {
         console.log(JSON.stringify({ event: 'voice_startup', template_version: VOICE_SPEC_VERSION, mode: 'live', commit_state: 'failed', host: voiceHost, ms: Date.now() - started, error_code: startupErrorCode(error), status: Number(error?.status) || 500 }));
