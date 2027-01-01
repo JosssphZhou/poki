@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -969,9 +970,9 @@ def run_one(server, udid: str, app_path: Path, label: str, commit_sha: str, task
     memory_payload = make_memory_file(profile, memory_file)
     info = plistlib.loads((app_path / "Info.plist").read_bytes())
     bid = info["CFBundleIdentifier"]
-    run_id = f"r{round_idx:02d}_{label}_{task_name}_{profile}_{int(time.time() * 1000) % 100000}"
+    run_id = f"r{round_idx:02d}_{label}_{task_name}_{profile}_{uuid.uuid4().hex}"
     run_dir = out_dir / "runs" / run_id
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir.mkdir(parents=True, exist_ok=False)
 
     sim("terminate", udid, bid, check=False)
     sim("terminate", udid, "com.apple.Preferences", check=False)
