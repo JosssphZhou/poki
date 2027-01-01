@@ -193,6 +193,45 @@ private final class FakeBonjourBrowser: MacForwardServiceBrowsing {
 }
 
 @MainActor
+final class MacBonjourAddressTests: XCTestCase {
+    func testBonjourSkipsInconsistentAddressLengths() {
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("192.0.2.7")
+        let size = MemoryLayout<sockaddr_in>.size
+        for length in [size - 1, size + 1] {
+            address.sin_len = UInt8(length)
+            let inconsistent = withUnsafeBytes(of: address) { Data($0) }
+            XCTAssertNil(LiveMacForwardBonjourBrowser.extractIPv4Address(from: [inconsistent]))
+        }
+        address.sin_len = UInt8(size)
+        let valid = withUnsafeBytes(of: address) { Data($0) }
+        for length in 0..<size {
+            XCTAssertNil(LiveMacForwardBonjourBrowser.extractIPv4Address(from: [valid.prefix(length)]))
+        }
+        let unaligned = (Data([0]) + valid).dropFirst()
+        XCTAssertEqual(LiveMacForwardBonjourBrowser.extractIPv4Address(from: [unaligned]), "192.0.2.7")
+        address.sin_len = 0
+        let unspecified = withUnsafeBytes(of: address) { Data($0) }
+        XCTAssertEqual(LiveMacForwardBonjourBrowser.extractIPv4Address(from: [Data(), unspecified]), "192.0.2.7")
+    }
+
+    func testBonjourSkipsOtherFamiliesAndLinkLocalAddresses() {
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET6)
+        address.sin_addr.s_addr = inet_addr("192.0.2.8")
+        let otherFamily = withUnsafeBytes(of: address) { Data($0) }
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("169.254.1.2")
+        let linkLocal = withUnsafeBytes(of: address) { Data($0) }
+        address.sin_addr.s_addr = inet_addr("192.0.2.9")
+        let valid = withUnsafeBytes(of: address) { Data($0) }
+        XCTAssertEqual(LiveMacForwardBonjourBrowser.extractIPv4Address(from: [otherFamily, linkLocal, valid]), "192.0.2.9")
+    }
+}
+
+@MainActor
 final class MacPairingSettingsTests: XCTestCase {
     private var isolated: IsolatedTestStorage!
     private var hostLocalization: HostLocalizationSnapshot!
