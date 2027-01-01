@@ -37,6 +37,28 @@ final class VoiceModelTests: XCTestCase {
         h.voice.stop()
     }
 
+    func testCancellingOneFakeSleepDoesNotAdvanceTheOther() async {
+        let time = FakeTime()
+        let woke = expectation(description: "cancelled sleep returned without advancing time")
+        let cancelled = Task {
+            await time.clock.sleep(.seconds(60))
+            woke.fulfill()
+        }
+        var finished = false
+        let due = expectation(description: "other sleep returned at its deadline")
+        Task {
+            await time.clock.sleep(.seconds(60))
+            finished = true
+            due.fulfill()
+        }
+        await time.settle()
+        cancelled.cancel()
+        await fulfillment(of: [woke], timeout: 2)
+        XCTAssertFalse(finished)
+        await time.advance(60)
+        await fulfillment(of: [due], timeout: 2)
+    }
+
     func testAConnectionWhoseSessionNeverStartsEndsAfterSixtySeconds() async {
         let h = Harness()
         await h.connect()
