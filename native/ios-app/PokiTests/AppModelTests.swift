@@ -281,6 +281,23 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.loopback.detail, "This iPhone answers at 10.7.0.1 (9 ms).")
     }
 
+    func testCancelledSessionStartIgnoresLatePairingRefusal() async {
+        let (model, _) = model()
+        let originalProblem = model.problem
+        let start = Task { @MainActor in
+            model.reportSessionPairingFailure()
+        }
+        start.cancel()
+        await start.value
+        XCTAssertEqual(model.problem, originalProblem)
+    }
+
+    func testSessionPairingFailureWithoutDetailUsesSetupGuidance() {
+        let (model, _) = model()
+        model.reportSessionPairingFailure()
+        XCTAssertEqual(model.problem, "Check pairing in Setup and try again.")
+    }
+
     /// A pairing refusal is kept until the phone accepts again; a disk-image refusal re-downloads.
     func testPairingRefusalThenAcceptance() {
         let (model, _) = model()

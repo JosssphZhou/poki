@@ -1507,6 +1507,13 @@ final class AppModel {
         localHistory?.taskChanged(busy: phoneBusy)
     }
 
+    func reportSessionPairingFailure() {
+        // The shared pairing check can outlive the start task that awaited it.
+        guard !Task.isCancelled else { return }
+        problem = pairingTrouble.map { "The phone refused the pairing (\($0)). Pair again in Setup." }
+            ?? AppLocalization.text("Check pairing in Setup and try again.")
+    }
+
     func startSession(reconnectLocal: Bool = true) {
         #if DEBUG
         guard !teaching else {
@@ -1562,7 +1569,7 @@ final class AppModel {
                     try Task.checkCancellation()
                     loopback.check()
                     if !(await verifyPairing()) {
-                        problem = "The phone refused the pairing (\(pairingTrouble ?? "")). Pair again in Setup."
+                        reportSessionPairingFailure()
                         return
                     }
                     guard await ensureDiskImageForSession(), !Task.isCancelled else { return }
@@ -1577,10 +1584,7 @@ final class AppModel {
             sessionStartTask = Task {
                 defer { sessionStarting = false; sessionStartTask = nil }
                 guard await verifyPairing(), !Task.isCancelled else {
-                    if !Task.isCancelled {
-                        problem = pairingTrouble.map { "The phone refused the pairing (\($0)). Pair again in Setup." }
-                            ?? AppLocalization.text("Check pairing in Setup and try again.")
-                    }
+                    reportSessionPairingFailure()
                     return
                 }
                 guard await ensureDiskImageForSession(), !Task.isCancelled else { return }
