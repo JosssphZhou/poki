@@ -267,14 +267,21 @@ final class MemoryLibrary {
             if changed {
                 switch before.kind {
                 case .memory: store.editNote(id, text: clean, app: .some(app), locked: locked)
-                case .skill: store.rename(before.text, to: clean, by: RoutineStore.owner)
+                case .skill:
+                    guard store.rename(before.text, to: clean, by: RoutineStore.owner) else {
+                        reload()
+                        return
+                    }
                 case .habit: break
                 }
             }
             // The store locked what it changed; the switch has the last word.
             let lockedNow = changed ? (before.kind == .memory ? locked : true) : before.locked
             // A skill is found by its name, which the rename may just have changed.
-            if lockedNow != locked { store.setLocked(before.kind == .skill ? (changed ? clean : before.text) : id, locked) }
+            if lockedNow != locked {
+                if before.kind == .skill { store.setLocked(changed ? clean : before.text, locked, target: .skill) }
+                else { store.setLocked(id, locked, target: .note) }
+            }
             reload()
             return
         }
@@ -293,7 +300,8 @@ final class MemoryLibrary {
     func setLocked(_ id: String, _ locked: Bool) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         if let store {
-            store.setLocked(items[i].kind == .skill ? items[i].text : id, locked)
+            if items[i].kind == .skill { store.setLocked(items[i].text, locked, target: .skill) }
+            else { store.setLocked(id, locked, target: .note) }
             reload()
             return
         }

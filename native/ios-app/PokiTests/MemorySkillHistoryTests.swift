@@ -4,6 +4,53 @@ import XCTest
 
 @MainActor
 final class MemorySkillHistoryTests: XCTestCase {
+    func testSkillNamedAfterANoteIDHasAnIndependentLock() throws {
+        let store = RoutineStore(url: nil)
+        let note = try XCTUnwrap(store.remember("Private note", by: RoutineStore.owner, locked: true))
+        let now = Date()
+        let skill = Skill(name: note.id, description: "Separate skill", app: nil, steps: [],
+                          params: [:], expect: [], read: [], runs: 0, ok: 0, failuresInARow: 0,
+                          lastStop: nil, lastMs: nil, savedBy: RoutineStore.owner,
+                          created: now, updated: now, locked: true)
+        XCTAssertTrue(store.save(skill))
+        let library = MemoryLibrary(store: store)
+        let id = try XCTUnwrap(library.items.first { $0.kind == .skill }?.id)
+        library.setLocked(id, false)
+        XCTAssertTrue(try XCTUnwrap(store.note(note.id)).isLocked)
+        XCTAssertFalse(try XCTUnwrap(store.skill(named: note.id)).isLocked)
+        library.setLocked(id, true)
+        library.edit(id, text: note.id, app: nil, locked: false)
+        XCTAssertTrue(try XCTUnwrap(store.note(note.id)).isLocked)
+        XCTAssertFalse(try XCTUnwrap(store.skill(named: note.id)).isLocked)
+
+        library.setLocked(id, true)
+        XCTAssertTrue(store.forgetNote(note.id, by: RoutineStore.owner))
+        // A stale note row can still be tapped before the queued reload.
+        library.setLocked(note.id, false)
+        XCTAssertTrue(try XCTUnwrap(store.skill(named: note.id)).isLocked)
+    }
+
+    func testConflictingRenameDoesNotUnlockTheOtherSkill() throws {
+        let store = RoutineStore(url: nil)
+        let now = Date()
+        for name in ["First", "Taken"] {
+            let skill = Skill(name: name, description: name, app: nil, steps: [],
+                              params: [:], expect: [], read: [], runs: 0, ok: 0, failuresInARow: 0,
+                              lastStop: nil, lastMs: nil, savedBy: RoutineStore.owner,
+                              created: now, updated: now, locked: true)
+            XCTAssertTrue(store.save(skill))
+        }
+        let library = MemoryLibrary(store: store)
+        let id = try XCTUnwrap(library.items.first { $0.text == "First" }?.id)
+        let before = store.skills
+        library.edit(id, text: "TAKEN", app: nil, locked: false)
+        XCTAssertEqual(store.skills, before)
+
+        library.edit(id, text: "Available", app: nil, locked: false)
+        XCTAssertFalse(try XCTUnwrap(store.skill(named: "Available")).isLocked)
+        XCTAssertTrue(try XCTUnwrap(store.skill(named: "Taken")).isLocked)
+    }
+
     func testRepairedAndRenamedSkillIsVisibleAndUndoneInOneStep() async throws {
         let store = RoutineStore(url: nil)
         let now = Date()
