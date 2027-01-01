@@ -19,6 +19,22 @@ final class AppIconFallbackTests: XCTestCase {
         Bundle.main.path(forResource: file, ofType: "png").flatMap { UIImage(contentsOfFile: $0)?.cgImage?.dataProvider?.data as Data? }
     }
 
+    func testCapsuleImageRefreshesAfterIconDirectoryChanges() throws {
+        let id = "test.pill." + UUID().uuidString
+        var current = picture(.red)
+        let store = AppIconStore(installed: { _, _ in current })
+        let data = PillTextAttachmentData(app: AppCapsule(id: id, names: ["Fixture"]),
+                                          text: "Fixture", font: .systemFont(ofSize: 17))
+        let first = try XCTUnwrap(PillView.image(data, scale: 3, dark: false, iconStore: store))
+        XCTAssertTrue(PillView.image(data, scale: 3, dark: false, iconStore: store) === first)
+        current = picture(.blue)
+        DynamicApps.set([.init(id: id, name: "Fixture", user: true)])
+        defer { DynamicApps.set([]) }
+        store.directoryChanged()
+        let second = try XCTUnwrap(PillView.image(data, scale: 3, dark: false, iconStore: store))
+        XCTAssertNotEqual(first.pngData(), second.pngData())
+    }
+
     func testOldLookupDoesNotReplaceRemappedName() async {
         defer { DynamicApps.set([]) }
         let alias = "Icon Lookup Fixture"
