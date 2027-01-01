@@ -67,6 +67,7 @@ final class PerformanceContractTests: XCTestCase {
         XCTAssertEqual(parsed.root.label, "Demo")
         XCTAssertEqual(parsed.root.name, "DemoApp")
         XCTAssertEqual(parsed.elements.count, 3)
+        guard parsed.elements.count == 3 else { return }
 
         let nav = parsed.elements[0]
         XCTAssertEqual(nav.type, "NavigationBar")
