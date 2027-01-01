@@ -2374,7 +2374,9 @@ final class FieldDictation {
     private var starting = false
     private var generation = UUID()
 
-    func start(_ model: AppModel, after current: String, allowed: @escaping @MainActor () async -> Bool = { await Dictation.allowed() }) {
+    func start(_ model: AppModel, after current: String,
+               allowed: @escaping @MainActor () async -> Bool = { await Dictation.allowed() },
+               listen: @escaping @MainActor (Dictation) throws -> Void = { try $0.listen() }) {
         guard !on, !starting else { return }
         model.prepareForTask()
         starting = true
@@ -2384,7 +2386,7 @@ final class FieldDictation {
         let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
         base = trimmed.isEmpty ? "" : trimmed + " "
         text = ""
-        Task {
+        Task { [self, model] in
             let allowed = await allowed()
             guard generation == currentGeneration, starting else { return }
             guard allowed else {
@@ -2399,9 +2401,13 @@ final class FieldDictation {
                 guard let self, self.generation == currentGeneration, self.on else { return }
                 self.text = heard
             }
+            engine.onAudioInterrupted = { [weak self, weak model] in
+                guard let self, let model, self.generation == currentGeneration else { return }
+                self.stop(model)
+            }
             model.background.pauseAudio()
             do {
-                try engine.listen()
+                try listen(engine)
                 self.engine = engine
                 on = true
             } catch {
