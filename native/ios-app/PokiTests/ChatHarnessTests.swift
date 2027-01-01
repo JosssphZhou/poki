@@ -25,7 +25,10 @@ final class ChatHarnessTests: XCTestCase {
 
     override func tearDown() async throws {
         for key in Self.settings { UserDefaults.standard.set(saved[key] ?? nil, forKey: key) }
-        for text in notes { _ = await app?.runTool("skills", arguments: Self.json(["action": "forget_note", "id": text])) }
+        for text in notes {
+            _ = await app?.runTool("skills", arguments: Self.json(["action": "forget_note", "text": text]))
+            XCTAssertNil(RoutineStore.shared.note(text), "The chat fixture must not leave its sample note in memory")
+        }
         ChatModel.afterTask = nil
     }
 
