@@ -18,6 +18,19 @@ sys.modules[SPEC.name] = MOD
 SPEC.loader.exec_module(MOD)
 
 
+class VoiceSimulatorLookupTests(unittest.TestCase):
+    def test_voice_ios_runtime_guard(self):
+        for runtime, available in (("watchOS-27-0", True), ("iOS-27-0", False)):
+            devices = {"com.apple.CoreSimulator.SimRuntime." + runtime: [
+                {"udid": "OTHER", "state": "Shutdown", "isAvailable": available},
+            ]}
+            with mock.patch.object(MOD, "simctl", return_value=json.dumps({"devices": devices})) as sim:
+                with self.assertRaises(ValueError):
+                    with MOD.simulator_context("OTHER", None, None):
+                        pass
+                sim.assert_called_once_with("list", "devices", "-j", timeout=30)
+
+
 def make_record(
     *,
     side: str,

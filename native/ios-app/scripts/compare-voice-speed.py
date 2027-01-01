@@ -1647,10 +1647,12 @@ def lookup_simulator_info(udid: str) -> dict[str, str]:
     raw = json.loads(simctl("list", "devices", "-j", timeout=30))
     devices = raw.get("devices", {})
     for runtime_id, items in devices.items():
-        if not isinstance(items, list):
+        if not runtime_id.startswith("com.apple.CoreSimulator.SimRuntime.iOS-") or not isinstance(items, list):
             continue
         for item in items:
             if isinstance(item, dict) and str(item.get("udid", "")).upper() == udid.upper():
+                if item.get("isAvailable") is False:
+                    raise ValueError(f"iOS Simulator {udid!r} is unavailable")
                 os_label = runtime_id.rsplit(".", 1)[-1].replace("-", " ")
                 return {
                     "udid": str(item["udid"]),
