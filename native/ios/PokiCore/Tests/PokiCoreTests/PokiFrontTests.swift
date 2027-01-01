@@ -78,7 +78,8 @@ final class PokiFrontTests: XCTestCase {
     func testNewTaskFirstStepNeverReusesPreviousTaskCalculatorScreenshot() async throws {
         let wda = FakeWDA()
         let calcPNG = Data("calculator-screen-png".utf8)
-        let weatherPNG = Data("weather-screen-png".utf8)
+        let weatherPNG = Data("weather-app-image-png".utf8)
+        XCTAssertEqual(calcPNG.count, weatherPNG.count)
         let currentPNG = LockedBox<Data?>(calcPNG)
         let front = LockedBox(("com.apple.calculator", "Calculator"))
         wda.set("GET /wda/activeAppInfo") { _ in
@@ -147,9 +148,11 @@ final class PokiFrontTests: XCTestCase {
         // Once Task 3 captures a fresh screenshot, both model and task card receive it.
         currentPNG.value = weatherPNG
         let task3Step2 = await core.callTool("look", arguments: "{}", localTask: "chat#3")
-        XCTAssertEqual(task3Step2.jpeg, Data("jpeg:\(weatherPNG.count)".utf8))
+        XCTAssertNotEqual(task3Step2.jpeg, task1.jpeg)
+        XCTAssertEqual(task3Step2.jpeg, FakeHost.fakeJPEG(weatherPNG))
         let task3Step2Facts = try await finishedFacts(count: 5)
         XCTAssertEqual(task3Step2Facts.app, "Weather")
-        XCTAssertEqual(task3Step2Facts.thumbnail, Data("jpeg:\(weatherPNG.count)".utf8))
+        XCTAssertNotEqual(task3Step2Facts.thumbnail, task1Facts.thumbnail)
+        XCTAssertEqual(task3Step2Facts.thumbnail, FakeHost.fakeJPEG(weatherPNG))
     }
 }

@@ -51,7 +51,7 @@ final class SettleStillnessTests: XCTestCase {
         XCTAssertFalse(result.isError, result.text)
         XCTAssertTrue(result.text.contains("Button \"About\""), result.text)
         XCTAssertTrue(result.text.contains("read after"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(Self.settled.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(Self.settled), result.text)
     }
 
     func testTheNextTapOfABatchWaitsForTheScreenToHoldStill() async {
@@ -104,7 +104,7 @@ final class SettleStillnessTests: XCTestCase {
         XCTAssertFalse(result.isError, result.text)
         XCTAssertTrue(result.text.contains("Button \"General\""), result.text)
         XCTAssertFalse(result.text.contains("paused"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(Self.settled.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(Self.settled), result.text)
         XCTAssertEqual(sourcesAfterLaunch.value, 1, "a read the picture held still under is not taken again: \(result.text)")
     }
 }

@@ -163,7 +163,13 @@ final class FakeHost: CoreHost, @unchecked Sendable {
     func recognizeText(inPNG png: Data) async -> [RecognizedText]? { texts.value }
     func signingKey() throws -> RelayKey { FakeKey() }
     func accessHashes() -> [String] { ["abc123"] }
-    func jpeg(fromPNG png: Data, width: Int, quality: Double) throws -> Data { widths.update { $0.append(width) }; return Data("jpeg:\(png.count)".utf8) }
+    // Preserve frame identity even when two different screenshots have the same byte count.
+    static func fakeJPEG(_ png: Data) -> Data { Data("jpeg:".utf8) + png }
+
+    func jpeg(fromPNG png: Data, width: Int, quality: Double) throws -> Data {
+        widths.update { $0.append(width) }
+        return Self.fakeJPEG(png)
+    }
     var currentRunner: RunnerState { readRunnerState.value?() ?? state.value }
     func runnerState() -> RunnerState {
         onRunnerState.value?()

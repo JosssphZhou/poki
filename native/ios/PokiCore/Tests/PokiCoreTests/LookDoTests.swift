@@ -770,7 +770,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertFalse(result.isError, result.text)
         XCTAssertFalse(result.text.contains("touch effect: unconfirmed"), result.text)
         XCTAssertTrue(result.text.contains("StaticText \"7\" [16,130,358,70]"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(newPicture.count)".utf8))
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(newPicture))
         XCTAssertEqual(taps.value, 1)
     }
 
@@ -779,7 +779,7 @@ final class LookDoTests: XCTestCase {
         let before = numberDisplayPicture("0")
         let transition = numberDisplayPicture("0", transitioning: true)
         let settled = numberDisplayPicture("7")
-        XCTAssertNotEqual(transition.count, settled.count)
+        XCTAssertNotEqual(transition, settled)
         let taps = LockedBox(0)
         let picturesAfterTap = LockedBox(0)
         wda.set("GET /wda/activeAppInfo") { _ in
@@ -811,7 +811,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertFalse(result.isError, result.text)
         XCTAssertFalse(result.text.contains("touch effect: unconfirmed"), result.text)
         XCTAssertTrue(result.text.contains("StaticText \"7\" [16,130,358,70]"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(settled.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(settled), result.text)
         XCTAssertEqual(taps.value, 1)
     }
 
@@ -821,7 +821,7 @@ final class LookDoTests: XCTestCase {
         let firstSeven = numberDisplayPicture("7")
         let transition = numberDisplayPicture("0", transitioning: true)
         let settledSeven = numberDisplayPicture("7", xOffset: 8)
-        XCTAssertNotEqual(firstSeven.count, settledSeven.count)
+        XCTAssertNotEqual(firstSeven, settledSeven)
         let taps = LockedBox(0)
         let sourcesAfterTap = LockedBox(0)
         let screenshotsAfterTap = LockedBox(0)
@@ -867,7 +867,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertFalse(result.text.contains("touch effect: unconfirmed"), result.text)
         XCTAssertTrue(result.text.contains("StaticText \"7\" [16,130,358,70]"), result.text)
         XCTAssertGreaterThanOrEqual(screenshotsAfterTap.value, 2, result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(settledSeven.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(settledSeven), result.text)
         XCTAssertEqual(taps.value, 1)
     }
 
@@ -979,7 +979,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertFalse(result.text.contains("touch effect: unconfirmed"), result.text)
         XCTAssertFalse(result.text.contains("tap observation:"), result.text)
         XCTAssertTrue(result.text.contains("StaticText \"7\" [16,130,358,70]"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(settled.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(settled), result.text)
         XCTAssertEqual(taps.value, 1)
     }
 
@@ -1054,7 +1054,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertFalse(result.isError, result.text)
         XCTAssertFalse(result.text.contains("paused 450 ms before reading"), result.text)
         XCTAssertFalse(result.text.contains("touch effect: unconfirmed"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(after.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(after), result.text)
         XCTAssertEqual(taps.value, 1)
     }
 
@@ -1154,7 +1154,7 @@ final class LookDoTests: XCTestCase {
         let (core, wda, _) = makeCore()
         let oldPicture = PictureSketchTests.png { $0.fill(CGRect(x: 20, y: 500, width: 350, height: 180)) }
         let newPicture = PictureSketchTests.png { $0.fill(CGRect(x: 20, y: 120, width: 350, height: 180)) }
-        XCTAssertNotEqual(oldPicture.count, newPicture.count)
+        XCTAssertNotEqual(oldPicture, newPicture)
         let scrolled = LockedBox(false)
         let shotsAfterScroll = LockedBox(0)
         wda.source((1...6).map { ("Cell", "Row \($0)") }, app: "Settings")
@@ -1176,7 +1176,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertFalse(result.isError, result.text)
         XCTAssertTrue(result.text.contains("found by scroll_to:"), result.text)
         XCTAssertFalse(result.text.contains("paused 200 ms before reading"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(newPicture.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(newPicture), result.text)
         XCTAssertEqual(wda.bodies("POST /wda/pressAndDragWithVelocity").count, 1)
     }
 
@@ -1224,7 +1224,7 @@ final class LookDoTests: XCTestCase {
 
         XCTAssertFalse(result.isError, result.text)
         XCTAssertTrue(result.text.contains("Cell \"Row 20\" [16,180,358,44]"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(settledPicture.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(settledPicture), result.text)
     }
 
     func testScrollToRespectsDisabledQuickRead() async {
@@ -1248,7 +1248,7 @@ final class LookDoTests: XCTestCase {
 
         XCTAssertFalse(result.isError, result.text)
         XCTAssertTrue(result.text.contains("paused 200 ms before reading"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(afterPicture.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(afterPicture), result.text)
     }
 
     func testLaunchWaitsPastTransitionFrameBeforeDeliveringPicture() async {
@@ -1292,7 +1292,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertTrue(result.text.hasPrefix("app: Photos"), result.text)
         XCTAssertFalse(result.text.contains("paused 900 ms before reading"), result.text)
         XCTAssertTrue(result.text.contains("Button \"Continue\" [38,760,314,52]"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(settledPicture.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(settledPicture), result.text)
     }
 
     func testLaunchDoesNotUseDelayedPreActionScreenshotForNextCoordinateTap() async {
@@ -1360,7 +1360,7 @@ final class LookDoTests: XCTestCase {
 
         XCTAssertFalse(result.isError, result.text)
         XCTAssertTrue(result.text.contains("paused 900 ms before reading"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(afterPicture.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(afterPicture), result.text)
     }
 
     func testLongPauseReusesSettledTreeWithoutExtraTreeRead() async {
@@ -1397,7 +1397,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertFalse(result.isError, result.text)
         XCTAssertTrue(result.text.contains("read after"), result.text)
         XCTAssertTrue(result.text.contains("Cell \"Row 10\""), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(afterPicture.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(afterPicture), result.text)
         XCTAssertEqual(sourcesAfterSwipe.value, 2, "settledPause should reuse its confirmed second tree instead of reading a third tree: \(result.text)")
     }
 
@@ -1424,7 +1424,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertTrue(result.text.contains("390 px wide"), result.text)
         XCTAssertTrue(result.text.contains("Button \"General\""), result.text)
         XCTAssertFalse(result.text.contains("paused"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(settledPicture.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(settledPicture), result.text)
     }
 
     func testLaunchSlowFirstSourceStillReadsForegroundAndSettles() async {
@@ -1454,7 +1454,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertTrue(result.text.hasPrefix("app: Settings"), result.text)
         XCTAssertTrue(result.text.contains("Button \"General\""), result.text)
         XCTAssertFalse(result.text.contains("paused"), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(settledPicture.count)".utf8), result.text)
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(settledPicture), result.text)
     }
 
     private final class SignalGate: @unchecked Sendable {
@@ -1623,7 +1623,7 @@ final class LookDoTests: XCTestCase {
         let page1Picture = PictureSketchTests.png { $0.fill(CGRect(x: 20, y: 550, width: 350, height: 160)) }
         let page2Picture = PictureSketchTests.png { $0.fill(CGRect(x: 20, y: 320, width: 350, height: 160)) }
         let page3Picture = PictureSketchTests.png { $0.fill(CGRect(x: 20, y: 100, width: 350, height: 160)) }
-        XCTAssertNotEqual(page2Picture.count, page3Picture.count)
+        XCTAssertNotEqual(page2Picture, page3Picture)
         let swipes = LockedBox(0)
         let swipe1ShotStartedAt = LockedBox<Double?>(nil)
         let swipe1ShotReturnedAt = LockedBox<Double?>(nil)
@@ -1679,7 +1679,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertLessThan(tSwipe2, tReturn)
         XCTAssertFalse(result.isError, result.text)
         XCTAssertTrue(result.text.contains("Cell \"Row 20\""), result.text)
-        XCTAssertEqual(result.jpeg, Data("jpeg:\(page3Picture.count)".utf8), "stale in-flight capture from earlier swipe must not be delivered: \(result.text)")
+        XCTAssertEqual(result.jpeg, FakeHost.fakeJPEG(page3Picture), "stale in-flight capture from earlier swipe must not be delivered: \(result.text)")
     }
 
     func testLaunchSystemAlertOmitsStalePreActionScreenshotForNextCoordinateTap() async {
