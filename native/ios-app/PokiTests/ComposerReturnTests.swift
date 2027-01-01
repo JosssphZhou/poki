@@ -5,6 +5,34 @@ import XCTest
 
 @MainActor
 final class ComposerReturnTests: XCTestCase {
+    func testAskBarWaitsForMarkedTextBeforeSubmitting() {
+        var query = "Find "
+        var composing = false
+        var submitted: [String] = []
+        let input = AskTextField(placeholder: "", text: Binding(get: { query }, set: { query = $0 }),
+                                 focused: .constant(true),
+                                 composing: Binding(get: { composing }, set: { composing = $0 }),
+                                 onSubmit: { submitted.append(query) })
+        let coordinator = input.makeCoordinator()
+        let field = UITextField()
+        field.text = query
+        field.selectedTextRange = field.textRange(from: field.endOfDocument, to: field.endOfDocument)
+        field.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
+        XCTAssertNotNil(field.markedTextRange)
+        coordinator.changed(field)
+        XCTAssertTrue(composing)
+        XCTAssertEqual(query, "Find ")
+        XCTAssertTrue(coordinator.textFieldShouldReturn(field))
+        XCTAssertTrue(submitted.isEmpty)
+
+        field.setMarkedText("你好", selectedRange: NSRange(location: 2, length: 0))
+        field.unmarkText()
+        coordinator.changed(field)
+        XCTAssertFalse(composing)
+        XCTAssertFalse(coordinator.textFieldShouldReturn(field))
+        XCTAssertEqual(submitted, ["Find 你好"])
+    }
+
     private var window: UIWindow?
     private var draft: Draft?
 
