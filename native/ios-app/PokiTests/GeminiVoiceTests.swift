@@ -2635,8 +2635,11 @@ final class GeminiVoiceTests: XCTestCase {
         )
     }
 
-    func testGeminiLiveVoiceSettingsScreenshots() async throws {
+    private func prepareScreenshotDefaults(in storage: PokiStorage) -> () -> Void {
         let defaultsKeys = [
+            CustomProviders.storeKey,
+            "chat.customURL",
+            "chat.customModel",
             "voice.gemini.enabled",
             "voice.openai.enabled",
             "voice.route.preference",
@@ -2651,21 +2654,101 @@ final class GeminiVoiceTests: XCTestCase {
             "models.failedAt.gemini",
             "chat.provider",
         ]
-        let savedDefaults = Dictionary(uniqueKeysWithValues: defaultsKeys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
-        let savedGeminiKey = ModelKeys.key(.gemini)
-        let savedOpenAIKey = ModelKeys.key(.openai)
+        let savedDefaults = Dictionary(uniqueKeysWithValues: defaultsKeys.map { ($0, storage.defaults.object(forKey: $0)) })
+        // Selecting Gemini disables custom voice routes. Hide them and avoid triggering legacy migration.
+        storage.defaults.removeObject(forKey: "chat.customURL")
+        storage.defaults.removeObject(forKey: "chat.customModel")
+        CustomProviders.setAll([], in: storage)
+        return {
+            for key in defaultsKeys {
+                if let value = savedDefaults[key] ?? nil {
+                    storage.defaults.set(value, forKey: key)
+                } else {
+                    storage.defaults.removeObject(forKey: key)
+                }
+            }
+        }
+    }
+
+    func testGeminiScreenshotDefaultsPreserveCustomVoice() throws {
+        func selectGemini(fail: Bool = false) throws {
+            let restore = prepareScreenshotDefaults(in: storage)
+            defer { restore() }
+            XCTAssertTrue(CustomProviders.all(in: storage).isEmpty)
+            ModelPicks.pick(.voice(.gemini, GeminiVoiceAdapter.defaultModel), for: .voice, storage: storage)
+            if fail { throw CancellationError() }
+        }
+
+        try selectGemini()
+        XCTAssertNil(storage.defaults.object(forKey: CustomProviders.storeKey))
+
+        CustomProviders.setAll([CustomProvider(name: "Fixture", liveVoice: true)], in: storage)
+        let original = try XCTUnwrap(storage.defaults.data(forKey: CustomProviders.storeKey))
+        try selectGemini()
+        XCTAssertEqual(storage.defaults.data(forKey: CustomProviders.storeKey), original)
+        storage.defaults.set("https://fixture.invalid", forKey: "chat.customURL")
+        storage.defaults.set("legacy", forKey: "chat.customModel")
+        XCTAssertThrowsError(try selectGemini(fail: true))
+        XCTAssertEqual(storage.defaults.string(forKey: "chat.customURL"), "https://fixture.invalid")
+        XCTAssertEqual(storage.defaults.string(forKey: "chat.customModel"), "legacy")
+        XCTAssertEqual(storage.defaults.data(forKey: CustomProviders.storeKey), original)
+        let restored = try XCTUnwrap(storage.defaults.data(forKey: CustomProviders.storeKey))
+        XCTAssertEqual(try JSONDecoder().decode([CustomProvider].self, from: restored).first?.liveVoice, true)
+    }
+
+    private func requireEmptyScreenshotKeys(service: String) throws {
+        for provider in [ModelProvider.gemini, .openai] {
+            let existing = try Keychain.read("model-key.\(provider.rawValue)", service: service)
+            try XCTSkipUnless(existing == nil, "Screenshot fixtures require unconfigured Gemini and OpenAI keys.")
+        }
+    }
+
+    private func installScreenshotKey(_ provider: ModelProvider, service: String) throws -> () -> Void {
+        let account = "model-key.\(provider.rawValue)"
+        let marker = "test-\(provider.rawValue)-fixture"
+        // The key-help captures suspend before the fixture writes either key.
+        try XCTSkipUnless(try Keychain.read(account, service: service) == nil, "A key appeared during capture.")
+        try ModelKeys.save(marker, for: provider, service: service)
+        return {
+            do {
+                if try Keychain.read(account, service: service) == Data(marker.utf8) {
+                    try Keychain.remove(account, service: service)
+                }
+            } catch {
+                XCTFail("Could not clean up the screenshot key for \(provider.rawValue)")
+            }
+        }
+    }
+
+    func testGeminiScreenshotsLeaveExistingKeyDataUntouched() throws {
+        let service = storage.keychainService
+        try requireEmptyScreenshotKeys(service: service)
+        for provider in [ModelProvider.gemini, .openai] {
+            let account = "model-key.\(provider.rawValue)"
+            let marker = Data([0xff, 0xfe])
+            try Keychain.write(marker, account: account, service: service)
+            do {
+                try requireEmptyScreenshotKeys(service: service)
+                XCTFail("Expected the screenshot fixture to skip a populated account")
+            } catch is XCTSkip {}
+            XCTAssertTrue(try Keychain.read(account, service: service) == marker)
+            try Keychain.remove(account, service: service)
+
+            let cleanup = try installScreenshotKey(provider, service: service)
+            try Keychain.write(marker, account: account, service: service)
+            cleanup()
+            XCTAssertTrue(try Keychain.read(account, service: service) == marker)
+            try Keychain.remove(account, service: service)
+        }
+    }
+
+    func testGeminiLiveVoiceSettingsScreenshots() async throws {
+        try requireEmptyScreenshotKeys(service: ModelKeys.defaultService)
+        let restoreDefaults = prepareScreenshotDefaults(in: .live)
         let savedLanguage = AppLocalization.shared.preference
         defer {
             AppLocalization.shared.preference = savedLanguage
-            if let savedGeminiKey { try? ModelKeys.save(savedGeminiKey, for: .gemini) } else { ModelKeys.remove(.gemini) }
-            if let savedOpenAIKey { try? ModelKeys.save(savedOpenAIKey, for: .openai) } else { ModelKeys.remove(.openai) }
-            for key in defaultsKeys {
-                if let value = savedDefaults[key] ?? nil {
-                    UserDefaults.standard.set(value, forKey: key)
-                } else {
-                    UserDefaults.standard.removeObject(forKey: key)
-                }
-            }
+            restoreDefaults()
             ModelKeys.saved += 1
         }
 
@@ -2689,14 +2772,15 @@ final class GeminiVoiceTests: XCTestCase {
         }
 
         // Capture KeyEntry help before a key is saved so the free-tier & Pro/Ultra credit guidance is visible.
-        ModelKeys.remove(.gemini)
         for lang in ["zh-Hans", "en"] {
             AppLocalization.shared.preference = lang
             try await capture("gemini-key-help-\(lang)", view: KeyEntry(provider: .gemini))
         }
 
-        try ModelKeys.save("test-gemini-fixture", for: .gemini)
-        try ModelKeys.save("test-openai-fixture", for: .openai)
+        let removeGemini = try installScreenshotKey(.gemini, service: ModelKeys.defaultService)
+        defer { removeGemini() }
+        let removeOpenAI = try installScreenshotKey(.openai, service: ModelKeys.defaultService)
+        defer { removeOpenAI() }
         let now = Date().timeIntervalSince1970
         UserDefaults.standard.set(["gemini-4-flash"], forKey: "models.listed.gemini")
         UserDefaults.standard.set([GeminiVoiceAdapter.defaultModel, GeminiVoiceAdapter.fallbackModel], forKey: "models.listed.voice.gemini")
