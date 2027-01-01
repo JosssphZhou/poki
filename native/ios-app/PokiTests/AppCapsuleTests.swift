@@ -39,6 +39,7 @@ final class AppCapsuleTests: XCTestCase {
         for request in [
             "帮我在微信滴滴充电小程序里查找我附近最便宜的充电桩",
             "在微信裡的「滴滴充電」小程式找充電樁",
+            "微信里的「滴滴" + String(repeating: "🚕", count: 21) + "」小程序",
         ] {
             XCTAssertEqual(apps(request), [weChat], request)
             XCTAssertEqual(AppIconStore.bundleIDs(namedIn: request), [weChat], request)
@@ -47,6 +48,7 @@ final class AppCapsuleTests: XCTestCase {
 
         for request in [
             "微信滴滴充电小程序里查价格，再打开滴滴出行",
+            "微信里的「滴滴" + String(repeating: "🚕", count: 21) + "」小程序，再打开滴滴出行",
             "打开微信然后打开滴滴出行查小程序订单",
             "打开微信和滴滴出行",
             "打开微信和滴滴出行看小程序订单",
