@@ -46,6 +46,19 @@ final class AppNamesTests: XCTestCase {
         XCTAssertEqual(launched(wda), [])
     }
 
+    func testUnknownBundleStringSuggestsAnExplicitLaunchWithoutSendingIt() async {
+        let (core, wda) = core()
+        _ = await core.call("look", [:])
+        let refused = await core.call("do", ["actions": [["launch": "com.example.missing"]]])
+        XCTAssertTrue(refused.isError, refused.text)
+        XCTAssertTrue(refused.text.contains(#"{"launch":{"bundle":"com.example.app"}}"#), refused.text)
+        XCTAssertEqual(launched(wda), [])
+
+        let retry = await core.call("do", ["actions": [["launch": ["bundle": "com.example.missing"]]]])
+        XCTAssertFalse(retry.isError, retry.text)
+        XCTAssertEqual(launched(wda), ["com.example.missing"])
+    }
+
     func testABundleIdStillLaunchesAsItIs() async {
         let (core, wda) = core()
         _ = await core.call("look", [:])

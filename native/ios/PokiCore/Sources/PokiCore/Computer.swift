@@ -1695,7 +1695,7 @@ final class Computer: @unchecked Sendable {
     }
 
     private func unknownApp(_ name: String) -> ActionFailure {
-        ActionFailure(message: "do: no app named \"\(name)\" is known on this phone; nothing was sent. Give its bundle id. To search from the Home Screen, send {button: \"home\"} by itself. Use the returned screen to swipe down, then type the app's name and tap its result.", delivery: .notSent)
+        ActionFailure(message: "do: no app named \"\(name)\" is known on this phone; nothing was sent. If you know the bundle ID, omit the top-level app field and send {\"launch\":{\"bundle\":\"com.example.app\"}} with the actual ID. To search from the Home Screen, send {button: \"home\"} by itself. Use the returned screen to swipe down, then type the app's name and tap its result.", delivery: .notSent)
     }
 
     private func installedLaunchBundle(_ given: String) throws -> String {
