@@ -2,6 +2,20 @@ import XCTest
 @testable import PokiCore
 
 final class RelayRequestOwnershipTests: XCTestCase {
+    func testClosedSocketRefusesAndRecordsLateSends() async throws {
+        let socket = FakeSocket()
+        try await socket.send("before")
+        socket.close(code: 1006, reason: "reset")
+        for message in ["after", "retry"] {
+            do {
+                try await socket.send(message)
+                XCTFail("A closed socket must refuse the send")
+            } catch is RelayFailure {}
+        }
+        XCTAssertEqual(socket.sent, ["before"])
+        XCTAssertEqual(socket.sentLate, ["after", "retry"])
+    }
+
     func testAnOldConnectionCannotRemoveANewConnectionsRequestWithTheSameID() async throws {
         let host = FakeHost(), sockets = FakeSockets()
         let pending = LockedBox<[String: CheckedContinuation<Void, Never>]>([:])
