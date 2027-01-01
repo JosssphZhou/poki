@@ -2277,6 +2277,29 @@ final class DDITests: XCTestCase {
         }
     }
 
+    private func temporaryImageDirectory() -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ddi-\(UUID().uuidString)")
+        addTeardownBlock {
+            if FileManager.default.fileExists(atPath: dir.path) {
+                try FileManager.default.removeItem(at: dir)
+            }
+        }
+        return dir
+    }
+
+    func testImageDirectoryIsRemovedAfterPartialSetup() throws {
+        var directory: URL?
+        // XCTest runs teardown blocks in reverse registration order.
+        addTeardownBlock {
+            let dir = try XCTUnwrap(directory)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+        }
+        let dir = temporaryImageDirectory()
+        directory = dir
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("partial".utf8).write(to: dir.appendingPathComponent("Image.dmg"))
+    }
+
     func testDownloadsIntoPlaceAndKeepsAVerifiedCopy() async throws {
         let mirror = Mirror()
         var manifestEntries: [String: Any] = [:]
@@ -2291,14 +2314,13 @@ final class DDITests: XCTestCase {
         }
         let manifest: [String: Any] = ["ProductBuildVersion": "22A1", "BuildIdentities": [["Manifest": manifestEntries]]]
         mirror.files["BuildManifest.plist"] = try PropertyListSerialization.data(fromPropertyList: manifest, format: .xml, options: 0)
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ddi-\(UUID().uuidString)")
+        let dir = temporaryImageDirectory()
         let build = try await DeveloperDiskImage.ensure(in: dir, from: URL(string: "https://mirror.invalid/x")!, transport: mirror)
         XCTAssertEqual(build, "22A1")
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("Image.dmg").path))
         mirror.files = [:]  // a verified copy is not downloaded again
         let again = try await DeveloperDiskImage.ensure(in: dir, from: URL(string: "https://mirror.invalid/x")!, transport: mirror)
         XCTAssertEqual(again, "22A1")
-        try? FileManager.default.removeItem(at: dir)
     }
 
     /// Issue 124: iOS before 26.4 has no cryptex install, so it takes the personalized image.
@@ -2332,7 +2354,7 @@ final class DDITests: XCTestCase {
         mirror.files["BuildManifest.plist"] = try PropertyListSerialization.data(fromPropertyList: manifest, format: .xml, options: 0)
         mirror.files["Image.dmg"] = Data("image".utf8)
         mirror.files["Image.dmg.trustcache"] = Data("trust".utf8)
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ddi-\(UUID().uuidString)")
+        let dir = temporaryImageDirectory()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data("old".utf8).write(to: dir.appendingPathComponent("Image.dmg.cryptex_info"))
         let build = try await DeveloperDiskImage.ensure(in: dir, kind: .personalized, from: URL(string: "https://mirror.invalid/x")!, transport: mirror)
@@ -2344,7 +2366,6 @@ final class DDITests: XCTestCase {
         // A changed image matches no identity.
         try Data("tampered".utf8).write(to: dir.appendingPathComponent("Image.dmg"))
         XCTAssertThrowsError(try DeveloperDiskImage.verify(dir, kind: .personalized))
-        try? FileManager.default.removeItem(at: dir)
         #endif
     }
 
