@@ -2134,6 +2134,23 @@ final class MCPTests: XCTestCase {
 }
 
 final class RelayTests: XCTestCase {
+    func testConcurrentConnectionsKeepTheirOwnDestination() async throws {
+        let factory = FakeSockets()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<128 {
+                group.addTask {
+                    let url = testRelay.phoneURL.appendingPathComponent(String(index))
+                    let connection = try await factory.connect(to: url)
+                    let socket = try XCTUnwrap(connection as? FakeSocket)
+                    let published = try XCTUnwrap(factory.sockets.value.first { $0 === socket })
+                    XCTAssertEqual(published.destination, url)
+                }
+            }
+            try await group.waitForAll()
+        }
+        XCTAssertEqual(factory.sockets.value.count, 128)
+    }
+
     func testHandshakeRequestsAndKeepalive() async throws {
         let (core, _, _) = makeCore { $0.relayAppVersion = "0.4.2 (1505)" }
         let sockets = FakeSockets()
@@ -2142,9 +2159,9 @@ final class RelayTests: XCTestCase {
         core.start(relay: testRelay, socketFactory: sockets)
         core.relay?.pingEvery = 0.1
         do { let ok = await eventually { !sockets.sockets.value.isEmpty }; XCTAssertTrue(ok) }
-        let socket = sockets.sockets.value[0]
+        let socket = try XCTUnwrap(sockets.sockets.value.first)
         let label = base32(FakeKey().publicKey)
-        XCTAssertEqual(sockets.urls.value[0].absoluteString, "wss://relay.example.com/v1/\(label)/connect")
+        XCTAssertEqual(socket.destination?.absoluteString, "wss://relay.example.com/v1/\(label)/connect")
 
         let nonce = Data(repeating: 7, count: 32)
         socket.push((["t": "challenge", "nonce": .string(nonce.base64EncodedString())] as JSON).serialized())
