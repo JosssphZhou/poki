@@ -2226,6 +2226,35 @@ final class RelayTests: XCTestCase {
         core.stop()
     }
 
+    func testTheRelayEndsWithTheNewestAccessListWhenAnEarlierUpdateIsSlow() async throws {
+        let (core, _, host) = makeCore()
+        let sockets = FakeSockets()
+        core.start(relay: testRelay, socketFactory: sockets)
+        do { let ok = await eventually { !sockets.sockets.value.isEmpty }; XCTAssertTrue(ok) }
+        let socket = sockets.sockets.value[0]
+        socket.push((["t": "challenge", "nonce": .string(Data(repeating: 7, count: 32).base64EncodedString())] as JSON).serialized())
+        do { let ok = await eventually { !socket.sent.isEmpty }; XCTAssertTrue(ok) }
+        socket.push((["t": "ready", "max_body": 4_194_304] as JSON).serialized())
+        do { let ok = await eventually { core.relay?.stateDescription.hasPrefix("ready") == true }; XCTAssertTrue(ok) }
+        let updates = LockedBox(0)
+        socket.beforeSend.update {
+            $0 = { text in
+                guard text.contains("\"t\":\"access\"") else { return }
+                let first = updates.update { count in count += 1; return count == 1 }
+                if first { try? await Task.sleep(nanoseconds: 300_000_000) }
+            }
+        }
+        host.access.update { $0 = ["abc123", "revoked"] }
+        core.accessChanged()
+        do { let ok = await eventually { updates.value == 1 }; XCTAssertTrue(ok) }
+        host.access.update { $0 = ["abc123", "added"] }
+        core.accessChanged()
+        func lists() throws -> [JSON] { try socket.sent.map { try JSON.parse($0) }.filter { $0["t"] == "access" } }
+        do { let ok = await eventually { (try? lists().count) == 2 }; XCTAssertTrue(ok) }
+        XCTAssertEqual(try lists().last?["access"], ["abc123", "added"])
+        core.stop()
+    }
+
     func testTheRelayIsDialedAgainAfterADrop() async {
         let (core, _, _) = makeCore()
         let sockets = FakeSockets()
