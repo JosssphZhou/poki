@@ -1045,7 +1045,7 @@ final class ChatModel {
         offeredMemories = context.notes
         // Connectors: the accounts used automatically and those the message mentions with @.
         let mentioned = ConnectorTools.mentioned(in: prepared.message)
-        await ConnectorTools.prepare(mentioned)
+        await ConnectorTools.prepare(mentioned, inSplitView: splitSession != nil)
         loop.connectorTools = splitSession != nil ? [] : ConnectorTools.tools(mentioned: mentioned) { [weak self] connector, summary, always in
             await self?.app.clearConnectorStep(connector: connector, summary: summary, always: always) ?? false
         }

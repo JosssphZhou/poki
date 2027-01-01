@@ -196,6 +196,7 @@ enum ConnectorTools {
     @discardableResult
     static func prepare(
         _ mentioned: Mentioned,
+        inSplitView: Bool = false,
         store: MCPConnectors = .shared,
         authorize: @escaping @MainActor (MCPConnectorAccount, MCPConnector) async throws -> Void = { account, connector in
             try await MCPSignIn.signIn(account, connector: connector)
@@ -212,6 +213,8 @@ enum ConnectorTools {
         },
         timeout: Duration = .seconds(6)
     ) async -> PreparationOutcome {
+        // Split View offers no connector tools, including those of automatic accounts.
+        guard !inSplitView else { return PreparationOutcome() }
         var outcome = PreparationOutcome()
         var accounts = mentioned.accounts
 
