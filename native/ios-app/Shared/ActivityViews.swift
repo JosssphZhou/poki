@@ -14,6 +14,7 @@
 // See THIRD_PARTY_NOTICES.md.
 import ActivityKit
 import AppIntents
+import CryptoKit
 import SwiftUI
 import WidgetKit
 
@@ -815,10 +816,17 @@ enum AppIconFile {
     /// The app's own previews draw icons from this when there is no file (the widget never sets it).
     @MainActor static var preview: ((String) -> UIImage?)?
 
-    static func url(_ app: String) -> URL? {
+    static func url(_ app: String, container: URL? = SharedContainer.url) -> URL? {
         let key = KnownApps.find(app)?.id ?? app.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = key.lowercased().utf8.prefix(64).map { String(format: "%02x", $0) }.joined()
-        return SharedContainer.url?.appendingPathComponent("app-icons", isDirectory: true).appendingPathComponent(name + ".png")
+        let bytes = key.lowercased().utf8
+        // Legacy 64-byte names may contain any longer app's icon with that prefix.
+        let name: String
+        if bytes.count < 64 {
+            name = bytes.map { String(format: "%02x", $0) }.joined()
+        } else {
+            name = "sha256-" + SHA256.hash(data: Data(bytes)).map { String(format: "%02x", $0) }.joined()
+        }
+        return container?.appendingPathComponent("app-icons", isDirectory: true).appendingPathComponent(name + ".png")
     }
 
     @MainActor static func image(_ app: String) -> UIImage? {

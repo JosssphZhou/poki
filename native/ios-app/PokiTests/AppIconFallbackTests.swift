@@ -7,6 +7,21 @@ import XCTest
 /// showed its pill with the placeholder.
 @MainActor
 final class AppIconFallbackTests: XCTestCase {
+    func testActivityIconsUseTheEntireAppIdentity() throws {
+        let root = FileManager.default.temporaryDirectory
+        func file(_ app: String) throws -> String {
+            try XCTUnwrap(AppIconFile.url(app, container: root)).lastPathComponent
+        }
+        let prefix = "com." + String(repeating: "a", count: 60)
+        XCTAssertNotEqual(try file(prefix + ".one"), try file(prefix + ".two"))
+        XCTAssertNotEqual(try file(prefix), try file(prefix + ".one"))
+        // Old 64-byte keys may already hold an icon from a longer identifier.
+        XCTAssertNotEqual(try file(prefix), prefix.utf8.map { String(format: "%02x", $0) }.joined() + ".png")
+        XCTAssertEqual(try file(" AB "), "6162.png")
+        XCTAssertEqual(try file("WeChat"), try file("com.tencent.xin"))
+        XCTAssertLessThan(try file(String(repeating: "应用", count: 200)).utf8.count, 255)
+    }
+
     private func picture(_ color: UIColor?) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.opaque = false
