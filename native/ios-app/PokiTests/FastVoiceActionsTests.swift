@@ -248,6 +248,53 @@ final class FastVoiceActionsTests: XCTestCase {
     }
 
     @MainActor
+    private final class InputGate {
+        private let entered = XCTestExpectation(description: "Input is in flight")
+        private var pending: CheckedContinuation<PokiCore.ToolAnswer, Never>?
+        private var closed = false
+
+        func hold() async -> PokiCore.ToolAnswer {
+            guard !closed, pending == nil else {
+                return PokiCore.ToolAnswer(text: "Input gate closed", jpeg: nil, isError: true)
+            }
+            return await withCheckedContinuation {
+                pending = $0
+                entered.fulfill()
+            }
+        }
+
+        func wait(timeout: TimeInterval = 3) async -> Bool {
+            let result = await XCTWaiter.fulfillment(of: [entered], timeout: timeout)
+            if result == .completed { return true }
+            // An input can arrive between the timeout and our return to the main actor.
+            resume(PokiCore.ToolAnswer(text: "Input timed out", jpeg: nil, isError: true))
+            return false
+        }
+
+        func resume(_ answer: PokiCore.ToolAnswer) {
+            closed = true
+            pending?.resume(returning: answer)
+            pending = nil
+        }
+    }
+
+    @MainActor
+    func testMissingVoiceInputTimesOutAndRejectsLateCalls() async {
+        let gate = InputGate()
+        let entered = await gate.wait(timeout: 0.01)
+        XCTAssertFalse(entered)
+        let rejected = expectation(description: "Late input returns without suspension")
+        let late = Task {
+            let answer = await gate.hold()
+            XCTAssertTrue(answer.isError)
+            rejected.fulfill()
+        }
+        await fulfillment(of: [rejected], timeout: 1)
+        gate.resume(PokiCore.ToolAnswer(text: "Cleanup", jpeg: nil, isError: true))
+        await late.value
+    }
+
+    @MainActor
     func testReentryAndCancelInvalidatePriorRunAndPropagatePhoneOperationCancellation() async {
         let stubSelection = FastVoiceModelSelection(
             provider: .openai,
@@ -258,7 +305,7 @@ final class FastVoiceActionsTests: XCTestCase {
 
         // Part 1: A newer run supersedes an earlier run waiting on approval/tool and cancels its PhoneOperationCancellation.
         var firstOpCancellation: PhoneOperationCancellation?
-        var firstToolGate: CheckedContinuation<PokiCore.ToolAnswer, Never>?
+        let firstToolGate = InputGate()
         var doArgs: [String] = []
 
         let reentryActions = FastVoiceActions(
@@ -269,9 +316,7 @@ final class FastVoiceActionsTests: XCTestCase {
                 doArgs.append(args)
                 if args.contains("10") {
                     firstOpCancellation = PhoneOperationCancellation.current
-                    return await withCheckedContinuation { continuation in
-                        firstToolGate = continuation
-                    }
+                    return await firstToolGate.hold()
                 }
                 return PokiCore.ToolAnswer(text: "did: ok", jpeg: nil, isError: false)
             },
@@ -289,8 +334,9 @@ final class FastVoiceActionsTests: XCTestCase {
         let firstRunTask = Task { @MainActor in
             await reentryActions.run("点第一个按钮") { _ in }
         }
-        while firstToolGate == nil {
-            await Task.yield()
+        guard await firstToolGate.wait() else {
+            firstRunTask.cancel()
+            return XCTFail("Expected an in-flight input")
         }
         XCTAssertEqual(firstOpCancellation?.isCancelled, false)
 
@@ -300,14 +346,14 @@ final class FastVoiceActionsTests: XCTestCase {
         XCTAssertEqual(firstOpCancellation?.isCancelled, true, "Superseding run must cancel the earlier run's PhoneOperationCancellation")
 
         // Resume the first run's suspended tool: it must return .cancelled without running `tap 11`.
-        firstToolGate?.resume(returning: PokiCore.ToolAnswer(text: "did: late", jpeg: nil, isError: false))
+        firstToolGate.resume(PokiCore.ToolAnswer(text: "did: late", jpeg: nil, isError: false))
         let firstOutcome = await firstRunTask.value
         XCTAssertEqual(firstOutcome, .cancelled)
         XCTAssertFalse(doArgs.contains { $0.contains("11") }, "Superseded run must never execute remaining lines")
 
         // Part 2: Explicit cancel() signals PhoneOperationCancellation immediately for a pending approval wait.
         var pendingOpCancel: PhoneOperationCancellation?
-        var cancelWaitGate: CheckedContinuation<PokiCore.ToolAnswer, Never>?
+        let cancelWaitGate = InputGate()
         var externalCancelCount = 0
         var postCancelDoArgs: [String] = []
 
@@ -319,9 +365,7 @@ final class FastVoiceActionsTests: XCTestCase {
                 postCancelDoArgs.append(args)
                 if args.contains("20") {
                     pendingOpCancel = PhoneOperationCancellation.current
-                    return await withCheckedContinuation { continuation in
-                        cancelWaitGate = continuation
-                    }
+                    return await cancelWaitGate.hold()
                 }
                 return PokiCore.ToolAnswer(text: "did: ok", jpeg: nil, isError: false)
             },
@@ -340,15 +384,16 @@ final class FastVoiceActionsTests: XCTestCase {
         let pendingTask = Task { @MainActor in
             await cancelActions.run("发消息") { _ in }
         }
-        while cancelWaitGate == nil {
-            await Task.yield()
+        guard await cancelWaitGate.wait() else {
+            pendingTask.cancel()
+            return XCTFail("Expected an in-flight input")
         }
 
         cancelActions.cancel()
         XCTAssertEqual(pendingOpCancel?.isCancelled, true, "cancel() must flip PhoneOperationCancellation so PokiCore stops after approval wait")
         XCTAssertEqual(externalCancelCount, 1)
 
-        cancelWaitGate?.resume(returning: PokiCore.ToolAnswer(text: "cancelled: caller stopped", jpeg: nil, isError: true))
+        cancelWaitGate.resume(PokiCore.ToolAnswer(text: "cancelled: caller stopped", jpeg: nil, isError: true))
         let cancelOutcome = await pendingTask.value
         XCTAssertEqual(cancelOutcome, .cancelled)
         XCTAssertFalse(postCancelDoArgs.contains { $0.contains("21") })
@@ -1427,7 +1472,7 @@ final class FastVoiceActionsTests: XCTestCase {
         let before = "app: Example\n 2 TextView \"\" [20,420,260,40]\n 3 Button \"Send\" [300,420,70,40]"
         let typed = before.replacingOccurrences(of: "\"\"", with: "\"Sample\"")
         for waitForSend in [false, true] {
-            var held: CheckedContinuation<PokiCore.ToolAnswer, Never>?
+            let held = InputGate()
             var calls: [JSON] = []
             var modelCalls = 0
             let actions = FastVoiceActions(
@@ -1438,7 +1483,7 @@ final class FastVoiceActionsTests: XCTestCase {
                         }
                         calls.append(action)
                         if waitForSend ? action["tap"] != nil : action["type"] != nil {
-                            return await withCheckedContinuation { held = $0 }
+                            return await held.hold()
                         }
                         if action["type"] != nil {
                             return PokiCore.ToolAnswer(text: typed, jpeg: nil, isError: false, readApp: "com.example",
@@ -1458,11 +1503,10 @@ final class FastVoiceActionsTests: XCTestCase {
                 }
             )
             let first = Task { await actions.run("Send Sample") { _ in } }
-            for _ in 0..<1000 where held == nil { await Task.yield() }
-            guard let held else { first.cancel(); return XCTFail("Expected an in-flight input") }
+            guard await held.wait() else { first.cancel(); return XCTFail("Expected an in-flight input") }
             let next = await actions.run("回到主屏幕") { _ in }
-            held.resume(returning: PokiCore.ToolAnswer(text: typed, jpeg: nil, isError: false, readApp: "com.example",
-                                                      actionFinishedAt: Date(), actionFinishedUptime: 2))
+            held.resume(PokiCore.ToolAnswer(text: typed, jpeg: nil, isError: false, readApp: "com.example",
+                                           actionFinishedAt: Date(), actionFinishedUptime: 2))
             let result = await first.value
             XCTAssertEqual(result, .cancelled)
             XCTAssertEqual(next, .completed)
