@@ -18,6 +18,7 @@ capturing:
 import argparse
 from contextlib import contextmanager
 import json
+import math
 import os
 import plistlib
 import re
@@ -1155,6 +1156,13 @@ def save_row(conn: sqlite3.Connection, row: dict):
     conn.commit()
 
 
+def step_limit(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError("expected a finite non-negative step limit")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Measure Poki iOS step latency and prompt breakdown on a fresh ephemeral simulator."
@@ -1169,7 +1177,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True, help="Output directory")
     p.add_argument("--max-wire-bytes", type=int, default=None, help="Optional gate for bisect/CI")
     p.add_argument("--max-tokens", type=int, default=None, help="Optional median token gate for bisect/CI")
-    p.add_argument("--max-step-ms", type=float, default=None, help="Optional gate for bisect/CI")
+    p.add_argument("--max-step-ms", type=step_limit, default=None, help="Optional gate for bisect/CI")
     p.add_argument("--forbid-false-scroll", action="store_true", help="Fail if false_scroll rejects finish_task")
     return p
 
