@@ -76,6 +76,7 @@ final class FastVoiceActionsTests: XCTestCase {
         await actions.prewarm("点击确认按钮")
 
         XCTAssertEqual(recordedCalls.count, 1)
+        guard recordedCalls.count == 1 else { return }
         XCTAssertEqual(recordedCalls[0].0, "look")
         XCTAssertTrue(recordedCalls[0].1.contains(#""light":false"#))
 
@@ -160,6 +161,7 @@ final class FastVoiceActionsTests: XCTestCase {
             .stateChanged(isTyping: true),
             .inputCommitted(isTyping: true, completedAtUptime: 1),
         ])
+        guard dispatchedTools.count == 4 else { return XCTFail("Expected a look and three actions") }
         XCTAssertTrue(dispatchedTools[1].1.contains(#""light":false"#))
         XCTAssertFalse(dispatchedTools.contains { $0.1.contains("99") })
         XCTAssertEqual(capturedCancel?.isCancelled, true)
@@ -550,6 +552,7 @@ final class FastVoiceActionsTests: XCTestCase {
         let outcome = await actions.run("点击正确按钮") { _ in }
         XCTAssertEqual(outcome, .completed)
         XCTAssertEqual(doCalls.count, 1)
+        guard doCalls.count == 1 else { return }
         XCTAssertTrue(doCalls[0].contains("12"), "Truncated trailing fragment `tap 1` must never be flushed and executed")
     }
 
@@ -807,6 +810,7 @@ final class FastVoiceActionsTests: XCTestCase {
         let fastOutcome = await fastActions.run("打开计算器，") { fastEvents.append($0) }
         XCTAssertEqual(fastOutcome, .completed)
         XCTAssertEqual(fastArgs.count, 1)
+        guard fastArgs.count == 1 else { return }
         XCTAssertEqual(try? JSON.parse(fastArgs[0])["fast_voice_dispatch_only"]?.bool, true)
         XCTAssertTrue(fastArgs[0].contains(#""bundle":"com.apple.calculator""#), fastArgs[0])
         XCTAssertEqual(fastEvents, [
@@ -884,6 +888,7 @@ final class FastVoiceActionsTests: XCTestCase {
         let modelOutcome = await modelLaunchActions.run("帮我算一下5乘5") { _ in }
         XCTAssertEqual(modelOutcome, .completed)
         XCTAssertEqual(normalizedDoArgs.count, 1)
+        guard normalizedDoArgs.count == 1 else { return }
         XCTAssertEqual(modelLaunchTurns, 1)
         XCTAssertTrue(normalizedDoArgs[0].contains(#""bundle":"com.apple.calculator""#), normalizedDoArgs[0])
 
@@ -1267,6 +1272,7 @@ final class FastVoiceActionsTests: XCTestCase {
         let outcome = await actions.run("点页面中间按钮") { _ in }
         XCTAssertEqual(outcome, .completed)
         XCTAssertEqual(lookArgs.count, 1, "Image-capable models request the concurrent lightweight picture on the first look without an extra round-trip")
+        guard lookArgs.count == 1 else { return }
         XCTAssertTrue(lookArgs[0].contains(#""picture":true"#))
         XCTAssertTrue(sawImageBlock, "Concurrent picture must be attached to the model turn")
     }
@@ -1635,6 +1641,7 @@ final class FastVoiceActionsTests: XCTestCase {
         let tapTypeOutcome = await tapTypeActions.run("发你好") { _ in }
         XCTAssertEqual(tapTypeOutcome, .completed)
         XCTAssertEqual(tapTypeDoArgs.count, 4, "Keyboard pop-up and typing screen_changed must not block wait, type, or key return: \(tapTypeDoArgs)")
+        guard tapTypeDoArgs.count == 4 else { return }
         XCTAssertTrue(tapTypeDoArgs[2].contains(#""type":"你好""#), tapTypeDoArgs[2])
         XCTAssertTrue(tapTypeDoArgs[3].contains(#""key":"return""#), tapTypeDoArgs[3])
         XCTAssertFalse(tapTypeDecisions.contains { $0.contains("reason=screen_changed") }, "Normal keyboard/typing updates must never log screen_changed refusal: \(tapTypeDecisions)")
@@ -1709,6 +1716,7 @@ final class FastVoiceActionsTests: XCTestCase {
         XCTAssertEqual(voiceOutcome, .completed)
         XCTAssertEqual(voiceTurns, 2)
         XCTAssertEqual(voiceDoArgs.count, 4)
+        guard voiceDoArgs.count == 4 else { return }
         XCTAssertTrue(voiceDoArgs[2].contains(#""type":"你好""#), voiceDoArgs[2])
         XCTAssertTrue(voiceDoArgs[3].contains(#""key":"return""#), voiceDoArgs[3])
 
@@ -1798,6 +1806,7 @@ final class FastVoiceActionsTests: XCTestCase {
         let labelChangeOutcome = await labelChangeActions.run("继续发消息") { _ in }
         XCTAssertEqual(labelChangeOutcome, .completed)
         XCTAssertEqual(labelChangeDoArgs.count, 3)
+        guard labelChangeDoArgs.count == 3 else { return }
         XCTAssertTrue(labelChangeDoArgs.contains { $0.contains(#""key":"return""#) })
         XCTAssertTrue(labelChangeDoArgs[1].contains(#""type":"继续""#), labelChangeDoArgs[1])
     }
