@@ -557,6 +557,27 @@ fn status_is_true_only_for_a_200() {
     });
 }
 
+#[tokio::test]
+async fn runner_status_handles_split_and_incomplete_responses() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for tail in ["0 OK\r\n\r\n", "0", "00 Invalid\r\n\r\n", "1 Created\r\n\r\n"] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 256];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            stream.write_all(b"HTTP/1.1 20").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let _ = stream.write_all(tail.as_bytes()).await;
+        }
+    });
+    for expected in [true, false, false, false] {
+        assert_eq!(launch::status(address, Duration::from_secs(2)).await, expected);
+    }
+    server.await.unwrap();
+}
+
 #[test]
 fn pairing_advertises_what_bonjour_needs() {
     let events = Arc::new(Mutex::new(Vec::new()));
