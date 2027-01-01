@@ -394,6 +394,42 @@ final class MentionSearchTests: XCTestCase {
         }
     }
 
+    func testEmailDomainsStayPlainWhileTyping() {
+        let saved = ConnectorCapsules.current
+        defer { ConnectorCapsules.set(saved) }
+        ConnectorCapsules.set([AppCapsule(id: ConnectorCapsules.prefix + "notion", names: ["@Notion"])])
+        XCTAssertNil(MentionSearch.query(before: "person@Sla", pendingStart: nil))
+        XCTAssertNil(MentionSearch.query(before: "person@tao", pendingStart: 7))
+        XCTAssertNil(MentionSearch.query(before: "person@sub.Sla", pendingStart: nil))
+        let address = "📩 person+work@Notion.so, person@Slack.com, Slack@example.org"
+        XCTAssertEqual(CapsuleText.segments(address), [.text(address)])
+        XCTAssertEqual(MentionSearch.query(before: "ask @tao", pendingStart: 5)?.start, 4)
+        XCTAssertEqual(MentionSearch.query(before: "person@Slack.com Sla", pendingStart: nil)?.text, "Sla")
+        XCTAssertTrue(CapsuleText.segments("ask @Notion").contains {
+            if case .app(let app, "@Notion") = $0 { return app.isConnector }
+            return false
+        })
+    }
+
+    func testEmailAccountSelectionStaysOneConnectorCapsule() throws {
+        let saved = ConnectorCapsules.current
+        defer { ConnectorCapsules.set(saved) }
+        let account = AppCapsule(id: ConnectorCapsules.prefix + "docs", names: ["@Docs", "@person@example.com"])
+        ConnectorCapsules.set([account, AppCapsule(id: ConnectorCapsules.prefix + "short", names: ["@person"])])
+        let matches = MentionSearch.matches("pers", pending: false, explicit: true)
+        let handle = try XCTUnwrap(matches.first { $0.capsule == account }?.insert)
+        XCTAssertEqual(handle, "@person@example.com")
+        let prefix = "📩 person@example.com "
+        XCTAssertEqual(CapsuleText.segments(prefix + handle + " @Docs"),
+                       [.text(prefix), .app(account, handle), .text(" "), .app(account, "@Docs")])
+        XCTAssertEqual(CapsuleText.segments(handle + "."), [.app(account, handle), .text(".")])
+        for text in ["person@example.com", "@person@exa", "@person@example.com.au", "other@person@example.com"] {
+            XCTAssertEqual(CapsuleText.segments(text), [.text(text)])
+        }
+        XCTAssertNil(MentionSearch.query(before: "person@exa", pendingStart: 7))
+        XCTAssertEqual(MentionSearch.query(before: handle + " @Doc", pendingStart: nil)?.text, "Doc")
+    }
+
     func testConnectorCapsuleReadsBackAsWritten() {
         ConnectorCapsules.set([AppCapsule(id: ConnectorCapsules.prefix + "notion", names: ["@Notion"], symbol: "doc.text")])
         defer { ConnectorCapsules.set([]) }
@@ -407,6 +443,20 @@ final class MentionSearchTests: XCTestCase {
         CapsuleText.confirm("设置")
         defer { CapsuleText.forgetConfirmed() }
         XCTAssertTrue(CapsuleText.segments("我想看设置").contains { if case .app = $0 { true } else { false } })
+    }
+
+    func testExplicitEmailIdentitySelectsOnlyItsRegisteredAccount() throws {
+        let suite = "EmailMention-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let account = MCPConnectorAccount(id: UUID(), connector: "notion", label: "", identity: "person@example.com", automatic: false)
+        let other = MCPConnectorAccount(id: UUID(), connector: "notion", label: "Work", automatic: false)
+        defaults.set(try JSONEncoder().encode([account, other]), forKey: "connectors.accounts")
+        let store = MCPConnectors(defaults: defaults, publishCapsules: false)
+        XCTAssertEqual(ConnectorTools.mentioned(in: "Ask @person@example.com.", store: store).accounts, [account.id])
+        for text in ["person@example.com", "@person@exa", "@person@example.com.au", "https://host/@person@example.com"] {
+            XCTAssertTrue(ConnectorTools.mentioned(in: text, store: store).accounts.isEmpty, text)
+        }
     }
 
     func testNamedConnectorMentionDoesNotEnableOtherAccounts() throws {
