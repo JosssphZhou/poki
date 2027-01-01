@@ -93,8 +93,18 @@ enum SignerBridge {
             progress?(["kind": "step", "id": "release", "title": "Getting the newest Poki"])
             await Task.yield()
             await holdPrepare()
-            let reply = #"{"v":{"kind":"update","ipa":"/tmp/test.ipa","bundle_id":"test.poki","version":"9.0.0","build":"9999","tag":"test","team_name":"Test","team_is_free":true,"profile_expires_at":0,"prepared_at":0}}"#
+            let reply = #"{"v":{"kind":"update","ipa":"/tmp/test.ipa","bundle_id":"test.poki.update-finish","team_id":"FIXTURE","version":"9.0.0","build":"9999","tag":"test","team_name":"Test","team_is_free":true,"profile_expires_at":0,"prepared_at":0}}"#
             return Data(reply.utf8)
+        }
+        if request["op"] as? String == "status" {
+            let reply = #"{"v":{"signed_in":true,"needs_code":false,"team_id":"FIXTURE","keeps_password":false,"anisette":"","channel":"test","channels":[]}}"#
+            return Data(reply.utf8)
+        }
+        guard request["op"] as? String == "install",
+              request["bundle_id"] as? String == "test.poki.update-finish",
+              request["team_id"] as? String == "FIXTURE" else {
+            print("FAIL: expected an install for the fixture bundle and team")
+            Darwin.exit(1)
         }
         installProgress = progress
         progress?(["kind": "step", "id": "install"])
@@ -184,10 +194,15 @@ final class FakeCore {
 
 @main struct UpdateFinishRegression {
     @MainActor static func prepared() async -> SelfSigner {
-        let signer = SelfSigner()
+        let signer = SelfSigner(homeURL: Bundle.main.bundleURL.appendingPathComponent("FixtureHome"))
         signer.phone = { [:] }
         signer.isIdle = { true }
         await signer.prepare(kind: "update")
+        // A rejected preparation never reaches the held install callback.
+        guard signer.next?.kind == "update" else {
+            print("FAIL: update preparation did not produce a ready build: \(signer.lastError ?? "unknown")")
+            Darwin.exit(1)
+        }
         return signer
     }
 
@@ -246,7 +261,7 @@ final class FakeCore {
         let afterTimeout = await AppModel(signer: timedOut).phoneTool("look", arguments: "{}")
         check(afterTimeout.isError && afterTimeout.text == expected, "task after timeout receives restart instructions", actual: afterTimeout.text)
 
-        let downloading = SelfSigner()
+        let downloading = SelfSigner(homeURL: Bundle.main.bundleURL.appendingPathComponent("FixtureHome"))
         downloading.phone = { [:] }
         let prepare = Task { @MainActor in await downloading.prepare(kind: "update") }
         await withCheckedContinuation { SignerBridge.prepareHeld = $0 }
