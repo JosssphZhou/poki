@@ -99,6 +99,7 @@ final class SensesMemories: ObservableObject {
     private static let topicsEvery: TimeInterval = 12 * 3600
     private static let forgetFor: TimeInterval = 30 * 86_400
     private let file: URL
+    private let memoryStore: RoutineStore
     private let learning: @MainActor () -> Bool
     private let modelAvailable: @MainActor () -> Bool
     private let readSightings: (Date) async -> [SensesSighting]
@@ -108,6 +109,7 @@ final class SensesMemories: ObservableObject {
     init(
         file: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("History", isDirectory: true).appendingPathComponent("senses-memories.json"),
+        memoryStore: RoutineStore = .shared,
         learning: @escaping @MainActor () -> Bool = { SensesUse.shared.learning },
         modelAvailable: @escaping @MainActor () -> Bool = { SensesModel.available },
         readSightings: @escaping (Date) async -> [SensesSighting] = { await HistoryStore.shared.sightings(since: $0) },
@@ -120,6 +122,7 @@ final class SensesMemories: ObservableObject {
         self.readSightings = readSightings
         self.readTopics = readTopics
         self.ask = ask
+        self.memoryStore = memoryStore
         load()
     }
 
@@ -255,9 +258,11 @@ final class SensesMemories: ObservableObject {
     }
 
     /// The owner keeps one as their own note, which every agent then sees like their other notes.
-    func saveAsNote(_ memory: SensesMemory) {
-        _ = RoutineStore.shared.remember(memory.text, by: AppLocalization.text("Screen History"))
+    @discardableResult
+    func saveAsNote(_ memory: SensesMemory) -> Bool {
+        guard memoryStore.rememberOwnerNote(memory.text) != nil else { return false }
         forget(memory.id)
+        return true
     }
 
     /// Everything learned so far is forgotten, and what is kept now never counts again.
