@@ -82,6 +82,7 @@ struct InterruptScreen: View {
         }
         .task {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
             showing = true; state.set("interrupted")
         }
         .alert("Just a moment", isPresented: $showing) {
