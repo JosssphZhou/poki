@@ -88,7 +88,9 @@ struct RemoteAudioPlaybackTracker: Sendable {
     let audioLevelThreshold: Double
     let staleProgressGrace: TimeInterval
 
-    private var lastSample: RemoteAudioStatsSample?
+    // A level-only report advances callback ordering without replacing the media baseline.
+    private var lastReportTimestampUS: Double = 0
+    private var lastCounterSample: RemoteAudioStatsSample?
     private var lastProgressUptime: TimeInterval?
     private var lastAcceptedResult: RemoteSpeechSample = .quiet
 
@@ -101,7 +103,8 @@ struct RemoteAudioPlaybackTracker: Sendable {
     }
 
     mutating func reset() {
-        lastSample = nil
+        lastReportTimestampUS = 0
+        lastCounterSample = nil
         lastProgressUptime = nil
         lastAcceptedResult = .quiet
     }
@@ -113,10 +116,7 @@ struct RemoteAudioPlaybackTracker: Sendable {
             return .quiet
         }
 
-        if let previous = lastSample,
-           sample.reportTimestampUS > 0,
-           previous.reportTimestampUS > 0,
-           sample.reportTimestampUS < previous.reportTimestampUS {
+        if sample.reportTimestampUS > 0, sample.reportTimestampUS < lastReportTimestampUS {
             // Late / out-of-order statistics callback: keep prior non-fresh verdict instead of refreshing.
             switch lastAcceptedResult {
             case .active:
@@ -126,16 +126,16 @@ struct RemoteAudioPlaybackTracker: Sendable {
             }
         }
 
+        lastReportTimestampUS = sample.reportTimestampUS
         let aboveThreshold = sample.audioLevel > audioLevelThreshold
         guard sample.hasMediaCounters else {
-            lastSample = sample
             let verdict: RemoteSpeechSample = aboveThreshold ? .active(freshMedia: false) : .quiet
             lastAcceptedResult = verdict
             return verdict
         }
 
         let advanced: Bool
-        if let previous = lastSample {
+        if let previous = lastCounterSample {
             let packetsAdvanced = (sample.packetsReceived ?? 0) > (previous.packetsReceived ?? 0)
             let bytesAdvanced = (sample.bytesReceived ?? 0) > (previous.bytesReceived ?? 0)
             let samplesDelta = (sample.totalSamplesReceived ?? 0) >= (previous.totalSamplesReceived ?? 0)
@@ -160,7 +160,7 @@ struct RemoteAudioPlaybackTracker: Sendable {
             advanced = hasAnyMedia
         }
 
-        lastSample = sample
+        lastCounterSample = sample
         if advanced {
             lastProgressUptime = nowUptime
             let verdict: RemoteSpeechSample = aboveThreshold ? .active(freshMedia: true) : .quiet
