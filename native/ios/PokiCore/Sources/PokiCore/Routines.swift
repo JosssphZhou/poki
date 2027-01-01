@@ -1120,10 +1120,19 @@ public final class SkillStore: @unchecked Sendable {
                 if agent { r.locked = nil; if Self.isReserved(r.savedBy) { r.savedBy = by } }
                 if let i = f.skills.firstIndex(where: { $0.name.caseInsensitiveCompare(r.name) == .orderedSame }) {
                     // The owner locked ours: a newer copy from elsewhere does not replace it.
-                    if r.updated > f.skills[i].updated, !f.skills[i].isLocked { f.skills[i] = r; replaced += 1 } else { kept += 1 }
-                } else { f.skills.append(r); added += 1 }
+                    if r.updated > f.skills[i].updated, !f.skills[i].isLocked { f.skills[i] = r }
+                } else { f.skills.append(r) }
             }
             Self.trim(&f.skills, to: Self.maxSkills, keeping: \.isLocked)
+            // Count each retained skill once, after capacity trimming and duplicate merges.
+            for skill in f.skills {
+                if let old = current.skills.first(where: { $0.name.caseInsensitiveCompare(skill.name) == .orderedSame }) {
+                    if skill.updated > old.updated { replaced += 1 }
+                    else if incoming.skills.contains(where: { $0.name.caseInsensitiveCompare(skill.name) == .orderedSame }) { kept += 1 }
+                } else {
+                    added += 1
+                }
+            }
             for var n in incoming.notes where !f.notes.contains(where: { MemoryPage.sameArea($0.app, n.app) && normalizedText($0.text).caseInsensitiveCompare(n.text) == .orderedSame }) {
                 if agent { n.locked = nil; n.edited = nil; n.heard = nil; if Self.isReserved(n.by) { n.by = by } }
                 // Another note's id would make forgetting or undoing by id reach the wrong one.
