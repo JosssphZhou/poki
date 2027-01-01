@@ -694,11 +694,11 @@ def evaluate_run_result(task_name: str, turns: list, state: dict, probe_item: di
 
 def format_run_summary(rows: list[dict]) -> str:
     lines = []
-    groups: dict[tuple[str, str, str], list[dict]] = {}
+    groups: dict[tuple[str, str, str, str], list[dict]] = {}
     for r in rows:
-        groups.setdefault((r["profile"], r["task"], r["label"]), []).append(r)
+        groups.setdefault((r["profile"], r["task"], r["label"], r["commit_sha"]), []).append(r)
     lines.append("=== Summary (succeeded samples per group; failed samples listed separately) ===")
-    for (profile, task, label), grp in sorted(groups.items()):
+    for (profile, task, label, commit), grp in sorted(groups.items()):
         ok_rows = [r for r in grp if r["ok"]]
         fail_rows = [r for r in grp if not r["ok"]]
         if ok_rows:
@@ -711,7 +711,7 @@ def format_run_summary(rows: list[dict]) -> str:
         else:
             iv = wb = tk = "n/a"
         lines.append(
-            f"  [{profile}] {task:10s} {label:10s} ok={len(ok_rows)}/{len(grp)} failed={len(fail_rows)} "
+            f"  [{profile}] {task:10s} {label:10s} {commit} ok={len(ok_rows)}/{len(grp)} failed={len(fail_rows)} "
             f"step_p50={iv} wire_p50={wb} tok_p50={tk}"
         )
     failed_all = [r for r in rows if not r["ok"]]
