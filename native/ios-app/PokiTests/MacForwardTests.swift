@@ -49,6 +49,22 @@ private final class MacForwardOpenAIStub: URLProtocol {
 
 @MainActor
 final class MacForwardTests: XCTestCase {
+    func testFailedSendReleasesMacForwardTransport() async {
+        weak var released: URLSessionMacForwardTransport?
+        do {
+            let transport = URLSessionMacForwardTransport()
+            released = transport
+            let request = URLRequest(url: URL(string: "poki-unsupported://offline")!)
+            do {
+                _ = try await transport.send(request)
+                XCTFail("Unsupported scheme unexpectedly succeeded")
+            } catch {
+                XCTAssertEqual((error as? URLError)?.code, .unsupportedURL)
+            }
+        }
+        XCTAssertNil(released)
+    }
+
     private var isolated: IsolatedTestStorage!
 
     override func setUpWithError() throws {
