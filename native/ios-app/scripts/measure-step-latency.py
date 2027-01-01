@@ -684,6 +684,12 @@ def evaluate_run_result(task_name: str, turns: list, state: dict, probe_item: di
         if not state.get("saw_photos_after_swipe"):
             return "photos library never confirmed after swipe"
     if isinstance(probe_item, dict):
+        if probe_item.get("running") is True:
+            return "chat probe ended while the task was still running"
+        if probe_item.get("problems"):
+            return "chat probe reported problems"
+        if any(isinstance(call, dict) and call.get("ok") is False for call in probe_item.get("calls") or []):
+            return "chat probe reported a failed tool call"
         if probe_item.get("ok") is False:
             return f"probe reported failure: {probe_item.get('error') or probe_item.get('text') or 'ok=false'}"
         text = str(probe_item.get("text") or "")

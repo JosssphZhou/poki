@@ -151,6 +151,16 @@ class MeasureStepLatencyIsolationTests(unittest.TestCase):
         )
         self.assertIsNotNone(err, "Run that never reached About page must be marked failed")
 
+    def test_latency_chat_probe_outcome(self):
+        state = {"finish_task_ok": True, "saw_example": True}
+        for probe in ({"running": True}, {"problems": ["private detail"]}, {"calls": [{"ok": False}]}):
+            error = MOD.evaluate_run_result("web", [{}] * 5, state, probe)
+            self.assertTrue(error)
+            self.assertNotIn("private detail", error)
+        self.assertIsNone(MOD.evaluate_run_result("web", [{}] * 5, state, {
+            "running": False, "problems": [], "calls": [{"ok": True}],
+        }))
+
     def test_tool_error_or_rejected_finish_task_is_marked_failed(self):
         about_screen = (
             'app: 设置   read: 2026-11-21T17:07:41Z (320 ms)\n'
