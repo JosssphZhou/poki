@@ -52,6 +52,7 @@ final class ModelShortNameTests: XCTestCase {
             )
             .frame(width: 393, height: 180)
             .environment(app)
+            .environment(\.locale, AppLocalization.locale)
         )
 
         let uniqueCases: [(ModelProvider, String, String)] = [
@@ -135,6 +136,7 @@ final class ModelShortNameTests: XCTestCase {
             )
             .frame(width: 393, height: 180)
             .environment(app)
+            .environment(\.locale, AppLocalization.locale)
         )
 
         // Direct OpenAI, OpenRouter, and ChatGPT all offer "6.2 Sol": closed pill and VoiceOver distinguish every account.
@@ -182,6 +184,7 @@ final class ModelShortNameTests: XCTestCase {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .environment(app)
+            .environment(\.locale, AppLocalization.locale)
         )
         TestWindowHost.settle { self.modelMenu(in: menuWindow)?.subtitle == "6.2 Sol (OpenRouter)" }
         XCTAssertEqual(modelMenu(in: menuWindow)?.subtitle, "6.2 Sol (OpenRouter)")
@@ -204,7 +207,7 @@ final class ModelShortNameTests: XCTestCase {
         try withLiveModelSnapshot {
             try configureChatGPT(in: .live)
             try ModelKeys.save("sk-live-openai", for: .openai)
-            let window = try host.show(NavigationStack { ModelSettingsView() })
+            let window = try host.show(NavigationStack { ModelSettingsView() }.environment(\.locale, AppLocalization.locale))
             for (provider, model, expected) in [
                 (ModelProvider.openai, "gpt-6.1-terra", "6.1 Terra (OpenAI)"),
                 (.chatgpt, "gpt-6.1-terra", "6.1 Terra (ChatGPT)"),
@@ -257,6 +260,7 @@ final class ModelShortNameTests: XCTestCase {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .environment(app)
+            .environment(\.locale, AppLocalization.locale)
         )
 
         TestWindowHost.settle { self.modelMenu(in: window) != nil }
@@ -271,7 +275,7 @@ final class ModelShortNameTests: XCTestCase {
         XCTAssertEqual(groups["OpenAI"]?.map(\.title), ["6.1 Terra", "6.2 Sol", "6.2 Astra", "6.1 Sol", "6.3-mini"])
         XCTAssertEqual(groups["Anthropic"]?.map(\.title), ["Haiku 5.5", "Sonnet 5.5", "Opus 5.5"])
         XCTAssertEqual(groups["DeepSeek"]?.map(\.title), ["V4.1 Flash", "V4 Pro (no screenshots)"])
-        XCTAssertEqual(groups["Gemini"]?.map(\.title), ["3.8 Flash", "4 Argon"])
+        XCTAssertEqual(groups["Gemini"]?.map(\.title), ["4 Hydrogen", "4 Carbon", "3.8 Flash", "4 Argon"])
         XCTAssertEqual(groups["OpenRouter"]?.map(\.title), ["3.8 Flash", "Sonnet 5.5", "Opus 5.5", "6.2 Sol", "6.2 Astra", "6.1 Sol"])
         XCTAssertEqual(groups["Office"]?.map(\.title), ["shared-model"])
         XCTAssertEqual(groups["Home"]?.map(\.title), ["shared-model"])
@@ -304,7 +308,7 @@ final class ModelShortNameTests: XCTestCase {
         XCTAssertEqual(ModelKeys.selectedProvider(in: store), .custom)
         XCTAssertEqual(ModelKeys.selectedModel(in: store), CustomProviders.choiceID(workbuddy.id, "workbuddy/deepseek-v4.1-flash"))
 
-        // Multi-language consistency: zh-Hans, zh-Hant, en, and Japanese fallback (ja -> en).
+        // UI transitions use explicit bundled languages; fallback is tested with supplied system preferences.
         AppLocalization.shared.preference = "zh-Hans"
         ModelKeys.saved += 1
         TestWindowHost.settle {
@@ -325,7 +329,7 @@ final class ModelShortNameTests: XCTestCase {
             AppLocalization.resolve("system", supported: ["en", "zh-Hans", "zh-Hant"], preferred: ["ja-JP"]),
             "en"
         )
-        AppLocalization.shared.preference = "ja"
+        AppLocalization.shared.preference = "en"
         ModelKeys.saved += 1
         TestWindowHost.settle {
             self.groupActionTitles(in: window, group: "DeepSeek") == ["V4.1 Flash", "V4 Pro (no screenshots)"]
@@ -496,6 +500,7 @@ final class ModelShortNameTests: XCTestCase {
                 openModelSetup: {}
             )
             .environment(app)
+            .environment(\.locale, AppLocalization.locale)
         )
         TestWindowHost.settle {
             TestAccessibility.label(identifier: "composer.model.chatgpt.gpt-6.1-terra", in: sheetWindow) != nil
@@ -571,7 +576,8 @@ final class ModelShortNameTests: XCTestCase {
             XCTAssertEqual(decisionGroups["OpenAI"], ["6 Luna", "6.1 Terra"])
 
             let voiceGroups = Dictionary(uniqueKeysWithValues: ModelPicks.groups(.voice).map { ($0.name, $0.items.map(\.name)) })
-            XCTAssertEqual(voiceGroups["OpenAI"], ["GPT-Live 1.1"])
+            let defaultVoice = try XCTUnwrap(ModelCatalog.voiceChoices(for: .openai).first { $0.id == ModelCatalog.voiceDefault })
+            XCTAssertEqual(voiceGroups["OpenAI"], [defaultVoice.name])
 
             ModelPicks.pick(.account(.custom, liveCustomID), for: .chat)
             XCTAssertEqual(ProviderUseValue.text(.chat, for: .custom(liveWorkbuddy.id)), "v4.1-flash")
@@ -642,6 +648,13 @@ final class ModelShortNameTests: XCTestCase {
             XCTAssertTrue(accountsTexts.contains { $0.contains("6.1 Terra") }, "Expected short name on Setup Accounts row, got: \(accountsTexts)")
             XCTAssertFalse(accountsTexts.contains { $0.contains("ChatGPT GPT-") }, "Provider prefix must not appear on Setup Accounts row, got: \(accountsTexts)")
         }
+    }
+
+    func testUnsupportedPreferenceUsesTheSuppliedSystemLanguages() {
+        let supported = ["en", "zh-Hans", "zh-Hant"]
+        XCTAssertEqual(AppLocalization.resolve("ja", supported: supported, preferred: ["ja-JP"]), "en")
+        XCTAssertEqual(AppLocalization.resolve("ja", supported: supported, preferred: ["zh-Hans"]), "zh-Hans")
+        XCTAssertEqual(AppLocalization.resolve("ja", supported: supported, preferred: ["zh-Hant"]), "zh-Hant")
     }
 
     func testShortDisplayNameEdgeCasesAndMultiCustomSelection() throws {
