@@ -3,6 +3,14 @@ import XCTest
 
 @MainActor
 final class HistoryAppNameLookupTests: XCTestCase {
+    func testShortcutPlaceholderSkipsStoreLookup() async {
+        let loaded = await HistoryAppNames.load(ScreenHistoryOCR.unknownApp) { _ in
+            XCTFail("The shortcut placeholder already has a local name")
+            throw URLError(.unsupportedURL)
+        }
+        XCTAssertFalse(loaded)
+    }
+
     private func checkRetry(after status: Int?) async {
         let id = "dev.poki.lookup." + UUID().uuidString.lowercased()
         defer {
