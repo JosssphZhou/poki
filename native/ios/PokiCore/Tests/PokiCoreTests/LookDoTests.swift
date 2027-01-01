@@ -728,7 +728,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertTrue(picture.text.contains("screen_changed: true (only the picture changed"), picture.text)
     }
 
-    #if canImport(CoreGraphics)
+    #if canImport(CoreGraphics) && canImport(CoreText) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
     func testNumberKeyReturnsTheNewDisplayAndPictureEvenWhenTheFirstReadIsOld() async {
         let (core, wda, _) = makeCore()
         let taps = LockedBox(0)
@@ -4161,7 +4161,7 @@ final class LookDoTests: XCTestCase {
     }
 }
 
-#if canImport(Vision) && canImport(ImageIO) && canImport(CoreText) && os(macOS)
+#if canImport(CoreGraphics) && canImport(CoreText) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
 import CoreGraphics
 import CoreText
 import ImageIO
@@ -4209,6 +4209,7 @@ final class PictureSketchTests: XCTestCase {
     }
 }
 
+#if canImport(Vision) && os(macOS)
 final class TextRecognitionTests: XCTestCase {
     /// Vision reads a rendered word back, with its box in parts of the picture from the top left.
     func testVisionReadsTextWithTopLeftBoxes() throws {
@@ -4236,4 +4237,5 @@ final class TextRecognitionTests: XCTestCase {
         XCTAssertLessThan(line.box.y, 0.5, "the box is measured from the top: \(line.box)")
     }
 }
+#endif
 #endif
