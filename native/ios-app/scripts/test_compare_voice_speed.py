@@ -127,6 +127,61 @@ def make_paired_rounds(baseline_specs: list[dict], candidate_specs: list[dict]) 
 
 
 class VoiceSpeedCompareTests(unittest.TestCase):
+    def test_unpaired_successes_cannot_create_a_speedup_via_cli(self):
+        records = []
+        for rnd in range(1, 7):
+            sides = ("baseline", "candidate") if rnd % 2 else ("candidate", "baseline")
+            for sample, latency in [("quick", 500), ("slow", 2000)]:
+                for side in sides:
+                    # All ten pairs tie. Round six only confirms the slow baseline and quick candidate.
+                    confirmed = rnd <= 5 or (side == "candidate") == (sample == "quick")
+                    records.append(make_record(
+                        side=side, round_num=rnd, order_index=len(records), sample_id=sample,
+                        target_confirmed=confirmed, target_confirmed_ms=latency if confirmed else None,
+                        spoken_ms=latency + 200,
+                    ))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, report, summary = root / "rows.jsonl", root / "report.md", root / "summary.json"
+            source.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "report", "--input", str(source),
+                 "--out", str(report), "--json-out", str(summary), "--exit-on-not-faster"],
+                text=True, capture_output=True, timeout=15,
+            )
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            host = json.loads(summary.read_text(encoding="utf-8"))["hosts"]["phone_direct"]
+            self.assertEqual(host["verdict_detail"], "no_measurable_difference")
+            self.assertEqual(host["delta_p50_ms"], 0)
+            self.assertEqual(host["delta_p95_ms"], 0)
+            for side in ("baseline", "candidate"):
+                self.assertEqual(host[side]["total"], 12)
+                self.assertEqual(host[side]["primary_verified"]["count"], 11)
+                self.assertEqual(host[side]["primary_paired"]["count"], 10)
+            self.assertIn("paired verified runs", report.read_text(encoding="utf-8"))
+
+    def test_missing_latency_cannot_inflate_paired_noise_or_tail(self):
+        rows = make_paired_rounds(
+            [{"target_confirmed_ms": 1200}] * 5 + [{"target_confirmed_ms": None}],
+            [{"target_confirmed_ms": 800}] * 5 + [{"target_confirmed_ms": 9000}],
+        )
+        host = MOD.evaluate_comparison(rows)["hosts"]["phone_direct"]
+        self.assertEqual(host["verdict"], "speedup")
+        self.assertEqual(host["delta_p95_ms"], -400)
+        self.assertEqual(host["noise_floor_ms"], MOD.MIN_NOISE_FLOOR_MS)
+        self.assertEqual(host["candidate"]["verified_success_count"], 6)
+
+    def test_ambiguous_round_cannot_supply_the_fifth_latency_pair(self):
+        rows = make_paired_rounds(
+            [{"target_confirmed_ms": 1200}] * 5,
+            [{"target_confirmed_ms": 800}] * 5,
+        )
+        rows.append(dict(rows[-1], run_id="another-attempt"))
+        host = MOD.evaluate_comparison(rows)["hosts"]["phone_direct"]
+        self.assertEqual(host["verdict_detail"], "inconclusive")
+        self.assertEqual(host["candidate"]["total"], 6)
+        self.assertEqual(host["baseline"]["primary_paired"].count, 4)
+
     def test_speedup_requires_verified_pairs_for_every_sample(self):
         for case in ("undersampled", "disjoint"):
             with self.subTest(case=case):

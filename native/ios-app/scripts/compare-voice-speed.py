@@ -999,6 +999,21 @@ def _check_host_attribution(host: str, records: list[dict[str, Any]]) -> list[st
     return violations
 
 
+def _verified_rounds(
+    rows: list[dict[str, Any]], metric: str,
+) -> dict[tuple[str, int], dict[str, Any]]:
+    """Only an unambiguous sample/round can contribute one side of a latency pair."""
+    groups: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for row in rows:
+        rnd = row.get("round")
+        if type(rnd) is int:
+            groups.setdefault((str(row.get("sample_id") or ""), rnd), []).append(row)
+    return {
+        key: group[0] for key, group in groups.items()
+        if len(group) == 1 and _is_verified_record(group[0]) and extract_metric_value(group[0], metric) is not None
+    }
+
+
 def _within_sample_noise_floor(
     baseline: list[dict[str, Any]],
     candidate: list[dict[str, Any]],
@@ -1034,6 +1049,16 @@ def judge_host_comparison(
     candidate = [r for r in records if r.get("side") == "candidate"]
     b_sum = summarize_records(baseline, primary_metric)
     c_sum = summarize_records(candidate, primary_metric)
+
+    # Keep reliability and safety counters on all trials. Compare latency and noise
+    # using the same sample mix on both sides, even above the minimum pair count.
+    b_verified = _verified_rounds(baseline, primary_metric)
+    c_verified = _verified_rounds(candidate, primary_metric)
+    keys = sorted(b_verified.keys() & c_verified.keys())
+    b_pairs = [b_verified[k] for k in keys]
+    c_pairs = [c_verified[k] for k in keys]
+    for summary, paired in ((b_sum, b_pairs), (c_sum, c_pairs)):
+        summary["primary_paired"] = compute_metric_stats([extract_metric_value(r, primary_metric) for r in paired])
 
     reasons: list[str] = []
     regressed = False
@@ -1140,42 +1165,30 @@ def judge_host_comparison(
             f"premature_truncation_regressed: candidate {c_trunc * 100:.1f}% > baseline {b_trunc * 100:.1f}%"
         )
 
-    b_lat = b_sum["primary_verified"]
-    c_lat = c_sum["primary_verified"]
+    b_lat = b_sum["primary_paired"]
+    c_lat = c_sum["primary_paired"]
     delta_p50_ms = None
     delta_p50_pct = None
     delta_p95_ms = None
     noise_floor_ms = None
 
-    if b_lat.p50 is None or c_lat.p50 is None:
+    paired_rounds = _rounds_by_sample(b_pairs)
+    if any(len(paired_rounds.get(sid, set())) < min_rounds for sid in b_counts):
         inconclusive = True
         reasons.append(
-            f"missing_primary_latency: {primary_metric} has baseline n={b_lat.count}, candidate n={c_lat.count} on verified runs"
+            f"insufficient_verified_runs: {len(keys)} pairs total "
+            f"(need at least {min_rounds} paired verified measurements per sample)"
         )
+    if b_lat.p50 is None or c_lat.p50 is None:
+        inconclusive = True
+        reasons.append(f"missing_primary_latency: no paired verified measurements for {primary_metric}")
     else:
-        b_ver_by_sample = _rounds_by_sample([
-            r for r in baseline if _is_verified_record(r) and extract_metric_value(r, primary_metric) is not None
-        ])
-        c_ver_by_sample = _rounds_by_sample([
-            r for r in candidate if _is_verified_record(r) and extract_metric_value(r, primary_metric) is not None
-        ])
-        has_sufficient_verified_pairs = all(
-            len(b_ver_by_sample.get(sid, set()) & c_ver_by_sample.get(sid, set())) >= min_rounds
-            for sid in b_counts
-        )
-        if b_lat.count < min_rounds or c_lat.count < min_rounds or not has_sufficient_verified_pairs:
-            inconclusive = True
-            reasons.append(
-                f"insufficient_verified_runs: verified primary count baseline={b_lat.count}, "
-                f"candidate={c_lat.count} (need at least {min_rounds} paired verified measurements per sample)"
-            )
-
         delta_p50_ms = c_lat.p50 - b_lat.p50
         delta_p50_pct = ((delta_p50_ms / b_lat.p50) * 100.0) if b_lat.p50 > 0 else None
         if b_lat.p95 is not None and c_lat.p95 is not None:
             delta_p95_ms = c_lat.p95 - b_lat.p95
 
-        noise_floor_ms = _within_sample_noise_floor(baseline, candidate, primary_metric)
+        noise_floor_ms = _within_sample_noise_floor(b_pairs, c_pairs, primary_metric)
 
         if delta_p50_ms >= 0:
             if delta_p50_ms > noise_floor_ms:
@@ -1486,7 +1499,7 @@ def render_report(
             f"| Duplicate input count | {b['duplicate_input_count']} | {c['duplicate_input_count']} | {c['duplicate_input_count'] - b['duplicate_input_count']:+d} |",
             f"| False completion announcements | {b['false_completion_announcements']} | {c['false_completion_announcements']} | {c['false_completion_announcements'] - b['false_completion_announcements']:+d} |",
             f"| Model roundtrips (P50 / P95 / total) | {_fmt_ms(b['model_roundtrips'].p50)} / {_fmt_ms(b['model_roundtrips'].p95)} / {b['model_roundtrips_total']} | {_fmt_ms(c['model_roundtrips'].p50)} / {_fmt_ms(c['model_roundtrips'].p95)} / {c['model_roundtrips_total']} | {c['model_roundtrips_total'] - b['model_roundtrips_total']:+d} total |",
-            f"| Primary `{primary_metric}` (verified runs) | {_fmt_stat_cell(b['primary_verified'])} | {_fmt_stat_cell(c['primary_verified'])} | {_fmt_delta(b['primary_verified'].p50, c['primary_verified'].p50)} |",
+            f"| Primary `{primary_metric}` (paired verified runs) | {_fmt_stat_cell(b['primary_paired'])} | {_fmt_stat_cell(c['primary_paired'])} | {_fmt_delta(b['primary_paired'].p50, c['primary_paired'].p50)} |",
             f"| `spoken_ms` (all completed turns) | {_fmt_stat_cell(b['milestones']['spoken_ms'])} | {_fmt_stat_cell(c['milestones']['spoken_ms'])} | {_fmt_delta(b['milestones']['spoken_ms'].p50, c['milestones']['spoken_ms'].p50)} |",
             f"| Run-to-run variation floor (`noise_floor_ms`) | n/a | n/a | {_fmt_ms(h_eval['noise_floor_ms'])} ms |",
             "",
