@@ -57,6 +57,43 @@ final class SensesSuggestionCancellationTests: XCTestCase {
         XCTAssertTrue(displayed.isEmpty)
     }
 
+    func testAlreadyCancelledHomeTaskDoesNotStartGeneration() async {
+        var requests = 0
+        let suggestions = SensesSuggestions(enabled: { true }, deliver: { _ in }, produce: {
+            requests += 1
+            return []
+        })
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await suggestions.refresh()
+        }
+        await cancelled.value
+        XCTAssertEqual(requests, 0)
+        await suggestions.refresh()
+        await suggestions.refresh()
+        XCTAssertEqual(requests, 1, "A completed empty result still counts as a refresh")
+    }
+
+    func testCancelledRefreshCanRetryAndCompletedRefreshStillThrottles() async {
+        var requests = 0
+        var displayed: [HomeShortcut] = []
+        let pill = HomeShortcut(key: "notes", app: "com.apple.mobilenotes", appName: "Notes",
+                                text: "Read notes", prompt: "Read notes")
+        let suggestions = SensesSuggestions(enabled: { true }, deliver: { displayed = $0 }, produce: {
+            requests += 1
+            if requests == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+            return [pill]
+        })
+
+        let first = Task { await suggestions.refresh() }
+        await first.value
+        XCTAssertTrue(displayed.isEmpty)
+        await suggestions.refresh()
+        XCTAssertEqual(displayed, [pill])
+        await suggestions.refresh()
+        XCTAssertEqual(requests, 2)
+    }
+
     func testClearAllowsFreshSuggestionsWithoutWaitingForThrottle() async {
         var displayed: [HomeShortcut] = []
         var requests = 0
