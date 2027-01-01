@@ -459,7 +459,27 @@ final class ToolTests: XCTestCase {
     }
 }
 
+private extension FakeWDA {
+    func changeScreen(on route: String, _ change: @escaping @Sendable (FakeWDA) -> Void) {
+        set(route) { [weak self] _ in
+            guard let self else { throw TransportError.refused }
+            change(self)
+            return (200, ["value": .null])
+        }
+    }
+}
+
 final class ApprovalTests: XCTestCase {
+    func testScreenChangeRouteReleasesItsTransport() {
+        weak var retained: FakeWDA?
+        do {
+            let wda = FakeWDA()
+            retained = wda
+            wda.changeScreen(on: "POST /wda/tap") { $0.source([("Button", "Next")]) }
+        }
+        XCTAssertNil(retained)
+    }
+
     func screenWithDelete() -> FakeWDA {
         let wda = FakeWDA()
         wda.tree([
@@ -475,9 +495,8 @@ final class ApprovalTests: XCTestCase {
         let wda = FakeWDA()
         wda.set("GET /wda/activeAppInfo") { _ in (200, ["value": ["bundleId": "com.apple.mobileslideshow", "name": "Photos"]]) }
         wda.tree([Node("Image", "Payment receipt", [0, 140, 390, 690])], app: "Photos")
-        wda.set("POST /wda/pressAndDragWithVelocity") { [wda] _ in
+        wda.changeScreen(on: "POST /wda/pressAndDragWithVelocity") { wda in
             wda.tree([Node("Image", "Next photo", [0, 140, 390, 690])], app: "Photos")
-            return (200, ["value": .null])
         }
         let (core, _, _) = makeCore(wda) { $0.approvalWait = 0 }
         _ = await core.call("look", [:])
@@ -494,13 +513,11 @@ final class ApprovalTests: XCTestCase {
         let photo = Node("Image", "Payment receipt", [0, 140, 390, 690])
         let back = Node("Button", "返回", [8, 50, 60, 40])
         wda.tree([back, photo, Node("Button", "AssistiveTouch", [325, 775, 50, 50])], app: "Photos")
-        wda.set("POST /wda/pressAndDragWithVelocity") { [wda] _ in
+        wda.changeScreen(on: "POST /wda/pressAndDragWithVelocity") { wda in
             wda.tree([back, photo, Node("Button", "AssistiveTouch", [0, 425, 50, 50])], app: "Photos")
-            return (200, ["value": .null])
         }
-        wda.set("POST /wda/tap") { [wda] _ in
+        wda.changeScreen(on: "POST /wda/tap") { wda in
             wda.tree([Node("NavigationBar", "Library", [0, 50, 390, 44])], app: "Photos")
-            return (200, ["value": .null])
         }
         let (core, _, _) = makeCore(wda) { $0.approvalWait = 0 }
         _ = await core.call("look", [:])
@@ -624,7 +641,7 @@ final class ApprovalTests: XCTestCase {
                     case .afterATapThatOpenedIt:
                         wda.tree([Node("Button", "Orders", pay), Node("Button", "Back", delete), Node("Cell", "Order 1", [0, 600, 390, 44])], app: "Shop")
                         _ = await core.call("look", [:])
-                        wda.set("POST /wda/tap") { [wda] _ in wda.tree(screen, app: "Shop"); return (200, ["value": .null]) }
+                        wda.changeScreen(on: "POST /wda/tap") { wda in wda.tree(screen, app: "Shop") }
                         sent = [["tap": 3], action]
                     case .routineStep:
                         guard save("probe", action, core, store) else { continue }
@@ -652,7 +669,7 @@ final class ApprovalTests: XCTestCase {
                     ? Node("Menu", nil, [8, 50, 60, 40], [Node("Button", opened, [8, 50, 60, 40])])
                     : Node("Button", opened, [8, 50, 60, 40])
                 let page = [topLeft, Node("Cell", "Order 1", [0, 200, 390, 44])]
-                wda.set(opener.endpoint) { [wda] _ in wda.tree(page, app: "Shop"); return (200, ["value": .null]) }
+                wda.changeScreen(on: opener.endpoint) { wda in wda.tree(page, app: "Shop") }
                 let (core, _, _) = makeCore(wda) { $0.approvalWait = 0 }
                 _ = await core.call("look", [:])
                 let result = await core.call("do", ["actions": [opener.action, ["back": true]]])
@@ -675,9 +692,8 @@ final class ApprovalTests: XCTestCase {
                 ? Node("Menu", nil, [8, 50, 60, 40], [Node("Button", opened, [8, 50, 60, 40])])
                 : Node("Button", opened, [8, 50, 60, 40])
             let page = [topLeft, Node("Cell", "Order 1", [0, 200, 390, 44])]
-            wda.set("POST /wda/tap") { [wda] _ in
-                Task { try? await Task.sleep(nanoseconds: 300_000_000); wda.tree(page, app: "Shop") }
-                return (200, ["value": .null])
+            wda.changeScreen(on: "POST /wda/tap") { wda in
+                Task { [weak wda] in try? await Task.sleep(nanoseconds: 300_000_000); wda?.tree(page, app: "Shop") }
             }
             let (core, _, _) = makeCore(wda) { $0.approvalWait = 0 }
             _ = await core.call("look", [:])
@@ -1275,7 +1291,7 @@ final class ApprovalTests: XCTestCase {
             let wda = messages(bundle, [("Button", "popClose")])
             let (core, _, _) = makeCore(wda)
             _ = await core.call("look", [:])
-            wda.set("POST /wda/tap") { _ in
+            wda.changeScreen(on: "POST /wda/tap") { wda in
                 if label == "删除" {
                     wda.tree([
                         Node("Alert", nil, [16, 80, 358, 120], [
@@ -1285,7 +1301,6 @@ final class ApprovalTests: XCTestCase {
                 } else {
                     wda.source([("Button", label)])
                 }
-                return (200, ["value": .null])
             }
             let result = await core.call("do", ["actions": [["tap": 1], ["tap": [100, 120]]]])
             XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, "\(label): \(result.text)")
@@ -1313,9 +1328,8 @@ final class ApprovalTests: XCTestCase {
         for (label, why) in [("General", "it was aimed at"), ("Delete All", "it was aimed at")] {
             let wda = FakeWDA()
             wda.source([("Button", "Home")], app: "Settings")
-            wda.set("POST /wda/apps/activate") { _ in
+            wda.changeScreen(on: "POST /wda/apps/activate") { wda in
                 wda.source([("Button", label)], app: "Photos")
-                return (200, ["value": .null])
             }
             let (core, _, _) = makeCore(wda)
             _ = await core.call("look", [:])
