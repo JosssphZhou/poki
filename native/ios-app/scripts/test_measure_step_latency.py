@@ -120,6 +120,17 @@ class MeasureStepLatencyIsolationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             MOD.make_memory_file("phone_shape")
 
+    def test_latency_verify_web_header(self):
+        for title, url, expected in [
+            ("Example Domain", "https://example.com/", True),
+            ("Example Domain", "https://example.com.invalid/", False),
+            ("Example Domain", "https://other.test/?next=example.com", False),
+            ("Other", "https://example.com/", False),
+        ]:
+            text = f"Page: {title}\nURL: {url}\nExample Domain example.com"
+            _, result = MOD.decide_action("web", 3, [{"content": text}], {})
+            self.assertEqual(result["success"], expected, text)
+
     def test_settings_run_stopping_on_general_page_is_marked_failed(self):
         general_screen = (
             'app: 设置   read: 2026-11-21T17:07:40Z (422 ms)\n'

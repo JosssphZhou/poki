@@ -557,7 +557,10 @@ def decide_action(task_name: str, turn_idx: int, tool_msgs: list, state: dict):
         if turn_idx == 2:
             return "web_read", {"find": "Example Domain"}
         if turn_idx == 3:
-            ok = not is_tool_error(last) and "Example Domain" in last and "example.com" in last
+            # WebTools places the authoritative page title and URL before page content.
+            header = re.match(r"^Page: Example Domain\r?\nURL: (https?://[^\s]+)", last)
+            ok = bool(header and re.fullmatch(r"https?://example\.com(?:[/?#].*)?", header[1], re.I)
+                      and not is_tool_error(last))
             state["saw_example"] = ok
             if not ok:
                 state["target_error"] = "example.com title and domain not verified in web_read"
