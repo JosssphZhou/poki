@@ -128,7 +128,9 @@ final class SensesMemories: ObservableObject {
     private func load() {
         guard let data = try? Data(contentsOf: file), let read = try? JSONDecoder().decode(Saved.self, from: data) else { return }
         saved = read
-        topics = read.topics.filter { !isForgotten($0.id) }
+        var seen = Set<String>()
+        saved.topics = read.topics.filter { seen.insert($0.id).inserted }
+        topics = saved.topics.filter { !isForgotten($0.id) }
     }
 
     private func store() {
@@ -230,9 +232,12 @@ final class SensesMemories: ObservableObject {
             let parts = line.split(separator: "|", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
             guard let what = parts.first, (4...80).contains(what.count), !HomeShortcuts.isPrivate(line) else { continue }
             let id = "topic." + HomeShortcuts.normalize(what)
-            guard id.count > 6, !isForgotten(id, now: now), !found.contains(where: { $0.id == id }) else { continue }
-            let kept = topics.first { HomeShortcuts.similar($0.id, id) }
-            found.append(SensesTopic(id: kept?.id ?? id, text: what, evidence: parts.count > 1 ? String(parts[1].prefix(120)) : "",
+            guard id.count > 6, !isForgotten(id, now: now) else { continue }
+            let kept = topics.first { $0.id == id } ?? topics.first { HomeShortcuts.similar($0.id, id) }
+            // Different answers can inherit the same identity from an earlier refresh.
+            let resolvedID = kept?.id ?? id
+            guard !found.contains(where: { $0.id == resolvedID }) else { continue }
+            found.append(SensesTopic(id: resolvedID, text: what, evidence: parts.count > 1 ? String(parts[1].prefix(120)) : "",
                                      learnedAt: kept?.learnedAt ?? now))
             if found.count == 3 { break }
         }

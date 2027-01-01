@@ -4,6 +4,56 @@ import PokiCore
 
 @MainActor
 final class SensesMemoryCancellationTests: XCTestCase {
+    func testSimilarAnswersCannotReuseOneTopicIDTwice() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("memories.json")
+        var answer = "You grow tomatoes"
+        let memories = SensesMemories(file: file, learning: { true }, readTopics: { _, _ in
+            (0..<4).map { (Double($0), BacktapeNote(title: "Gardening", body: "Tomatoes")) }
+        }, ask: { _, _ in answer })
+        let now = Date()
+        await memories.learnTopics(now: now)
+        let original = try XCTUnwrap(memories.topics.first)
+        answer = "You grow tomatoes! | First\nYou grow tomatoes too | Second\nYou play chess"
+        await memories.learnTopics(now: now.addingTimeInterval(1))
+        XCTAssertEqual(memories.topics.map(\.text), ["You grow tomatoes!", "You play chess"])
+        XCTAssertEqual(memories.topics.first?.id, original.id)
+        XCTAssertEqual(memories.topics.first?.learnedAt, original.learnedAt)
+        let reopened = SensesMemories(file: file, learning: { true })
+        XCTAssertEqual(reopened.topics, memories.topics)
+        reopened.forget(original.id)
+        XCTAssertEqual(reopened.topics.map(\.text), ["You play chess"])
+    }
+
+    func testExactTopicMatchesWinOverSimilarEarlierRows() async {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let memories = SensesMemories(file: folder.appendingPathComponent("memories.json"), learning: { true },
+                                     readTopics: { _, _ in
+            (0..<4).map { (Double($0), BacktapeNote(title: "Gardening", body: "Plants")) }
+        }, ask: { _, _ in "You grow garden roses\nYou grow garden irises" })
+        await memories.learnTopics(now: Date())
+        let original = memories.topics
+        XCTAssertEqual(original.count, 2)
+        await memories.learnTopics(now: Date())
+        XCTAssertEqual(memories.topics, original)
+    }
+
+    func testLoadingDuplicateTopicIDsKeepsFirstRecord() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let first = SensesTopic(id: "topic.roses", text: "Roses", evidence: "First", learnedAt: Date())
+        var duplicate = first
+        duplicate.evidence = "Second"
+        struct Snapshot: Encodable {
+            let topics: [SensesTopic]
+            let forgotten: [String: Date] = [:]
+        }
+        try JSONEncoder().encode(Snapshot(topics: [first, duplicate])).write(to: file)
+        XCTAssertEqual(SensesMemories(file: file, learning: { true }).topics, [first])
+    }
+
     func testFreshLearningFiltersOldAndNewSummariesByClearCutoff() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
