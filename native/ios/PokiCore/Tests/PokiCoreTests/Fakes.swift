@@ -111,11 +111,10 @@ final class FakeWDA: HTTPTransport, @unchecked Sendable {
     }
 }
 
-private func block() { Thread.sleep(forTimeInterval: 0.05) }
-
-/// Never answers, and ignores cancellation: the worst runner there is.
-func hang() async -> Never {
-    while true { block(); await Task.yield() }
+/// Awaiting an independent task ignores the caller's cancellation. Tests cancel the
+/// sleeper themselves after checking the timeout. The cap also bounds a broken deadline.
+func stalledOperation() -> Task<Void, Never> {
+    Task { try? await Task.sleep(nanoseconds: 10_000_000_000) }
 }
 
 struct FakeKey: RelayKey {

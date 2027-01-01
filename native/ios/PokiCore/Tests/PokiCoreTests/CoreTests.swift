@@ -32,14 +32,23 @@ final class BasicsTests: XCTestCase {
     }
 
     func testDeadlineDoesNotWaitForAnOperationThatIgnoresCancellation() async {
+        let stall = stalledOperation()
+        let exited = LockedBox(false)
         let started = Date()
         do {
-            _ = try await withDeadline(0.2, "a stuck step") { await hang() }
+            _ = try await withDeadline(0.2, "a stuck step") {
+                defer { exited.value = true }
+                await stall.value
+            }
             XCTFail("expected the deadline")
         } catch let error as DeadlineExceeded {
             XCTAssertEqual(error.what, "a stuck step")
         } catch { XCTFail("\(error)") }
         XCTAssertLessThan(Date().timeIntervalSince(started), 1)
+        XCTAssertFalse(exited.value)
+        stall.cancel()
+        let released = await eventually(1) { exited.value }
+        XCTAssertTrue(released, "The stalled operation must leave after the test releases it")
     }
 
     func testSensitiveWordsMatchWholeWords() {
@@ -354,7 +363,12 @@ final class ToolTests: XCTestCase {
 
     func testAStuckTreeStillAnswersInTimeWithThePicture() async {
         let (core, wda, _) = makeCore()
-        wda.set("GET /source") { _ in await hang() }
+        let stall = stalledOperation()
+        defer { stall.cancel() }
+        wda.set("GET /source") { _ in
+            await stall.value
+            throw TransportError.refused
+        }
         let started = Date()
         let result = await core.call("look", [:])
         XCTAssertLessThan(Date().timeIntervalSince(started), 3)
@@ -423,7 +437,12 @@ final class ToolTests: XCTestCase {
 
     func testAStuckTapIsReportedAsMaybeDeliveredAndNothingAfterItIsSent() async {
         let (core, wda, _) = makeCore()
-        wda.set("POST /wda/tap") { _ in await hang() }
+        let stall = stalledOperation()
+        defer { stall.cancel() }
+        wda.set("POST /wda/tap") { _ in
+            await stall.value
+            throw TransportError.refused
+        }
         _ = await core.call("look", [:])
         let started = Date()
         let result = await core.call("do", ["actions": [["tap": 1], ["key": "return"]]])
