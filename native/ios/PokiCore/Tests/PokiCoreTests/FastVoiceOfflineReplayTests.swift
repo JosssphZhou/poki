@@ -694,12 +694,16 @@ final class FastVoiceOfflineReplayTests: XCTestCase {
         let fastFieldRef = try XCTUnwrap(Self.firstRef(in: fastLook.text) { $0.contains("TextField \"\"") }, fastLook.text)
         let ordinaryVoiceBtnRef = try XCTUnwrap(Self.firstRef(in: ordinaryLook.text) { $0.contains("Button \"语音\"") }, ordinaryLook.text)
 
-        _ = await core.fastVoiceTool("do", arguments: #"{"actions":[{"tap":\#(fastVoiceBtnRef)}],"light":true,"picture":false,"stream_continue":true}"#)
-        _ = await core.call("do", ["actions": [["tap": .number(Double(ordinaryVoiceBtnRef))]], "picture": false], session: "ordinary-jpeg-parity")
-        _ = await core.fastVoiceTool("do", arguments: #"{"actions":[{"tap":\#(fastFieldRef)}],"light":true,"picture":false,"stream_continue":true}"#)
+        let fastButton = await core.fastVoiceTool("do", arguments: #"{"actions":[{"tap":\#(fastVoiceBtnRef)}],"light":true,"picture":false,"stream_continue":true}"#)
+        let ordinaryButton = await core.call("do", ["actions": [["tap": .number(Double(ordinaryVoiceBtnRef))]], "picture": false], session: "ordinary-jpeg-parity")
+        let fastField = await core.fastVoiceTool("do", arguments: #"{"actions":[{"tap":\#(fastFieldRef)}],"light":true,"picture":false,"stream_continue":true}"#)
 
+        XCTAssertFalse(fastButton.isError, fastButton.text)
+        XCTAssertFalse(ordinaryButton.isError, ordinaryButton.text)
+        XCTAssertFalse(fastField.isError, fastField.text)
         let points = tapPoints.value
         XCTAssertEqual(points.count, 3)
+        guard points.count == 3 else { return }
         XCTAssertEqual(points[0].x, 24.0, accuracy: 0.01)
         XCTAssertEqual(points[0].y, 810.0, accuracy: 0.01)
         XCTAssertEqual(points[1].x, points[0].x, accuracy: 0.01)
