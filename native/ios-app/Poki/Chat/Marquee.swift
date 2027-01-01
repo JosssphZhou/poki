@@ -148,7 +148,7 @@ final class MarqueeDisplayClock {
         var stale: [ObjectIdentifier] = []
         for (id, entry) in rows {
             if let row = entry.value {
-                row.step(now: now, delta: delta)
+                row.step(now: now, delta: delta, tracking: row.isTracking)
             } else {
                 stale.append(id)
             }
@@ -372,8 +372,10 @@ final class MarqueeScrollView: UIScrollView, UIScrollViewDelegate {
     /// The clock runs while the row has something to do: it is attached, in front, not under a
     /// finger or resting after a drag, and it goes by itself or is still coming to rest.
     private func wake() {
-        let userControlling = isTracking || isDragging || isDecelerating || stopped
-        let waitingAfterDrag = held || CACurrentMediaTime() < resumeAt
+        // A long press can open a menu without any end-drag callback. Keep tracking on
+        // the clock so the first tick after dismissal can observe release and start the rest.
+        let userControlling = isDragging || isDecelerating || stopped
+        let waitingAfterDrag = CACurrentMediaTime() < resumeAt
         let needed = window != nil && active && loops && !userControlling && !waitingAfterDrag && (running || abs(velocity) > 0.05)
         clock.setActive(self, active: needed)
     }
@@ -426,7 +428,7 @@ final class MarqueeScrollView: UIScrollView, UIScrollViewDelegate {
         scheduleResumeAfterRest()
     }
 
-    fileprivate func step(now: CFTimeInterval, delta: CFTimeInterval) {
+    func step(now: CFTimeInterval, delta: CFTimeInterval, tracking: Bool) {
         guard loops, period > 0 else { return }
         if stopped {
             velocity = 0
@@ -441,7 +443,7 @@ final class MarqueeScrollView: UIScrollView, UIScrollViewDelegate {
             pauseForUserControl()
             return
         }
-        if isTracking {
+        if tracking {
             // Finger resting on a pill without a drag yet: hold velocity at zero without shutting
             // down the clock, because UIKit does not fire scrollViewDidEndDragging for a plain tap.
             held = true
