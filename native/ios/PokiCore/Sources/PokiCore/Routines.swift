@@ -417,7 +417,7 @@ public struct MemoryChangeRecord: Codable, Equatable, Sendable {
     public var routineName: String?
     public var routineApp: String?
     public var routine: Skill?
-    /// The resulting skill for a new addition; older histories do not have this snapshot.
+    /// The resulting skill for an addition or edit; older histories do not have this snapshot.
     public var routineAfter: Skill? = nil
     /// An edit's text, or a rename's name, before.
     public var previous: String?
@@ -570,6 +570,7 @@ struct MemoryFile: Codable {
         changes = changes?.map { change in
             var migrated = change
             migrated.routine = change.routine?.migrated()
+            migrated.routineAfter = change.routineAfter?.migrated()
             return migrated
         }
         appRule = Self.currentAppRule
@@ -820,7 +821,7 @@ public final class SkillStore: @unchecked Sendable {
                 if sameSteps, !old.stale { s.runs = old.runs; s.ok = old.ok; s.failuresInARow = old.failuresInARow; s.lastStop = old.lastStop }
                 f.skills[i] = s
                 Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.edited, id: Self.newID(), at: Date(), by: skill.savedBy,
-                                                routineName: s.name, routineApp: s.app, routine: old))
+                                                routineName: s.name, routineApp: s.app, routine: old, routineAfter: s))
             } else {
                 let previous = f.skills
                 f.skills.append(s)
@@ -860,7 +861,7 @@ public final class SkillStore: @unchecked Sendable {
             f.skills[i].updated = Date()
             if by == Self.owner { f.skills[i].locked = true }
             Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.edited, id: Self.newID(), at: Date(), by: by,
-                                            routineName: new, routineApp: old.app, routine: old, previous: old.name))
+                                            routineName: new, routineApp: old.app, routine: old, routineAfter: f.skills[i], previous: old.name))
             return true
         }
     }
@@ -889,7 +890,7 @@ public final class SkillStore: @unchecked Sendable {
                 if by == Self.owner { f.skills[i].locked = true }
             }
             Self.log(&f, MemoryChangeRecord(action: MemoryChangeRecord.edited, id: Self.newID(), at: Date(), by: by,
-                                            routineName: f.skills[i].name, routineApp: f.skills[i].app, routine: old))
+                                            routineName: f.skills[i].name, routineApp: f.skills[i].app, routine: old, routineAfter: f.skills[i]))
             return true
         }
     }
@@ -960,6 +961,19 @@ public final class SkillStore: @unchecked Sendable {
             let change = changes[c]
             let locks: Bool? = change.by == Self.owner ? nil : true
             func routineIndex(_ name: String?) -> Int? { name.flatMap { n in f.skills.firstIndex { $0.name.caseInsensitiveCompare(n) == .orderedSame } } }
+            func matchesResult(_ skill: Skill, preservingLock: Bool = false) -> Bool {
+                guard let after = change.routineAfter else { return true } // Legacy history.
+                var current = skill
+                // Replay counters are bookkeeping. Edit undo also preserves the current or protective lock.
+                if preservingLock { current.locked = after.locked }
+                current.runs = after.runs
+                current.ok = after.ok
+                current.failuresInARow = after.failuresInARow
+                current.lastStop = after.lastStop
+                current.lastMs = after.lastMs
+                current.fixes = after.fixes
+                return current == after
+            }
             if change.page != nil || change.pageBefore != nil {
                 guard Self.undoPage(change, in: &f) else { return false }
                 // The undo's protective lock is not a later content edit. Carry it into
@@ -987,17 +1001,7 @@ public final class SkillStore: @unchecked Sendable {
                 f.notes.remove(at: i)
             case (MemoryChangeRecord.added, nil, _):
                 guard let i = routineIndex(change.routineName) else { return false }
-                if let after = change.routineAfter {
-                    var current = f.skills[i]
-                    // A replay's counters are not a new definition or a replacement identity.
-                    current.runs = after.runs
-                    current.ok = after.ok
-                    current.failuresInARow = after.failuresInARow
-                    current.lastStop = after.lastStop
-                    current.lastMs = after.lastMs
-                    current.fixes = after.fixes
-                    guard current == after else { return false }
-                }
+                guard matchesResult(f.skills[i]) else { return false }
                 f.skills.remove(at: i)
             case (MemoryChangeRecord.edited, let note?, _):
                 guard let i = f.notes.firstIndex(where: { $0.id == note.id }), f.notes[i] == note else { return false }
@@ -1011,7 +1015,7 @@ public final class SkillStore: @unchecked Sendable {
                     if let locks { f.notes[i].locked = locks }
                 }
             case (MemoryChangeRecord.edited, nil, var routine?):
-                guard let i = routineIndex(change.routineName),
+                guard let i = routineIndex(change.routineName), matchesResult(f.skills[i], preservingLock: true),
                       !f.skills.indices.contains(where: { $0 != i && f.skills[$0].name.caseInsensitiveCompare(routine.name) == .orderedSame }) else { return false }
                 routine.locked = locks ?? f.skills[i].locked
                 f.skills[i] = routine.migrated()
