@@ -91,8 +91,8 @@ final class HistoryBoundaryProbe {
             let count = await step(part)
             let on = PKInProcess.shared().historyAutomationOn()
             AppLog.shared.add("senses-probe", "\(prefix) \(part.rawValue) result=\(count) automation=\(on)")
-            success = count > 0 && !on
-            if !success { break }
+            guard count > 0, !on else { break }
+            success = part == stage
         }
         let outcome = success ? AppLocalization.text("Completed") : AppLocalization.text("No result")
         result = "\(AppLocalization.text(stage.title))\n\(outcome)"
