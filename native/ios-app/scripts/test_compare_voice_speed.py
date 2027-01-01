@@ -126,6 +126,16 @@ def make_paired_rounds(baseline_specs: list[dict], candidate_specs: list[dict]) 
     return records
 
 
+class VoiceSampleSelectionTests(unittest.TestCase):
+    def test_voice_duplicate_sample_filter(self):
+        manifest = MOD.load_samples_manifest(SAMPLES_PATH)
+        sid = next(s["id"] for s in manifest["samples"] if "rehearsal" in s["entry_modes"])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            MOD.select_samples(manifest, entry_mode="rehearsal", sample_ids=f"{sid}, {sid}")
+        selected = MOD.select_samples(manifest, entry_mode="rehearsal", sample_ids=sid)
+        self.assertEqual([sample["id"] for sample in selected], [sid])
+
+
 class VoiceSpeedCompareTests(unittest.TestCase):
     def test_speedup_requires_verified_pairs_for_every_sample(self):
         for case in ("undersampled", "disjoint"):
