@@ -187,7 +187,7 @@ pub fn days_left(cert_der: &[u8]) -> Option<i64> {
     use der::Decode;
     let cert = x509_cert::Certificate::from_der(cert_der).ok()?;
     let not_after = cert.tbs_certificate.validity.not_after.to_unix_duration().as_secs() as i64;
-    Some((not_after - time::OffsetDateTime::now_utc().unix_timestamp()) / 86_400)
+    Some((not_after - time::OffsetDateTime::now_utc().unix_timestamp()).div_euclid(86_400))
 }
 
 pub fn csr_pem(key_pkcs8: &[u8], common_name: &str) -> Result<String> {
@@ -444,6 +444,22 @@ mod replacement_tests {
         set_replacement("T1", None).unwrap();
         assert!(replacement("T1").is_none());
         assert_eq!(approve_replacement().unwrap(), 0);
+    }
+
+    #[test]
+    fn recently_expired_certificates_are_not_reported_as_expiring_today() {
+        let now = time::OffsetDateTime::now_utc();
+        let key = rcgen::KeyPair::generate().unwrap();
+        for (hours, expected) in [(-1, -1), (1, 0), (49, 2)] {
+            let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+            params.not_before = now - time::Duration::days(2);
+            params.not_after = now + time::Duration::hours(hours);
+            let mut old = cert("5F00", "Poki Setup on Old Mac", "Example");
+            old.der = params.self_signed(&key).unwrap().der().to_vec();
+            let question = CertificateToReplace::from(&old);
+            assert_eq!(question.days_left, Some(expected), "{hours} hours");
+            assert_eq!(question.to_string().contains("already expired"), hours < 0);
+        }
     }
 
     #[test]
