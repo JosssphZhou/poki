@@ -80,19 +80,19 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poki uses the camera to take photos for messages and scan QR codes to connect your Mac."
+            "value" : "Poki uses the camera to take photos for messages and scan QR codes to connect your Mac. You can also share live video during voice calls."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poki 使用相机拍照发送消息，也可以扫码连接你的 Mac。"
+            "value" : "Poki 使用相机拍照发送消息，也可以扫码连接你的 Mac。你还可以在语音通话中分享实时视频。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poki 使用相機拍照傳送訊息，也可以掃碼連接你的 Mac。"
+            "value" : "Poki 使用相機拍照傳送訊息，也可以掃碼連接你的 Mac。你還可以在語音通話中分享即時影片。"
           }
         }
       }

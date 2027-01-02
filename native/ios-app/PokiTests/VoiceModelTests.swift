@@ -11,6 +11,22 @@ import XCTest
 
 @MainActor
 final class VoiceModelTests: XCTestCase {
+    func testRejectedCodexVideoRetriesAudioWithoutBypassingVPN() async throws {
+        try await withChatGPTSelected { storage in
+            for failure in [CodexVoice.Failure.unavailable, .ended] {
+                let codex = FakeSubscriptionVoice()
+                codex.videoFailure = failure
+                let h = Harness(codex: codex, storage: storage)
+                await h.connect()
+                defer { h.voice.stop() }
+                XCTAssertEqual(h.links.map(\.liveDirect), [false, false])
+                XCTAssertEqual(codex.startCount, 2)
+                XCTAssertNil(h.link.liveVideo)
+                XCTAssertEqual(h.link.liveAnswer, "fixture-sdp-answer")
+            }
+        }
+    }
+
     func testSavedVoiceIntentIsHiddenWithoutDeprecatingExistingShortcuts() {
         let savedIntent: Any.Type = TalkToPokiIntent.self
         XCTAssertFalse(savedIntent is any DeprecatedAppIntent.Type)
