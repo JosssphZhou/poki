@@ -2,6 +2,45 @@ import SwiftUI
 import XCTest
 @testable import Poki
 
+func installSigningTestHooks(_ hooks: [String: Any], in defaults: UserDefaults = .standard) -> () -> Void {
+    let snapshot = DefaultsSnapshot(keys: Array(hooks.keys), defaults: defaults)
+    hooks.forEach { defaults.set($1, forKey: $0) }
+    return { snapshot.restore() }
+}
+
+final class SigningHookTests: XCTestCase {
+    func testSigningHooksRestoreAfterNormalAndThrowingExits() throws {
+        enum Failure: Error { case missingScene }
+        let suite = try IsolatedDefaultsSuite(prefix: "signing-hooks")
+        defer { suite.tearDown() }
+        let defaults = suite.defaults
+        defaults.set(6.5, forKey: "pokiSigningDays")
+        defaults.set(false, forKey: "pokiSignedIn")
+
+        func run(signedIn: Bool) throws {
+            let hooks: [String: Any] = signedIn
+                ? ["pokiLatest": "newer", "pokiSigningDays": 1.0, "pokiSignedIn": true]
+                : ["pokiSigningDays": 1.0]
+            let restore = installSigningTestHooks(hooks, in: defaults)
+            defer { restore() }
+            XCTAssertEqual(defaults.double(forKey: "pokiSigningDays"), 1)
+            if signedIn {
+                XCTAssertEqual(defaults.string(forKey: "pokiLatest"), "newer")
+                XCTAssertTrue(defaults.bool(forKey: "pokiSignedIn"))
+                throw Failure.missingScene
+            }
+            defaults.set(3.0, forKey: "pokiSigningDays")
+        }
+
+        try run(signedIn: false)
+        XCTAssertEqual(defaults.double(forKey: "pokiSigningDays"), 6.5)
+        XCTAssertThrowsError(try run(signedIn: true))
+        XCTAssertEqual(defaults.double(forKey: "pokiSigningDays"), 6.5)
+        XCTAssertEqual(defaults.object(forKey: "pokiSignedIn") as? Bool, false)
+        XCTAssertNil(defaults.object(forKey: "pokiLatest"))
+    }
+}
+
 @MainActor
 final class SigningPageTests: XCTestCase {
     /// Settings › Signing & Updates and the page under it, read as a person reads them with an update
@@ -11,7 +50,8 @@ final class SigningPageTests: XCTestCase {
         try XCTSkipUnless(Bundle.main.preferredLocalizations.first == "en", "Requires iOS app language English (-AppleLanguages (en))")
         let language = AppLocalization.shared.preference
         let hooks = ["pokiLatest": "newer", "pokiSigningDays": 1.0, "pokiSignedIn": true] as [String: Any]
-        hooks.forEach { UserDefaults.standard.set($1, forKey: $0) }
+        let restore = installSigningTestHooks(hooks)
+        defer { restore() }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let covered = scene.windows.filter { !$0.accessibilityElementsHidden }
         let window = UIWindow(windowScene: scene)
@@ -21,7 +61,6 @@ final class SigningPageTests: XCTestCase {
             window.isHidden = true
             covered.forEach { $0.accessibilityElementsHidden = false }
             AppLocalization.shared.preference = language
-            hooks.keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
         }
         let app = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
         await app.signer.checkLatest()
