@@ -2358,6 +2358,46 @@ final class InProcessPasscodeTests: XCTestCase {
 
 }
 
+private func installLoopbackPairing(_ data: Data, at pairing: URL) throws -> () throws -> Void {
+    let saved: Data?
+    do {
+        saved = try Data(contentsOf: pairing)
+    } catch CocoaError.fileReadNoSuchFile {
+        saved = nil
+    }
+    try data.write(to: pairing, options: saved == nil ? .withoutOverwriting : .atomic)
+    return {
+        if let saved { try saved.write(to: pairing, options: .atomic) }
+        else { try FileManager.default.removeItem(at: pairing) }
+    }
+}
+
+final class LoopbackPairingFixtureTests: XCTestCase {
+    func testUnreadablePairingPathSurvivesFailedSetup() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = directory.appendingPathComponent("marker")
+        try Data([42]).write(to: marker)
+        XCTAssertThrowsError(try installLoopbackPairing(Data([1]), at: directory))
+        XCTAssertEqual(try Data(contentsOf: marker), Data([42]))
+    }
+
+    func testLoopbackPairingRestoresOriginalBytesOrAbsence() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        for original in [nil, Data([0, 255])] {
+            try original?.write(to: url)
+            let restore = try installLoopbackPairing(Data([1]), at: url)
+            XCTAssertEqual(try Data(contentsOf: url), Data([1]))
+            try Data([2]).write(to: url)
+            try restore()
+            if let original { XCTAssertEqual(try Data(contentsOf: url), original) }
+            else { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) }
+        }
+    }
+}
+
 @MainActor
 final class FrontendSubtractionTests: XCTestCase {
     private var savedSetup: SetupState!
@@ -2803,15 +2843,12 @@ final class FrontendSubtractionTests: XCTestCase {
         AppLocalization.shared.preference = "en"
         defer { AppLocalization.shared.preference = savedLanguage }
         let pairing = AppFiles.phonePairingFile
-        let savedPairing = try? Data(contentsOf: pairing)
-        let savedForced = UserDefaults.standard.object(forKey: "pokiLoopback")
-        defer {
-            if let savedPairing { try? savedPairing.write(to: pairing) }
-            else { try? FileManager.default.removeItem(at: pairing) }
-            UserDefaults.standard.set(savedForced, forKey: "pokiLoopback")
-        }
         let record: [String: Any] = ["identifier": "test-host", "public_key": Data(repeating: 1, count: 32), "private_key": Data(repeating: 2, count: 32)]
-        try PropertyListSerialization.data(fromPropertyList: record, format: .xml, options: 0).write(to: pairing)
+        let data = try PropertyListSerialization.data(fromPropertyList: record, format: .xml, options: 0)
+        let restorePairing = try installLoopbackPairing(data, at: pairing)
+        defer { XCTAssertNoThrow(try restorePairing()) }
+        let savedForced = UserDefaults.standard.object(forKey: "pokiLoopback")
+        defer { UserDefaults.standard.set(savedForced, forKey: "pokiLoopback") }
         UserDefaults.standard.set("noanswer", forKey: "pokiLoopback")
         let (model, restore) = try modelWithLoopbackChosen(launcher: FakeLauncher(), imageMounted: { true })
         defer { restore() }
@@ -2840,10 +2877,10 @@ final class FrontendSubtractionTests: XCTestCase {
         AppLocalization.shared.preference = "en"
         defer { AppLocalization.shared.preference = savedLanguage }
         let pairing = AppFiles.phonePairingFile
-        let saved = try? Data(contentsOf: pairing)
-        defer { if let saved { try? saved.write(to: pairing) } else { try? FileManager.default.removeItem(at: pairing) } }
         let phonePairing: [String: Any] = ["identifier": "test-host", "public_key": Data(repeating: 1, count: 32), "private_key": Data(repeating: 2, count: 32)]
-        try PropertyListSerialization.data(fromPropertyList: phonePairing, format: .xml, options: 0).write(to: pairing)
+        let data = try PropertyListSerialization.data(fromPropertyList: phonePairing, format: .xml, options: 0)
+        let restorePairing = try installLoopbackPairing(data, at: pairing)
+        defer { XCTAssertNoThrow(try restorePairing()) }
 
         // The loopback page probes 10.7.0.1 when it appears, and this Mac may answer there: every probe says no answer.
         let forced = UserDefaults.standard.object(forKey: "pokiLoopback")
