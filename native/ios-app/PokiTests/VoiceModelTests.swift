@@ -1742,6 +1742,41 @@ final class VoiceModelTests: XCTestCase {
         }
     }
 
+    func testCodexVoiceIgnoresStaleErrorsWithoutLosingCurrentSpeech() async throws {
+        let mock = CodexBridgeMock(storage: storage.storage)
+        defer { mock.codex.stop() }
+        let completed = expectation(description: "Current completion delivered")
+        let failed = expectation(description: "Current and unscoped errors delivered")
+        failed.expectedFulfillmentCount = 2
+        var failures: [String] = []
+        try await mock.codex.prepare(
+            onEvent: { method, params in
+                if method == "poki/backend/turnCompleted" { completed.fulfill() }
+                if method == "poki/backend/error" {
+                    failures.append(params["turnId"] as? String ?? "")
+                    if params["turnId"] as? String != "old" { failed.fulfill() }
+                }
+            },
+            onTool: { _, _ in ("ok", false, nil) }
+        )
+        _ = try await mock.codex.start(offer: "sdp-offer")
+        mock.pushEvent("poki/backend/turnStarted", ["turnId": "old"])
+        mock.pushEvent("poki/backend/turnStarted", ["turnId": "current"])
+        mock.pushEvent("poki/backend/agentMessage", ["turnId": "current", "text": "Current reply"])
+        mock.pushEvent("poki/backend/error", ["turnId": "old", "willRetry": false])
+        mock.pushEvent("poki/backend/error", ["turnId": "current", "willRetry": true])
+        mock.pushEvent("poki/backend/turnCompleted", ["turnId": "current", "status": "completed"])
+        await fulfillment(of: [completed], timeout: 2)
+        XCTAssertTrue(failures.isEmpty)
+        XCTAssertEqual(mock.speechAppends(), ["Current reply"])
+
+        mock.pushEvent("poki/backend/turnStarted", ["turnId": "next"])
+        mock.pushEvent("poki/backend/error", ["turnId": "next", "willRetry": false])
+        mock.pushEvent("poki/backend/error", ["willRetry": false])
+        await fulfillment(of: [failed], timeout: 2)
+        XCTAssertEqual(failures, ["next", ""])
+    }
+
     func testCodexVoiceSynchronizesSpokenReplyWithActionAndTurnCompletion() async throws {
         try await withChatGPTSelected { chatGPTStorage in
             let mock = CodexBridgeMock(storage: chatGPTStorage, threadID: "sync-thread")

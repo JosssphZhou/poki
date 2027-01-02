@@ -494,6 +494,9 @@ final class CodexVoice: SubscriptionVoice {
             }
             deliverTurnCompleted(params)
         case "poki/backend/error":
+            if let turnID = params["turnId"] as? String, !turnID.isEmpty, let activeTurnID, turnID != activeTurnID {
+                return
+            }
             let code = params["code"] as? String ?? "unknown"
             let willRetry = params["willRetry"] as? Bool ?? false
             let detail = Self.formatBackendDiagnostic(params)
