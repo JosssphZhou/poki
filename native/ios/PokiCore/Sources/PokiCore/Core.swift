@@ -594,7 +594,9 @@ public final class PokiCore: @unchecked Sendable {
         guard let args = try? JSON.parse(arguments.isEmpty ? "{}" : arguments) else {
             return ToolResult(text: "error: the arguments are not JSON; nothing was sent", jpeg: nil, isError: true)
         }
-        return await call(name, args, local: true, byOwnersVoice: true, localTask: Self.voiceTask)
+        var result = await call(name, args, local: true, byOwnersVoice: true, localTask: Self.voiceTask)
+        if result.runnerStarting { result.isError = true }
+        return result
     }
 
     /// Trusted local-only entry point for user-initiated Fast Voice.

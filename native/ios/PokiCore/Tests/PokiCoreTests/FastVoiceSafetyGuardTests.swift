@@ -293,6 +293,15 @@ final class FastVoiceSafetyGuardTests: XCTestCase {
         XCTAssertEqual(wda.bodies("POST /wda/apps/activate").count, 1)
     }
 
+    func testLiveVoiceStepRefusedWhileAutomationStartsIsAnError() async {
+        let (core, wda, host) = makeCore { $0.runnerWait = 0 }
+        host.state.value = .starting("Not started")
+        let step = await core.tool("do", arguments: #"{"actions":[{"button":"home"}]}"#)
+        XCTAssertTrue(step.runnerStarting, step.text)
+        XCTAssertTrue(step.isError, step.text)
+        XCTAssertFalse(wda.sent.contains("POST /wda/homescreen"))
+    }
+
     func testTerminalLaunchDoesNotProbeTheForegroundOrReadTheScreen() async {
         let (core, wda, _) = makeCore()
         let reply = await core.fastVoiceTool("do", arguments: #"{"actions":[{"launch":"com.apple.weather"}],"verify_launch":true}"#)
