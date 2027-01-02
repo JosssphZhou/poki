@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Poki
 
@@ -247,5 +248,41 @@ final class ComputerPreparationTests: XCTestCase {
         if case .ignored = model.open(link: isolated.pairingFileURL) {} else { XCTFail("Unexpected import") }
         XCTAssertEqual(try Data(contentsOf: isolated.pairingFileURL), saved)
         XCTAssertNil(model.pairingVerifiedAt)
+    }
+
+    func testSigningUpdatesPageShowsVersionAndExpiryInComputerPreparedMode() async throws {
+        let isolated = try IsolatedTestStorage()
+        defer { try? isolated.tearDown() }
+        let model = AppModel(storage: isolated.storage, computerPrepared: true)
+        XCTAssertEqual(model.capabilities.installRoute, .computer)
+
+        let accessibility = try AutomationAccessibilityScope()
+        defer { accessibility.restore() }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let host = TestWindowHost()
+        defer { host.hide() }
+        let window = try host.show(
+            NavigationStack { SigningUpdatesPage() }.environment(model),
+            frame: CGRect(x: 0, y: 0, width: scene.screen.bounds.width, height: 1200)
+        )
+
+        let versionLabel = AppLocalization.text(LocalizedStringResource("Version"))
+        let signedUntilLabel = AppLocalization.text(LocalizedStringResource("Signed Until"))
+        let footerLabel = AppLocalization.text(LocalizedStringResource("Update or renew Poki with the computer or marketplace you used to install it."))
+        let appleAccountLabel = AppLocalization.text(LocalizedStringResource("Apple Account"))
+        let prepareRenewalLabel = AppLocalization.text(LocalizedStringResource("Prepare Renewal Now"))
+
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let labels = TestAccessibility.allElements(in: window).compactMap(\.accessibilityLabel)
+            return labels.contains { $0.contains(versionLabel) } && labels.contains { $0.contains(signedUntilLabel) }
+        }, object: nil)
+        await fulfillment(of: [ready], timeout: 5)
+
+        let labels = TestAccessibility.allElements(in: window).compactMap(\.accessibilityLabel)
+        XCTAssertTrue(labels.contains { $0.contains(versionLabel) }, "Expected Version row; saw \(labels)")
+        XCTAssertTrue(labels.contains { $0.contains(signedUntilLabel) }, "Expected Signed Until row; saw \(labels)")
+        XCTAssertTrue(labels.contains { $0.contains(footerLabel) }, "Expected renewal footer; saw \(labels)")
+        XCTAssertFalse(labels.contains { $0.contains(appleAccountLabel) }, "Computer-managed mode must not offer on-device Apple Account sign-in; saw \(labels)")
+        XCTAssertFalse(labels.contains { $0.contains(prepareRenewalLabel) }, "Computer-managed mode must not offer on-device renewal actions; saw \(labels)")
     }
 }

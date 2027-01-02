@@ -192,8 +192,7 @@ struct SigningUpdatesPage: View {
     var body: some View {
         List {
             if model.capabilities.installRoute == .computer {
-                Text("Update or renew Poki with the computer or marketplace you used to install it.")
-                    .settingsFooter()
+                ComputerSigningSection()
             } else {
                 SigningSection()
             }
@@ -209,6 +208,31 @@ struct SigningUpdatesPage: View {
                 await signer.lookUp()
             }
     }
+}
+
+/// Read-only signing info shown when Poki is managed from a computer or marketplace (no on-device
+/// self-signing or loopback connection).
+struct ComputerSigningSection: View {
+    @Environment(AppModel.self) private var model
+    private var signer: SelfSigner { model.signer }
+
+    var body: some View {
+        Section {
+            SettingsRow(title: "Version", symbol: "info", value: "\(signer.installedVersion) (\(signer.installedBuild))")
+            SignedUntilRow(expiry: signer.expiry, countdownColor: signingCountdownColor(daysLeft: signer.daysLeft))
+        } footer: {
+            Group {
+                Text("Update or renew Poki with the computer or marketplace you used to install it.")
+            }
+            .settingsFooter()
+        }
+    }
+}
+
+/// Amber when the next build is due, red on the last day.
+private func signingCountdownColor(daysLeft: Double?) -> Color {
+    guard let days = daysLeft else { return Color(.secondaryLabel) }
+    return days <= 1 ? Tint.red : days <= SelfSigner.refreshWithDaysLeft ? Tint.amberInk : Color(.secondaryLabel)
 }
 
 /// The Apple Account's row: the account's address under its name, whole until it is too long for the line and
@@ -313,8 +337,7 @@ struct SigningSection: View {
 
     /// Amber when the next build is due, red on the last day.
     private var countdownColor: Color {
-        guard let days = signer.daysLeft else { return Color(.secondaryLabel) }
-        return days <= 1 ? Tint.red : days <= SelfSigner.refreshWithDaysLeft ? Tint.amberInk : Color(.secondaryLabel)
+        signingCountdownColor(daysLeft: signer.daysLeft)
     }
 
     private var footer: String {
