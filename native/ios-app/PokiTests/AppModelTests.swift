@@ -613,6 +613,16 @@ final class PasscodeTests: XCTestCase {
             XCTAssertNotEqual(text, "untranslated", "\(language) has no entry for the passcode note's body")
         }
     }
+
+    func testTurnOnAutomationTextIsTranslated() throws {
+        for language in ["zh-Hans", "zh-Hant"] {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"), language)
+            let table = try XCTUnwrap(Bundle(path: path), language)
+            for key in [AppModel.passcodeMissedMessage.key, "Turn On Automation", "Turn On Automation ›"] {
+                XCTAssertNotEqual(table.localizedString(forKey: key, value: "untranslated", table: nil), "untranslated", "\(language): \(key)")
+            }
+        }
+    }
 }
 
 /// iOS asks the owner for the passcode before it allows automation, after Poki restarts and 8 hours
@@ -1241,7 +1251,7 @@ final class InProcessPasscodeTests: XCTestCase {
         await waitFor("iOS gave up on the passcode") { !self.model.passcodeHint && !self.model.host.currentRunner.describe.hasPrefix("starting") }
         let failed = model.host.currentRunner.describe
         XCTAssertTrue(failed.contains("owner did not enter the iPhone passcode"), failed)
-        XCTAssertTrue(failed.contains("the owner turns Poki off and on"), failed)
+        XCTAssertTrue(failed.contains("the owner needs to turn automation on again on the iPhone"), failed)
 
         // Poki does not ask again by itself, so the next call hears it at once instead of waiting.
         let core = PokiCore(config: CoreConfig(), host: model.host, transport: SessionScreenTransport(session: session))
@@ -1250,6 +1260,104 @@ final class InProcessPasscodeTests: XCTestCase {
         XCTAssertTrue(look.isError, look.text)
         XCTAssertTrue(look.text.contains("owner did not enter the iPhone passcode"), look.text)
         XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+    }
+
+    /// Automation is asked for, iOS puts its passcode screen up, and the open ends with `answer`.
+    private func missThePasscode(_ answer: [String: Any] = ["ok": false, "code": "com.apple.dt.XCTest.XCTFuture 1000",
+                                                           "detail": "Timed out while enabling automation mode.", "seconds": 60.0]) async {
+        await prepareWithoutPhoneTask()
+        session.holdNextOpen()
+        model.wakeRunner()
+        await waitFor("the open is under way") { self.session.isHoldingOpen }
+        session.setAuthorizationWait(4)
+        model.checkIdle()
+        XCTAssertTrue(model.passcodeHint)
+        session.answer(answer)
+        await waitFor("iOS gave up on the passcode") { self.model.host.currentRunner.describe.contains("did not enter the iPhone passcode") }
+    }
+
+    private func assertPhoneCallsAskForTheOwner(file: StaticString = #filePath, line: UInt = #line) async {
+        let core = PokiCore(config: CoreConfig(), host: model.host, transport: SessionScreenTransport(session: session))
+        for (name, arguments) in [("status", "{}"), ("look", "{}"), ("do", #"{"actions":[{"button":"home"}]}"#), ("look", "{}")] {
+            let started = Date()
+            let answer = await core.callTool(name, arguments: arguments)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 3, "\(name) waited", file: file, line: line)
+            XCTAssertTrue(answer.text.contains("the owner needs to turn automation on again on the iPhone"), "\(name): \(answer.text)", file: file, line: line)
+            XCTAssertFalse(answer.text.contains("starting"), "\(name): \(answer.text)", file: file, line: line)
+        }
+    }
+
+    /// GitHub issue 1337: standing by after a missed passcode forgot it, and every later call heard "starting".
+    func testAMissedPasscodeIsStillAnsweredAfterStandingBy() async throws {
+        await missThePasscode()
+        await standByWhenIdle()
+        try await captureSessionState("automation-declined")
+        let asked = expectation(description: "no request asks iOS again")
+        asked.isInverted = true
+        session.onPrepare = { asked.fulfill() }
+
+        await assertPhoneCallsAskForTheOwner()
+        model.wakeRunner()
+        model.becameActive()
+        await assertPhoneCallsAskForTheOwner()
+
+        await fulfillment(of: [asked], timeout: 1)
+        XCTAssertFalse(model.preparingPhone)
+    }
+
+    func testACancelledPasscodeScreenIsStillAnsweredAfterStandingBy() async {
+        await missThePasscode(["ok": false, "code": "automation_cancelled", "detail": "The owner cancelled.", "seconds": 5.0])
+        await standByWhenIdle()
+        let asked = expectation(description: "no request asks iOS again")
+        asked.isInverted = true
+        session.onPrepare = { asked.fulfill() }
+
+        await assertPhoneCallsAskForTheOwner()
+
+        await fulfillment(of: [asked], timeout: 1)
+    }
+
+    func testTurningAutomationOnAgainLetsTheNextReadWork() async throws {
+        let savedLanguage = AppLocalization.shared.preference
+        AppLocalization.shared.preference = "en"
+        defer { AppLocalization.shared.preference = savedLanguage }
+        await missThePasscode()
+        await standByWhenIdle()
+        let notice = try XCTUnwrap(model.automationDeclinedNotice)
+        XCTAssertEqual(SetupIssueHint.home(model: model)?.message, notice)
+        XCTAssertEqual(SetupIssueHint.first(model: model)?.message, notice)
+        let labels = try await renderedLabels(of: NavigationStack { SetupSettingsPage(path: .constant(NavigationPath())) }, model: model)
+        XCTAssertTrue(labels.contains { $0.contains("Turn On Automation") }, "\(labels)")
+
+        let asked = expectation(description: "turning on asks iOS for nothing by itself")
+        asked.isInverted = true
+        session.onPrepare = { asked.fulfill() }
+        model.turnOnAutomationAgain()
+        XCTAssertNil(model.automationDeclinedNotice)
+        await fulfillment(of: [asked], timeout: 1)
+        session.onPrepare = nil
+
+        model.prepareForTask()
+        await finishPreparing()
+        let core = PokiCore(config: CoreConfig(), host: model.host, transport: SessionScreenTransport(session: session))
+        let look = await core.callTool("look", arguments: "{}")
+        XCTAssertFalse(look.isError, look.text)
+        XCTAssertTrue(look.text.contains("General"), look.text)
+    }
+
+    func testAFirstStartStillSaysStarting() async {
+        await prepareWithoutPhoneTask()
+        session.holdNextOpen()
+        model.wakeRunner()
+        await waitFor("the first open is under way") { self.session.isHoldingOpen }
+
+        let core = PokiCore(config: CoreConfig(), host: model.host, transport: SessionScreenTransport(session: session))
+        let status = await core.callTool("status", arguments: "{}")
+        XCTAssertTrue(status.text.contains("runner: starting"), status.text)
+        XCTAssertNil(model.automationDeclinedNotice)
+
+        session.answer(nil)
+        await waitFor("automation is open") { self.model.hasOpenInProcessSession }
     }
 
     /// Issue 347: an open that is only slow (the session, or its first read) is not iOS asking for

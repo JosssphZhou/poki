@@ -70,12 +70,13 @@ enum InProcessSession: Equatable {
         case .waitingForPasscode:
             return .awaitingAutomationAuthorization("iOS is waiting for the owner to allow UI automation in the system prompt on the iPhone. The Live Activity asks them. Continue the task once automation is ready")
         case .passcodeMissed:
-            return .automationAuthorizationDeclined("the owner did not enter the iPhone passcode when iOS asked for it to allow automation (cancelled, or a minute passed). Nothing was sent, and Poki does not ask again by itself: the owner turns Poki off and on to be asked again",
-                           fix: "Turn Poki off and on, then enter the iPhone passcode when iOS asks for it to allow automation")
+            return .automationAuthorizationDeclined("the owner did not enter the iPhone passcode when iOS asked for it to allow automation (cancelled, or a minute passed). Nothing was sent, and Poki does not ask again by itself: the owner needs to turn automation on again on the iPhone",
+                           fix: "Open Poki and tap Turn On Automation")
         case .failed("open_poki_first", _): return Self.openPokiFirst
         case .failed(let code, let detail):
             if code == "passcode_declined" {
-                return .automationAuthorizationDeclined(detail, fix: "Turn Poki off and on to ask again")
+                return .automationAuthorizationDeclined("\(detail). Nothing was sent: the owner needs to turn automation on again on the iPhone",
+                                                        fix: "Open Poki and tap Turn On Automation")
             }
             if code == "session_unreadable" {
                 return .failed("the automation session opened but could not read the screen (\(detail)). Nothing was sent, and that session was closed; the next call opens a new one",

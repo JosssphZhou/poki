@@ -228,13 +228,40 @@ final class AppModel {
         passcodeHeadsUp = false
         passcodeHeldOpen = nil
         if wasHoldingAnOpen {
-            InProcessWDA.gate.withLock { $0.declined = true }
             inProcessSession = .failed(code: "passcode_declined", detail: "the owner cancelled automation authorization")
+            declineAutomation(inProcessSession)
             host.update(runner: coreState(of: runner))
         }
     }
     /// The in-process open waiting for Continue on the passcode note: its reason.
     private var passcodeHeldOpen: String?
+    /// The passcode request for automation was cancelled or timed out. Nothing asks again until the
+    /// owner turns automation on.
+    private(set) var automationDeclined = false
+    static let passcodeMissedMessage: LocalizedStringResource = "iOS asked for the iPhone passcode to allow automation, but it was not entered. Turn automation on again, then send your task."
+    var automationDeclinedNotice: String? {
+        sessionOn && automationDeclined ? AppLocalization.text(Self.passcodeMissedMessage) : nil
+    }
+    /// Standing by forgets the session's state, so `host` holds this answer for every phone call.
+    private func declineAutomation(_ state: InProcessSession) {
+        InProcessWDA.gate.withLock { $0.declined = true }
+        automationDeclined = true
+        host.hold(state.agentState)
+    }
+    private func clearAutomationDecline() {
+        InProcessWDA.gate.withLock { $0.declined = false }
+        automationDeclined = false
+        host.hold(nil)
+    }
+    /// The owner's Turn On Automation. As turning Poki off and on, it asks iOS for nothing by itself:
+    /// the next phone step does.
+    func turnOnAutomationAgain() {
+        guard sessionOn, automationDeclined else { return }
+        clearAutomationDecline()
+        log.add("runner", "the owner turned automation on again")
+        if case .closing = inProcessSession {} else { inProcessSession = .idle }
+        standBy(reason: nil, keepingDone: true)
+    }
     /// The hand-off the agent asked the owner for, while it waits (shown on the home screen too).
     private(set) var handoffText: String? { didSet { historyTaskChanged() } }
     private var launchingSince: Date?
@@ -1089,7 +1116,7 @@ final class AppModel {
                 let passcodeMissed = !unreadable && (waitedForPasscode || detail.localizedCaseInsensitiveContains("enabling automation mode"))
                 // Cancelled (or left) iOS's passcode screen: Poki does not open it again by itself.
                 if !ok, passcodeMissed {
-                    InProcessWDA.gate.withLock { $0.declined = true }
+                    self.declineAutomation(.passcodeMissed)
                     self.log.add("runner", "the passcode for automation was not entered: Poki will not ask again until it is turned on again")
                 }
                 self.inProcessSession = ok ? .open : passcodeMissed ? .passcodeMissed : .failed(code: "\(result["code"] ?? "unknown")", detail: detail)
@@ -1520,13 +1547,13 @@ final class AppModel {
             return
         }
         if computerPrepared {
-            InProcessWDA.gate.withLock { $0.declined = false }
+            clearAutomationDecline()
             beginSession()
             return
         }
         diskImage.refreshAvailability()
         // Turning on is the owner asking for automation again, after a cancelled passcode screen too.
-        InProcessWDA.gate.withLock { $0.declined = false }
+        clearAutomationDecline()
         // The first automation after a restart (or ever) brings up iOS's own passcode screen. With
         // Poki in front, the owner is told first that it is expected and that Poki cannot see it.
         // Start asks for everything at once: the note now, and on Continue the session's first open
@@ -2261,7 +2288,7 @@ final class AppModel {
                 inProcessSession = .closing(reopen: true)
                 return
             }
-            if inProcessSession == .idle { inProcessSession = .opening }
+            if inProcessSession == .idle, !automationDeclined { inProcessSession = .opening }
             if !runnerPaused { warmInProcess(asked); return }
         }
         guard sessionOn, runnerPaused else { return }
@@ -3733,7 +3760,7 @@ final class AppModel {
         case .idle, .closing, .opening, .open, .waitingForPasscode, .failed("open_poki_first", _), .failed("open_under_way", _):
             return nil
         case .passcodeMissed, .failed("passcode_declined", _):
-            return (AppLocalization.text(LocalizedStringResource("iOS asked for the iPhone passcode to allow automation, but it was not entered. Turn Poki off and on, then enter the passcode.")), false)
+            return (AppLocalization.text(Self.passcodeMissedMessage), false)
         case .failed where computerPrepared:
             return (AppLocalization.text(LocalizedStringResource("Automation could not start. Check Developer Mode and UI Automation, then prepare this iPhone again with Poki Setup.")), true)
         case .failed(let code, _) where loopback.cellularOnly:

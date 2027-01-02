@@ -773,6 +773,12 @@ struct SetupSettingsPage: View {
                     Button("Continue") { model.continueAfterPasscodeHeadsUp() }
                     Button("Cancel", role: .cancel) { model.cancelPasscodeHeadsUp() }
                 }
+            } else if let notice = model.automationDeclinedNotice {
+                Section {
+                    Text(verbatim: notice).font(.allo(.subheadline))
+                    Button("Turn On Automation") { model.turnOnAutomationAgain() }
+                        .accessibilityIdentifier("connection.turnOnAutomation")
+                }
             } else if let failure {
                 Section {
                     failure.font(.allo(.subheadline))

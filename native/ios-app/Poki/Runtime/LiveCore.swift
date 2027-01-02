@@ -179,8 +179,11 @@ final class AppCoreHost: CoreHost, @unchecked Sendable {
 
     func update(key: Curve25519.Signing.PrivateKey?, hashes: [String]) { lock.withLock { self.key = key; self.hashes = hashes } }
     func update(runner: RunnerState) { lock.withLock { self.runner = runner } }
+    private var held: RunnerState?
+    /// While automation waits for the owner, every call reads `state`, and none wakes or retries it.
+    func hold(_ state: RunnerState?) { lock.withLock { held = state } }
     /// Status queries must not wake or retry automation.
-    var currentRunner: RunnerState { lock.withLock { runner } }
+    var currentRunner: RunnerState { lock.withLock { held ?? runner } }
     func onRestart(_ action: @escaping @Sendable () -> Void) { lock.withLock { restart = action } }
     func onWake(_ action: @escaping @Sendable () -> Void) { lock.withLock { wake = action } }
     func onWarmUp(_ action: @escaping @Sendable () -> Void) { lock.withLock { warm = action } }
@@ -244,6 +247,7 @@ final class AppCoreHost: CoreHost, @unchecked Sendable {
     func runnerState() -> RunnerState {
         let (state, then) = lock.withLock { () -> (RunnerState, (@Sendable () -> Void)?) in
             guard !PhoneOperationCancellation.stopped else { return (runner, nil) }
+            if let held { return (held, nil) }
             guard paused else {
                 // Failed, or still starting: the app is asked to (re)open its session. Opening is
                 // idempotent and the app ignores the ask while an open is under way, so a call that

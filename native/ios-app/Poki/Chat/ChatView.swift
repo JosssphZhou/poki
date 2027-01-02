@@ -523,6 +523,9 @@ struct SetupIssueHint: Equatable {
         if let runnerHint = runnerIssue(model: model) {
             return runnerHint
         }
+        if let declinedHint = automationDeclinedIssue(model: model) {
+            return declinedHint
+        }
         if let localHint = localSessionIssue(model: model) {
             return localHint
         }
@@ -578,6 +581,11 @@ struct SetupIssueHint: Equatable {
         return nil
     }
 
+    /// Automation waits for the owner; Setup has the button that turns it on again.
+    @MainActor static func automationDeclinedIssue(model: AppModel) -> SetupIssueHint? {
+        model.automationDeclinedNotice.map { SetupIssueHint(message: $0, link: AppLocalization.text(LocalizedStringResource("Turn On Automation ›")), target: .setup) }
+    }
+
     /// Poki's own session did not open on the mounted image (ESP-448).
     @MainActor static func localSessionIssue(model: AppModel) -> SetupIssueHint? {
         model.localSessionTrouble.map { SetupIssueHint(message: $0.text, link: AppLocalization.text(LocalizedStringResource("Open Setup ›")), target: .setup) }
@@ -588,7 +596,7 @@ extension SetupIssueHint {
     /// The home page's line. In the last two days of signing it says Poki stops opening (main's home
     /// warning, ESP-222): after what keeps the current task from running, ahead of open setup steps.
     @MainActor static func homeLine(model: AppModel) -> SetupIssueHint? {
-        if let now = runnerIssue(model: model) ?? localSessionIssue(model: model) { return now }
+        if let now = runnerIssue(model: model) ?? automationDeclinedIssue(model: model) ?? localSessionIssue(model: model) { return now }
         if let warning = ExpiryWarning(expiry: model.signer.expiry) {
             return SetupIssueHint(message: AppLocalization.text(LocalizedStringResource("Poki’s signing ends soon")) + "\n" + warning.message,
                                   link: AppLocalization.text(LocalizedStringResource("Open Updates ›")), target: .updates)

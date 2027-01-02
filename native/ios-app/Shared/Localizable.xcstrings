@@ -54474,18 +54474,50 @@
         }
       }
     },
-    "iOS asked for the iPhone passcode to allow automation, but it was not entered. Turn Poki off and on, then enter the passcode.": {
+    "iOS asked for the iPhone passcode to allow automation, but it was not entered. Turn automation on again, then send your task.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "iOS 要求输入 iPhone 锁屏密码以允许自动化，但未完成输入。先关闭再开启 Poki，然后输入密码。"
+            "value": "iOS 要求输入 iPhone 锁屏密码以允许自动化，但未完成输入。请重新开启自动化，然后发送任务。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "iOS 要求輸入 iPhone 鎖屏密碼以允許自動化，但未完成輸入。先關閉再開啟 Poki，然後輸入密碼。"
+            "value": "iOS 要求輸入 iPhone 鎖屏密碼以允許自動化，但未完成輸入。請重新開啟自動化，然後傳送任務。"
+          }
+        }
+      }
+    },
+    "Turn On Automation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新开启自动化"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新開啟自動化"
+          }
+        }
+      }
+    },
+    "Turn On Automation ›": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新开启自动化 ›"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新開啟自動化 ›"
           }
         }
       }
