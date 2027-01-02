@@ -2374,6 +2374,35 @@ final class FrontendSubtractionTests: XCTestCase {
         savedSetup.save()
     }
 
+    private func prepareRelayDefaults(_ defaults: UserDefaults = .standard) -> () -> Void {
+        let snapshot = DefaultsSnapshot(keys: ["relayAddress", "relayEnabled", "wantsOn"], defaults: defaults, clear: true)
+        return { snapshot.restore() }
+    }
+
+    func testRelayFixtureRestoresPreferencesAfterSessionStop() throws {
+        let suite = try IsolatedDefaultsSuite(prefix: "relay-session")
+        defer { suite.tearDown() }
+        let defaults = suite.defaults
+        for populated in [false, true] {
+            if populated {
+                defaults.set("https://saved.invalid", forKey: "relayAddress")
+                defaults.set(false, forKey: "relayEnabled")
+                defaults.set(true, forKey: "wantsOn")
+            }
+            let restore = prepareRelayDefaults(defaults)
+            XCTAssertNil(defaults.object(forKey: "wantsOn"))
+            XCTAssertNil(defaults.object(forKey: "relayAddress"))
+            XCTAssertNil(defaults.object(forKey: "relayEnabled"))
+            defaults.set("https://relay.invalid", forKey: "relayAddress")
+            defaults.set(true, forKey: "relayEnabled")
+            defaults.set(false, forKey: "wantsOn")
+            restore()
+            XCTAssertEqual(defaults.string(forKey: "relayAddress"), populated ? "https://saved.invalid" : nil)
+            XCTAssertEqual(defaults.object(forKey: "relayEnabled") as? Bool, populated ? false : nil)
+            XCTAssertEqual(defaults.object(forKey: "wantsOn") as? Bool, populated ? true : nil)
+        }
+    }
+
     /// Every incomplete setup step produces a direct-link hint in ChatView that targets that exact
     /// SetupStepPage, and completing all steps clears the setup-step hint.
     func testChatSetupIssueHintLinksDirectlyToFirstIncompleteStep() {
@@ -2399,19 +2428,15 @@ final class FrontendSubtractionTests: XCTestCase {
     /// Resume, as main's Pause and Resume pair does. Before, the one tile still said Pause there, and
     /// Pause turned Poki off.
     func testDetailsOffersResumeWhileStandingBy() {
-        UserDefaults.standard.removeObject(forKey: "wantsOn")
+        let restore = prepareRelayDefaults()
+        defer { restore() }
         let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
         XCTAssertEqual(PowerTile(model: model, running: false), .turnOn)
 
         model.loopback.simulate(.working(ms: 9))
         model.setup.loopback = .proxy
         _ = model.setRelay("https://relay.invalid")
-        defer {
-            model.stopSession()
-            UserDefaults.standard.removeObject(forKey: "relayAddress")
-            UserDefaults.standard.set(nil as Any?, forKey: "relayEnabled")
-            UserDefaults.standard.removeObject(forKey: "wantsOn")
-        }
+        defer { model.stopSession() }
         model.startSession()
         XCTAssertTrue(model.sessionOn && model.runnerPaused, "Turn On stands by until an agent asks")
         XCTAssertEqual(PowerTile(model: model, running: false), .resume)
@@ -2428,17 +2453,13 @@ final class FrontendSubtractionTests: XCTestCase {
     /// Standing by right after Turn On, or after the idle time, is not a pause: read from `runnerPaused`
     /// (what Pause and Resume go by), Poki looked asleep the moment it was turned on.
     func testOnlyTheOwnersPauseCountsAsResting() {
-        UserDefaults.standard.removeObject(forKey: "wantsOn")
+        let restore = prepareRelayDefaults()
+        defer { restore() }
         let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
         model.loopback.simulate(.working(ms: 9))
         model.setup.loopback = .proxy
         _ = model.setRelay("https://relay.invalid")
-        defer {
-            model.stopSession()
-            UserDefaults.standard.removeObject(forKey: "relayAddress")
-            UserDefaults.standard.set(nil as Any?, forKey: "relayEnabled")
-            UserDefaults.standard.removeObject(forKey: "wantsOn")
-        }
+        defer { model.stopSession() }
         model.startSession()
         XCTAssertTrue(model.runnerPaused)
         XCTAssertFalse(model.ownerPaused, "Turn On stands by; nobody paused it")
@@ -2466,7 +2487,8 @@ final class FrontendSubtractionTests: XCTestCase {
     /// Before, the owner's pause said Paused under a sleeping bear, and the island said it while
     /// standing by.
     func testStandingByAndTheOwnersPauseSayReady() throws {
-        UserDefaults.standard.removeObject(forKey: "wantsOn")
+        let restore = prepareRelayDefaults()
+        defer { restore() }
         let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
         let pairing = AppFiles.phonePairingFile
         if !FileManager.default.fileExists(atPath: pairing.path) {
@@ -2479,12 +2501,7 @@ final class FrontendSubtractionTests: XCTestCase {
         model.loopback.simulate(.working(ms: 9))
         model.setup.loopback = .proxy
         _ = model.setRelay("https://relay.invalid")
-        defer {
-            model.stopSession()
-            UserDefaults.standard.removeObject(forKey: "relayAddress")
-            UserDefaults.standard.set(nil as Any?, forKey: "relayEnabled")
-            UserDefaults.standard.removeObject(forKey: "wantsOn")
-        }
+        defer { model.stopSession() }
         let chat = ChatModel(app: model)
         model.startSession()
         XCTAssertTrue(model.runnerPaused)
@@ -2544,7 +2561,8 @@ final class FrontendSubtractionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: SelfSigner.handedIdentity) }
         try FileManager.default.createDirectory(at: SelfSigner.handedIdentity.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: SelfSigner.handedIdentity)
-        UserDefaults.standard.removeObject(forKey: "wantsOn")
+        let restore = prepareRelayDefaults()
+        defer { restore() }
 
         let model = AppModel(launcher: FakeLauncher(), pairer: FakePairing())
         XCTAssertTrue(model.wantsOn, "#79: Poki Setup install turns wantsOn on automatically")
@@ -2553,11 +2571,7 @@ final class FrontendSubtractionTests: XCTestCase {
         model.setup.loopback = .proxy
         _ = model.setRelay("https://relay.invalid")
         model.startSession()
-        defer {
-            model.stopSession()
-            UserDefaults.standard.removeObject(forKey: "relayAddress")
-            UserDefaults.standard.set(nil as Any?, forKey: "relayEnabled")
-        }
+        defer { model.stopSession() }
         model.wakeRunner()
         let done = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in ["failed", "running"].contains(model.runner.state) }, object: nil)
         await fulfillment(of: [done], timeout: 5)
