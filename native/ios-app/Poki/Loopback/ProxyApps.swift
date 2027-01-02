@@ -5,7 +5,7 @@ import UIKit
 /// keep their own VPN. Detected with canOpenURL (their schemes are listed in LSApplicationQueriesSchemes).
 /// The module files live in deploy/proxy-modules/.
 struct ProxyApp: Identifiable, Hashable {
-    enum Install: Hashable { case url(URL), toggle(String), snippet(String), appStore(URL) }
+    enum Install: Hashable { case url(URL), toggle(String), snippet(String), appStore(URL), unavailable }
     let id: String
     let name: String
     let scheme: String
@@ -55,14 +55,11 @@ enum ProxyApps {
                  install: .snippet("reflected_routes = 10.7.0.1/32"),
                  steps: ["Tap Copy below.", "In Quantumult X, edit your profile, paste the line under [general] and save.", "Reconnect Quantumult X, then come back here."],
                  documented: false),
-        ProxyApp(id: "clash-ios", name: "Clash for iOS", scheme: "", minimumVersion: "1.0.14",
-                 install: .snippet("tun:\n  loopback-address:\n    - 10.7.0.1"),
-                 steps: ["In Configuration Center, tap the info button next to the active configuration.",
-                         "In Inbound, tap Loopback Address. TestFlight 1.0.20 (237) opens the setting directly.",
-                         "If the row opens VPN & Routing, go to Advanced > Tunnel Address > Loopback Address.",
-                         "Select Override, add 10.7.0.1, and tap Save.",
-                         "Reconnect Clash and retry Local Connection in Poki.",
-                         "You can also edit the source YAML. Copy the snippet below and merge the address into the existing tun section or loopback-address list. Override Range / Coverage controls TUN routes."]),
+        ProxyApp(id: "clash-ios", name: "Clash for iOS", scheme: "", minimumVersion: "",
+                 install: .unavailable,
+                 steps: ["Clash iOS TestFlight 1.0.21 (247) reportedly removed local loopback. Existing YAML settings may be silently ignored.",
+                         "Clash's current documentation says loopback-address does not work on iPhone or iPad. The old UI and YAML cannot restore it on affected builds.",
+                         "Earlier 1.0.20 reports cover local loopback only, not a complete Poki connection. Choose another app above for Local Connection."]),
         ProxyApp(id: "clashmi", name: "Clash Mi", scheme: "clashmi", minimumVersion: "",
                  install: .snippet("tun:\n  loopback-address:\n    - 10.7.0.1"),
                  steps: ["Tap Copy below.", "In Clash Mi, paste the lines into the tun part of your profile and import it.", "Connect Clash Mi, then come back here."],
