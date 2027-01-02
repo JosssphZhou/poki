@@ -616,6 +616,9 @@ async function mintToken(options) {
   const body = await response.json().catch(() => ({}));
   // OpenAI echoes a masked key in some errors; keep even that out of logs and replies.
   if (!response.ok) throw upstreamError(response.status, upstreamErrorMessage(body, `client_secrets ${response.status}`));
+  if (typeof body?.value !== 'string' || !body.value.trim()) {
+    throw upstreamError(502, 'OpenAI returned no Realtime client secret');
+  }
   return { token: { value: body.value, expires_at: body.expires_at, model: session.model, local_tools: localTools }, prompt };
 }
 

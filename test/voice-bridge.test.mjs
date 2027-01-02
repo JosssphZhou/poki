@@ -11,7 +11,7 @@ import { fixture } from './fixture.mjs';
 import { root } from '../src/config.mjs';
 import { VOICE_SPEC_VERSION } from '../src/voice-behavior-spec.mjs';
 
-async function sessionBridge(t, { screenError, screenThrows, extraArgs = [], extraEnv = {}, failUpstream = false, upstreamErrorMessage = 'upstream failed', fixtureEnv = null, bridgeScript = join(root, 'bin/voice-bridge.mjs') } = {}) {
+async function sessionBridge(t, { tokenBody = { value: 'ek_test' }, screenError, screenThrows, extraArgs = [], extraEnv = {}, failUpstream = false, upstreamErrorMessage = 'upstream failed', fixtureEnv = null, bridgeScript = join(root, 'bin/voice-bridge.mjs') } = {}) {
   const dir = fixtureEnv ? fixtureEnv.POKI_MCP_STATE_DIR : await mkdtemp(join(tmpdir(), 'poki-voice-token-'));
   if (!fixtureEnv) t.after(() => rm(dir, { recursive: true, force: true }));
   const screenAction = screenThrows
@@ -25,7 +25,7 @@ async function sessionBridge(t, { screenError, screenThrows, extraArgs = [], ext
     globalThis.fetch = async (url, options) => {
       await writeFile(join(process.env.POKI_MCP_STATE_DIR, 'request.json'), JSON.stringify({ url, body: JSON.parse(options.body) }));
       if (${JSON.stringify(failUpstream)}) return Response.json({ error: { message: ${JSON.stringify(upstreamErrorMessage)} } }, { status: 502 });
-      if (url === 'https://api.openai.com/v1/realtime/client_secrets') return Response.json({ value: 'ek_test' });
+      if (url === 'https://api.openai.com/v1/realtime/client_secrets') return Response.json(${JSON.stringify(tokenBody)});
       if (url === 'https://api.openai.com/v1/live/sessions') return Response.json({ transport: { sdp: 'sdp-answer' } }, { status: 201 });
       if (url === 'https://api.openai.com/v1/responses') return ${screenAction};
       throw new Error('Unexpected upstream URL');
@@ -84,6 +84,20 @@ test('legacy voice token requests hint Chinese transcription for each interface 
     const { body: { session } } = await request();
     assert.equal(session.audio.input.transcription.language, 'zh');
     assert.ok(!session.tools.some(tool => tool.name === 'cancel_current_task'));
+  }
+});
+
+test('Realtime startup fails when a successful upstream response has no usable token', async t => {
+  for (const tokenBody of [{}, { value: '   ' }, { value: 42 }, null]) {
+    await t.test(JSON.stringify(tokenBody), async t => {
+      const { base, waitForEvent } = await sessionBridge(t, { tokenBody });
+      const response = await fetch(`${base}/token`);
+      assert.equal(response.status, 502);
+      assert.equal((await response.json()).error, 'upstream_server_error');
+      const startup = await waitForEvent(event => event.event === 'voice_startup');
+      assert.equal(startup.commit_state, 'failed');
+      assert.equal(startup.error_code, 'upstream_server_error');
+    });
   }
 });
 
