@@ -1265,13 +1265,17 @@ func withLocalization(_ language: String, _ body: () async throws -> Void) async
 }
 
 @MainActor
-func withIsolatedAskPoki(app: AppModel, chat: ChatModel, _ body: () async throws -> Void) async rethrows {
+func bindAskPoki(app: AppModel, chat: ChatModel) -> @MainActor () -> Void {
     let originalApp = AskPoki.app
     let originalChat = AskPoki.chat
-    AskPoki.install(app: app, chat: chat)
-    defer {
-        if let originalApp, let originalChat { AskPoki.install(app: originalApp, chat: originalChat) }
-    }
+    AskPoki.bind(app: app, chat: chat)
+    return { AskPoki.bind(app: originalApp, chat: originalChat) }
+}
+
+@MainActor
+func withIsolatedAskPoki(app: AppModel, chat: ChatModel, _ body: () async throws -> Void) async rethrows {
+    let restore = bindAskPoki(app: app, chat: chat)
+    defer { restore() }
     try await body()
 }
 

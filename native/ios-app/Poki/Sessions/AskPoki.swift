@@ -18,10 +18,14 @@ enum AskPoki {
     /// Hand-offs by the requester's session: the task under way, then its answer until it is read.
     private static var jobs: [String: Task<(text: String, success: Bool?), Never>] = [:]
 
-    static func install(app: AppModel, chat: ChatModel) {
+    static func bind(app: AppModel?, chat: ChatModel?) {
         self.app = app
         self.chat = chat
         refresh()
+    }
+
+    static func install(app: AppModel, chat: ChatModel) {
+        bind(app: app, chat: chat)
         NotificationCenter.default.addObserver(forName: ModelKeys.changed, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { refresh() }
         }
