@@ -807,7 +807,7 @@ extension Runner {
         let budget = min(2, until - now() - 0.5)
         guard !PhoneOperationCancellation.stopped, settingsApplied.value, limits.value == limited else { return failed }
         guard budget > 0.1 else { return fail(unresponsive: unresponsiveApp) }
-        let snapshot: (elements: [Element], foreground: Foreground, screenSize: ScreenSize?)
+        var snapshot: (elements: [Element], foreground: Foreground, screenSize: ScreenSize?)
         do {
             snapshot = try await tree(timeout: budget, format: format, countsAsMiss: false, appAfterSource: true)
         } catch {
@@ -815,19 +815,30 @@ extension Runner {
         }
         guard let bundle = snapshot.foreground.bundleID, !bundle.isEmpty, snapshot.foreground.pokiPane == nil,
               expectedApp == nil || bundle == expectedApp, !snapshot.elements.isEmpty else { return failed }
-        let treeAt = now()
+        var treeAt = now()
         lastForegroundBundleID.value = bundle
+        var picture: ScreenCapture?
+        var retakes = wantPicture ? 1 : 0
+        while wantPicture, !PhoneOperationCancellation.stopped {
+            let left = min(1.5, until - now() - 0.5)
+            guard left > 0.1, let fresh = try? await captureScreen(timeout: left), fresh.companion == nil,
+                  !fresh.data.isEmpty, fresh.startedAt >= treeAt else { break }
+            if fresh.finishedAt - treeAt <= Self.pictureLagLimit { picture = fresh; break }
+            guard retakes > 0, until - now() > 1.2, !PhoneOperationCancellation.stopped,
+                  let again = try? await tree(timeout: min(2, until - now() - 0.5), format: format, countsAsMiss: false, appAfterSource: true),
+                  again.foreground.bundleID == bundle, again.foreground.pokiPane == nil, !again.elements.isEmpty else { break }
+            retakes -= 1
+            snapshot = again
+            treeAt = now()
+        }
         var reading = Reading(elements: snapshot.elements, foreground: snapshot.foreground, treeAt: treeAt,
                               notes: ["accessibility recovered with \(limited.described); \(limited.caveat). Verify the target and field contents before sending. Never repeat an unconfirmed send."],
                               screenSize: snapshot.screenSize,
                               recoveringSnapshot: true)
-        let left = min(1.5, until - now() - 0.5)
-        if wantPicture, left > 0.1, !PhoneOperationCancellation.stopped,
-           let fresh = try? await captureScreen(timeout: left), fresh.companion == nil, !fresh.data.isEmpty,
-           fresh.startedAt >= treeAt, fresh.finishedAt - treeAt <= Self.pictureLagLimit {
-            reading.use(fresh)
-            reading.firstPictureStartedAt = fresh.startedAt
-            reading.firstPictureAt = fresh.finishedAt
+        if let picture {
+            reading.use(picture)
+            reading.firstPictureStartedAt = picture.startedAt
+            reading.firstPictureAt = picture.finishedAt
         } else if wantPicture {
             reading.notes.append("no fresh screenshot. Use the new element numbers only.")
         }

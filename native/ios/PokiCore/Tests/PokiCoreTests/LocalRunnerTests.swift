@@ -551,4 +551,39 @@ final class LocalRunnerTests: XCTestCase {
             XCTAssertFalse(failed.text.contains("handoff"), "mismatched responsive app should not emit unresponsive escape guidance: \(failed.text)")
         }
     }
+
+    /// Seen on CI's simulator: the read after a tap stalled, and the recovery's screenshot came
+    /// 630 ms after its shallow tree, so the answer had elements and no picture.
+    func testARecoveredReadTakesItsTreeAndScreenshotAgainWhenTheScreenshotCameLate() async throws {
+        let (core, wda, _) = makeCore { $0.sensitive.enabled = false }
+        wda.set("GET /wda/activeAppInfo") { _ in (200, ["value": ["bundleId": "com.example.chat", "name": "Chat"]]) }
+        _ = await core.call("look", [:])
+        let depth = LockedBox(50)
+        wda.set("POST /appium/settings") { body in
+            if let requested = body?["settings"]?["snapshotMaxDepth"]?.int { depth.value = requested }
+            return (200, ["value": .null])
+        }
+        let recoveryReads = LockedBox(0)
+        wda.set("GET /source") { _ in
+            if depth.value > 12 {
+                return (500, ["value": ["error": "unknown error", "message": "not sent: the app in front has not answered an accessibility request (pid 42) for 5 s (its main thread is busy)"]])
+            }
+            recoveryReads.update { $0 += 1 }
+            return (200, ["value": ["type": "XCUIElementTypeApplication", "label": "Chat", "rect": ["x": 0, "y": 0, "width": 390, "height": 844], "children": [["type": "XCUIElementTypeButton", "label": "OK", "rect": ["x": 10, "y": 100, "width": 100, "height": 44]]]]])
+        }
+        let recoveryPictures = LockedBox(0)
+        wda.set("GET /screenshot") { _ in
+            var late = false
+            if recoveryReads.value > 0 { recoveryPictures.update { late = $0 == 0; $0 += 1 } }
+            if late { try await Task.sleep(nanoseconds: 700_000_000) }
+            return (200, ["value": .string(Data("png".utf8).base64EncodedString())])
+        }
+
+        let answer = await core.call("look", [:])
+
+        XCTAssertTrue(answer.text.contains("accessibility recovered"), answer.text)
+        XCTAssertNotNil(answer.jpeg, answer.text)
+        XCTAssertFalse(answer.text.contains("no fresh screenshot"), answer.text)
+        XCTAssertEqual(recoveryReads.value, 2)
+    }
 }
