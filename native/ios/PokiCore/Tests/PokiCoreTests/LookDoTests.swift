@@ -2358,8 +2358,8 @@ final class LookDoTests: XCTestCase {
         XCTAssertEqual(core.runner.limits.value.depth, 50)
     }
 
-    func testLightApprovedSendRejectsChangedConversationOrDraftAndAllowsUnchanged() async {
-        func runApprovedSend(mutateWhileWaiting: @escaping @Sendable (ChatApp) -> Void) async -> (ToolResult, FakeWDA, ChatApp) {
+    func testLightApprovedSendRejectsChangedConversationOrDraftAndAllowsUnchanged() async throws {
+        func runApprovedSend(mutateWhileWaiting: @escaping @Sendable (ChatApp) -> Void) async throws -> (ToolResult, FakeWDA, ChatApp) {
             let wda = FakeWDA()
             let chat = ChatApp()
             chat.title.value = "Alice"
@@ -2380,25 +2380,21 @@ final class LookDoTests: XCTestCase {
                     return Int(trimmed.split(separator: " ").first ?? "")
                 }
                 .first
-            XCTAssertNotNil(sendRef, "Expected numbered Send button in screen text: \(read.text)")
+            let target = try XCTUnwrap(sendRef, "Expected numbered Send button in screen text: \(read.text)")
 
             let approveTask = Task {
-                for _ in 0..<40 {
-                    if let pending = core.pendingApproval {
-                        mutateWhileWaiting(chat)
-                        core.resolveApproval(id: pending.id, approved: true)
-                        return
-                    }
-                    try? await Task.sleep(nanoseconds: 25_000_000)
-                }
+                _ = await eventually { core.pendingApproval != nil }
+                let pending = try XCTUnwrap(core.pendingApproval, "Expected the send to require approval")
+                mutateWhileWaiting(chat)
+                core.resolveApproval(id: pending.id, approved: true)
             }
-            let result = await core.call("do", ["actions": [["tap": .number(Double(sendRef ?? 1))]], "light": true, "picture": false], session: "fast-voice")
-            await approveTask.value
+            let result = await core.call("do", ["actions": [["tap": .number(Double(target))]], "light": true, "picture": false], session: "fast-voice")
+            try await approveTask.value
             return (result, wda, chat)
         }
 
         // 1. Switching conversation inside the same chat app while waiting for approval must refuse sending.
-        let (switchedResult, switchedWDA, switchedChat) = await runApprovedSend { chat in
+        let (switchedResult, switchedWDA, switchedChat) = try await runApprovedSend { chat in
             chat.title.value = "Bob"
         }
         XCTAssertTrue(switchedResult.isError, switchedResult.text)
@@ -2407,7 +2403,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertFalse(switchedChat.messages.value.contains("See you tonight"))
 
         // 2. Editing the message draft while waiting for approval must refuse sending.
-        let (editedResult, editedWDA, editedChat) = await runApprovedSend { chat in
+        let (editedResult, editedWDA, editedChat) = try await runApprovedSend { chat in
             chat.field.value = "Different draft"
         }
         XCTAssertTrue(editedResult.isError, editedResult.text)
@@ -2416,7 +2412,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertFalse(editedChat.messages.value.contains("Different draft"))
 
         // 3. Unchanged conversation and draft proceeds cleanly after approval.
-        let (okResult, okWDA, okChat) = await runApprovedSend { _ in }
+        let (okResult, okWDA, okChat) = try await runApprovedSend { _ in }
         XCTAssertFalse(okResult.isError, okResult.text)
         XCTAssertEqual(okWDA.bodies("POST /wda/tap").count, 1)
         XCTAssertEqual(okChat.messages.value.last, "See you tonight")
