@@ -90,6 +90,11 @@ struct PokiDetailsView: View {
                                     warns: macRowState.warns, dot: macRowState.dot)
                     }
                     .accessibilityIdentifier("details.mac")
+                    NavigationLink(value: SettingsRoute.swb) {
+                        SettingsRow(title: "SwB", symbol: "bubble.left.and.bubble.right",
+                                    value: AppLocalization.text(SwBSession.shared.status.swbTitle))
+                    }
+                    .accessibilityIdentifier("details.swb")
                     // Named for what is on it: the dictation button and Poki's voice. Live voice starts in the chat.
                     NavigationLink(value: DetailsRoute.voice) {
                         SettingsRow(title: "Voice Interaction", symbol: "mic")
