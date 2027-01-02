@@ -4051,6 +4051,19 @@ extension VoiceModelTests {
         XCTAssertEqual(turnEvents.last?["hasSpeech"] as? Bool, false)
     }
 
+    func testFakeNotesProcessesActionsAroundLaunchInOrder() async {
+        let notes = FakeNotesApp()
+        _ = await notes.handle(name: "do", arguments: #"{"actions":[{"launch":"com.apple.mobilenotes"},{"tap":[350,820]},{"type":"Draft"}]}"#)
+        XCTAssertEqual(notes.openedApps, ["com.apple.mobilenotes"])
+        XCTAssertEqual(notes.draftCreations, 1)
+        XCTAssertEqual(notes.drafts, ["Draft"])
+
+        notes.unknownOnDraftCreate = true
+        _ = await notes.handle(name: "do", arguments: #"{"actions":[{"tap":1},{"launch":"com.apple.Preferences"}]}"#)
+        XCTAssertEqual(notes.draftCreations, 2)
+        XCTAssertEqual(notes.openedApps, ["com.apple.mobilenotes"])
+    }
+
     private func startLiveNotesDraft(useDeltaLook: Bool = false) async -> (FakeNotesApp, VoiceHarness) {
         let notes = FakeNotesApp()
         notes.useDeltaLookScreen = useDeltaLook
