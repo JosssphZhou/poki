@@ -97,6 +97,8 @@ pub struct Provider {
     /// `FALLBACK_REMOTES`; a test sets its own.
     fallbacks: Vec<String>,
     replace_outdated: bool,
+    #[cfg(test)]
+    lookup_url: Option<String>,
 }
 
 impl Provider {
@@ -105,7 +107,15 @@ impl Provider {
             Source::Remote { url } if RETIRED_REMOTES.contains(&url.trim_end_matches('/')) => Source::Remote { url: DEFAULT_REMOTE.into() },
             other => other,
         };
-        Provider { source, remote: None, last: None, fallbacks: FALLBACK_REMOTES.iter().map(|u| u.to_string()).collect(), replace_outdated: false }
+        Provider {
+            source,
+            remote: None,
+            last: None,
+            fallbacks: FALLBACK_REMOTES.iter().map(|u| u.to_string()).collect(),
+            replace_outdated: false,
+            #[cfg(test)]
+            lookup_url: None,
+        }
     }
 
     /// Moves to the next fallback server after Apple refused this one or it did not answer. False
@@ -158,7 +168,15 @@ impl Provider {
 
     #[cfg(test)]
     pub(crate) fn for_test(source: Source, headers: Headers) -> Self {
-        Provider { source, remote: None, last: Some(headers), fallbacks: Vec::new(), replace_outdated: false }
+        Provider {
+            source,
+            remote: None,
+            last: Some(headers),
+            fallbacks: Vec::new(),
+            replace_outdated: false,
+            #[cfg(test)]
+            lookup_url: None,
+        }
     }
 
     #[cfg(test)]
@@ -227,28 +245,46 @@ impl Provider {
                 }
             }
         }
-        // A server that does not answer is skipped for the next fallback, as one Apple refuses is.
-        let mut silent = Vec::new();
-        while self.remote.is_none() {
+        // A server that does not answer or fails provisioning/headers is skipped for the next
+        // fallback, as one Apple refuses is.
+        let mut failed = Vec::new();
+        let map = loop {
             let Source::Remote { url } = &self.source else { unreachable!() };
-            match remote::Client::new(url.clone()).await {
-                Ok(client) => self.remote = Some(client),
+            let current_url = url.trim_end_matches('/').to_string();
+            let result = match self.remote.as_mut() {
+                Some(client) => client.headers(self.replace_outdated).await,
+                None => match remote::Client::new(url.clone()).await {
+                    Ok(mut client) => {
+                        #[cfg(test)]
+                        if let Some(lookup_url) = &self.lookup_url {
+                            client.lookup_url = Some(lookup_url.clone());
+                        }
+                        let headers = client.headers(self.replace_outdated).await;
+                        if headers.is_ok() {
+                            self.remote = Some(client);
+                        }
+                        headers
+                    }
+                    Err(e) => Err(e),
+                },
+            };
+            match result {
+                Ok(map) => break map,
                 Err(e) => {
                     tracing::warn!("{e}");
-                    silent.push(url.trim_end_matches('/').to_string());
-                    if !self.rotate() || silent.len() > self.fallbacks.len() {
-                        if silent.len() == 1 {
+                    failed.push(current_url);
+                    if !self.rotate() || failed.len() > self.fallbacks.len() {
+                        if failed.len() == 1 {
                             return Err(e);
                         }
                         return Err(Error::msg(format!(
                             "None of the anisette servers answered ({}). Check this computer's internet connection, or set another server in Settings. Last error: {e}",
-                            silent.join(", ")
+                            failed.join(", ")
                         )));
                     }
                 }
             }
-        }
-        let map = self.remote.as_mut().unwrap().headers(self.replace_outdated).await?;
+        };
         let h = Headers { map: with_time(map), made_at: std::time::Instant::now() };
         self.last = Some(h.clone());
         Ok(h)
@@ -431,14 +467,15 @@ pub mod remote {
             let finish = urls.get("midFinishProvisioning").and_then(|u| u.as_string()).ok_or_else(|| Error::msg("no midFinishProvisioning"))?.to_string();
             let ws_url = format!("{}/v3/provisioning_session", self.url).replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
             let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(&ws_url, None, false, Some(ws_connector())).await.map_err(|e| Error::msg(format!("anisette provisioning: {e}")))?;
+            // Anisette v3 servers emit specific failure variants (`StartProvisioningError`,
+            // `EndProvisioningError`, `InvalidIdentifier`, `Timeout`, `Error`), so parse the
+            // envelope rather than a closed enum and surface every failure cleanly.
             #[derive(Deserialize)]
-            #[serde(tag = "result")]
-            enum Input {
-                GiveIdentifier,
-                GiveStartProvisioningData,
-                GiveEndProvisioningData { cpim: String },
-                ProvisioningSuccess { adi_pb: String },
-                Error { message: Option<String> },
+            struct Input {
+                result: String,
+                cpim: Option<String>,
+                adi_pb: Option<String>,
+                message: Option<String>,
             }
             let b64 = base64::engine::general_purpose::STANDARD;
             loop {
@@ -449,12 +486,13 @@ pub mod remote {
                     tokio_tungstenite::tungstenite::Message::Close(_) => return Err(Error::msg("the anisette server closed the provisioning session")),
                     _ => continue,
                 };
-                match serde_json::from_str::<Input>(&text)? {
-                    Input::GiveIdentifier => {
+                let input: Input = serde_json::from_str(&text)?;
+                match input.result.as_str() {
+                    "GiveIdentifier" => {
                         let out = serde_json::json!({ "identifier": b64.encode(&self.state.keychain_identifier) });
                         ws.send(tokio_tungstenite::tungstenite::Message::Text(out.to_string().into())).await.map_err(|e| Error::msg(e.to_string()))?;
                     }
-                    Input::GiveStartProvisioningData => {
+                    "GiveStartProvisioningData" => {
                         let body = plist_body(plist::Dictionary::new());
                         let res = self.apple_request(self.http.post(&start)).body(body).send().await?.bytes().await?;
                         let res: plist::Dictionary = plist::from_bytes(&res)?;
@@ -462,7 +500,8 @@ pub mod remote {
                         let out = serde_json::json!({ "spim": spim });
                         ws.send(tokio_tungstenite::tungstenite::Message::Text(out.to_string().into())).await.map_err(|e| Error::msg(e.to_string()))?;
                     }
-                    Input::GiveEndProvisioningData { cpim } => {
+                    "GiveEndProvisioningData" => {
+                        let cpim = input.cpim.ok_or_else(|| Error::msg("anisette server omitted cpim"))?;
                         let mut req = plist::Dictionary::new();
                         req.insert("cpim".into(), cpim.into());
                         let res = self.apple_request(self.http.post(&finish)).body(plist_body(req)).send().await?.bytes().await?;
@@ -471,14 +510,21 @@ pub mod remote {
                         let out = serde_json::json!({ "ptm": r.get("ptm").and_then(|s| s.as_string()).unwrap_or(""), "tk": r.get("tk").and_then(|s| s.as_string()).unwrap_or("") });
                         ws.send(tokio_tungstenite::tungstenite::Message::Text(out.to_string().into())).await.map_err(|e| Error::msg(e.to_string()))?;
                     }
-                    Input::ProvisioningSuccess { adi_pb } => {
+                    "ProvisioningSuccess" => {
+                        let adi_pb = input.adi_pb.ok_or_else(|| Error::msg("anisette server omitted adi_pb"))?;
                         self.state.adi_pb = Some(b64.decode(adi_pb.trim()).map_err(|e| Error::msg(format!("bad adi_pb: {e}")))?);
                         self.state.serial = Some(REMOTE_SERIAL.into());
                         self.state.save(&self.url)?;
                         let _ = ws.close(None).await;
                         return Ok(());
                     }
-                    Input::Error { message } => return Err(Error::msg(format!("anisette provisioning failed: {}", message.unwrap_or_default()))),
+                    other => {
+                        let detail = input.message.as_deref().map(str::trim).filter(|m| !m.is_empty());
+                        return Err(match detail {
+                            Some(msg) => Error::msg(format!("anisette provisioning failed ({other}): {msg}")),
+                            None => Error::msg(format!("anisette provisioning failed ({other})")),
+                        });
+                    }
                 }
             }
         }
@@ -528,35 +574,44 @@ pub mod remote {
         async fn fetch(&self) -> Result<HashMap<String, String>> {
             let b64 = base64::engine::general_purpose::STANDARD;
             #[derive(Deserialize)]
-            #[serde(tag = "result")]
-            enum Out {
-                GetHeadersError { message: String },
-                Headers {
-                    #[serde(rename = "X-Apple-I-MD-M")]
-                    machine_id: String,
-                    #[serde(rename = "X-Apple-I-MD")]
-                    otp: String,
-                    #[serde(rename = "X-Apple-I-MD-RINFO")]
-                    rinfo: String,
-                },
+            struct Out {
+                result: String,
+                message: Option<String>,
+                #[serde(rename = "X-Apple-I-MD-M")]
+                machine_id: Option<String>,
+                #[serde(rename = "X-Apple-I-MD")]
+                otp: Option<String>,
+                #[serde(rename = "X-Apple-I-MD-RINFO")]
+                rinfo: Option<String>,
             }
             let body = serde_json::json!({ "identifier": b64.encode(&self.state.keychain_identifier), "adi_pb": b64.encode(self.state.adi_pb.as_ref().unwrap()) });
             let out: Out = self.http.post(format!("{}/v3/get_headers", self.url)).json(&body).send().await?.json().await?;
-            match out {
-                Out::GetHeadersError { message } => Err(Error::msg(format!("anisette: {message}"))),
-                Out::Headers { machine_id, otp, rinfo } => Ok(HashMap::from([
-                    // "0" for an identity provisioned before Poki sent a serial number.
-                    ("X-Apple-I-SRL-NO".to_string(), self.state.serial.clone().unwrap_or_else(|| "0".into())),
-                    ("X-Apple-I-MD-M".to_string(), machine_id),
-                    ("X-Apple-I-MD".to_string(), otp),
-                    ("X-Apple-I-MD-RINFO".to_string(), rinfo),
-                    ("X-Apple-I-MD-LU".to_string(), self.state.md_lu()),
-                    ("X-Mme-Device-Id".to_string(), self.state.device_id()),
-                    ("X-Mme-Client-Info".to_string(), self.info.client_info.clone()),
-                    // GSA must see the same client the anisette data belongs to (Apple rejects a
-                    // mismatch with -80045 since October 2026).
-                    ("User-Agent".to_string(), self.info.user_agent.clone()),
-                ])),
+            match out.result.as_str() {
+                "Headers" => {
+                    let machine_id = out.machine_id.ok_or_else(|| Error::msg("anisette server omitted X-Apple-I-MD-M"))?;
+                    let otp = out.otp.ok_or_else(|| Error::msg("anisette server omitted X-Apple-I-MD"))?;
+                    let rinfo = out.rinfo.ok_or_else(|| Error::msg("anisette server omitted X-Apple-I-MD-RINFO"))?;
+                    Ok(HashMap::from([
+                        // "0" for an identity provisioned before Poki sent a serial number.
+                        ("X-Apple-I-SRL-NO".to_string(), self.state.serial.clone().unwrap_or_else(|| "0".into())),
+                        ("X-Apple-I-MD-M".to_string(), machine_id),
+                        ("X-Apple-I-MD".to_string(), otp),
+                        ("X-Apple-I-MD-RINFO".to_string(), rinfo),
+                        ("X-Apple-I-MD-LU".to_string(), self.state.md_lu()),
+                        ("X-Mme-Device-Id".to_string(), self.state.device_id()),
+                        ("X-Mme-Client-Info".to_string(), self.info.client_info.clone()),
+                        // GSA must see the same client the anisette data belongs to (Apple rejects a
+                        // mismatch with -80045 since October 2026).
+                        ("User-Agent".to_string(), self.info.user_agent.clone()),
+                    ]))
+                }
+                other => {
+                    let detail = out.message.as_deref().map(str::trim).filter(|m| !m.is_empty());
+                    Err(match detail {
+                        Some(msg) => Error::msg(format!("anisette: {msg}")),
+                        None => Error::msg(format!("anisette: {other}")),
+                    })
+                }
             }
         }
     }
@@ -707,6 +762,13 @@ mod tests {
     /// Apple's provisioning endpoints and an anisette v3 server in one. Keeps the path and headers
     /// of each HTTP request; `provisions` false closes every provisioning session at once.
     async fn provisioning_server(provisions: bool) -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+        provisioning_server_with_error(provisions, None).await
+    }
+
+    async fn provisioning_server_with_error(
+        provisions: bool,
+        ws_error: Option<&'static str>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
         use futures_util::{SinkExt, StreamExt};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio_tungstenite::tungstenite::Message;
@@ -726,7 +788,14 @@ mod tests {
                             return;
                         }
                         let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
-                        for ask in [r#"{"result":"GiveIdentifier"}"#, r#"{"result":"GiveStartProvisioningData"}"#, r#"{"result":"GiveEndProvisioningData","cpim":"cpim"}"#] {
+                        ws.send(Message::Text(r#"{"result":"GiveIdentifier"}"#.into())).await.unwrap();
+                        ws.next().await.unwrap().unwrap();
+                        if let Some(err_json) = ws_error {
+                            ws.send(Message::Text(err_json.into())).await.unwrap();
+                            let _ = ws.close(None).await;
+                            return;
+                        }
+                        for ask in [r#"{"result":"GiveStartProvisioningData"}"#, r#"{"result":"GiveEndProvisioningData","cpim":"cpim"}"#] {
                             ws.send(Message::Text(ask.into())).await.unwrap();
                             ws.next().await.unwrap().unwrap();
                         }
@@ -857,6 +926,48 @@ mod tests {
             assert_eq!(std::fs::read(&file).unwrap(), old);
             assert!(client.outdated());
             assert_eq!(client.headers(false).await.unwrap().get("X-Apple-I-SRL-NO").map(String::as_str), Some("0"));
+        });
+    }
+
+    #[test]
+    fn start_provisioning_error_is_reported_cleanly_without_json_variant_error() {
+        let (_home_guard, _dir) = crate::paths::test_home();
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            for (payload, expected_tag, expected_detail) in [
+                (r#"{"result":"StartProvisioningError","message":"busy"}"#, "StartProvisioningError", Some("busy")),
+                (r#"{"result":"EndProvisioningError","message":"bad ptm"}"#, "EndProvisioningError", Some("bad ptm")),
+                (r#"{"result":"InvalidIdentifier"}"#, "InvalidIdentifier", None),
+                (r#"{"result":"Timeout"}"#, "Timeout", None),
+            ] {
+                let (url, _) = provisioning_server_with_error(true, Some(payload)).await;
+                let mut p = Provider::new(Source::Remote { url: url.clone() });
+                p.fallbacks = vec![url.clone()];
+                p.lookup_url = Some(format!("{url}/lookup"));
+                let err = p.headers().await.unwrap_err().to_string();
+                assert!(!err.contains("unknown variant"), "{err}");
+                assert!(err.contains(expected_tag), "{err}");
+                if let Some(detail) = expected_detail {
+                    assert!(err.contains(detail), "{err}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn provisioning_error_rotates_to_the_next_fallback_server() {
+        let (_home_guard, _dir) = crate::paths::test_home();
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let (broken, _) = provisioning_server_with_error(true, Some(r#"{"result":"StartProvisioningError","message":"engine busy"}"#)).await;
+            let (working, _) = provisioning_server(true).await;
+            let mut p = Provider::new(Source::Remote { url: broken.clone() });
+            p.fallbacks = vec![broken.clone(), working.clone()];
+            p.lookup_url = Some(format!("{working}/lookup"));
+
+            let headers = p.headers().await.unwrap();
+            assert_eq!(headers.get("X-Apple-I-MD-M"), Some("mid-1"));
+            assert_eq!(headers.get("X-Apple-I-MD"), Some("otp-1"));
+            assert_eq!(headers.get("X-Apple-I-SRL-NO"), Some(REMOTE_SERIAL));
+            assert_eq!(p.source(), &Source::Remote { url: working });
         });
     }
 }
