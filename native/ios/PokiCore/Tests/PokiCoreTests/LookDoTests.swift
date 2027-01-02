@@ -1836,7 +1836,11 @@ final class LookDoTests: XCTestCase {
     func testWaitUntilReadsUntilTheTextAppears() async {
         let (core, wda, _) = makeCore()
         _ = await core.call("look", [:])
-        Task { try? await Task.sleep(nanoseconds: 400_000_000); wda.source([("Button", "General"), ("StaticText", "Done")]) }
+        // Only the second poll can see Done, even if the caller is delayed.
+        wda.set("GET /source") { [weak wda] _ in
+            wda?.source([("Button", "General"), ("StaticText", "Done")])
+            return (200, ["value": ["type": "XCUIElementTypeApplication", "label": "Settings", "children": []]])
+        }
         let result = await core.call("do", ["actions": [["wait_until": "done"]]])
         XCTAssertTrue(result.text.contains("wait_until: \"done\" appeared after"), result.text)
         XCTAssertFalse(result.text.contains("paused"), "no pause after a wait: \(result.text)")
@@ -1982,7 +1986,7 @@ final class LookDoTests: XCTestCase {
         XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, "must not tap through the newly popped keyboard: \(wda.bodies("POST /wda/tap"))")
     }
 
-    func testTheActionsGetTheirFullTimeAfterTheOwnerApproves() async {
+    func testTheActionsGetTheirFullTimeAfterTheOwnerApproves() async throws {
         let (core, wda, _) = makeCore { $0.approvalWait = 4; $0.toolDeadline = 3; $0.actionCap = 1.5; $0.readTimeout = 1 }
         wda.tree([
             Node("Alert", nil, [16, 80, 358, 120], [
@@ -1990,11 +1994,14 @@ final class LookDoTests: XCTestCase {
             ]),
         ], app: "Settings")
         _ = await core.call("look", [:])
-        Task {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            if let p = core.pendingApproval { core.resolveApproval(id: p.id, approved: true) }
+        let responder = Task {
+            _ = await eventually(3.5) { core.pendingApproval != nil }
+            let approval = try XCTUnwrap(core.pendingApproval)
+            try await Task.sleep(nanoseconds: 2_500_000_000)
+            core.resolveApproval(id: approval.id, approved: true)
         }
         let result = await core.call("do", ["actions": [["tap": 1]]])
+        try await responder.value
         XCTAssertFalse(result.isError, result.text)
         XCTAssertEqual(wda.bodies("POST /wda/tap").count, 1, result.text)
         XCTAssertTrue(result.text.contains("approval: approved on the phone after"), result.text)
