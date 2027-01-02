@@ -73,8 +73,45 @@ final class IsolatedDefaultsSuite {
     }
 }
 
+@MainActor
+final class OpenAIKeyFixtureTests: XCTestCase {
+    func testNestedKeyIsIsolatedAndRemovedAfterThrow() async throws {
+        enum Stop: Error { case expected }
+        try await TestKeychain.withOpenAIKey {
+            let outer = ModelKeys.defaultService
+            guard outer != Keychain.defaultService else { return XCTFail("Expected an isolated service") }
+            try Keychain.write(Data("synthetic-outer".utf8), account: "model-key.openai", service: outer)
+            var inner = ""
+            do {
+                try await TestKeychain.withOpenAIKey {
+                    inner = ModelKeys.defaultService
+                    XCTAssertNotEqual(inner, outer)
+                    XCTAssertTrue(ModelKeys.key(.openai, service: outer) == "synthetic-outer")
+                    let key = await ModelCredential.apiKey(for: .openai)
+                    XCTAssertTrue(key == "sk-test-direct-engine")
+                    throw Stop.expected
+                }
+                XCTFail("Expected the fixture to propagate the error")
+            } catch Stop.expected {}
+            XCTAssertEqual(ModelKeys.defaultService, outer)
+            XCTAssertTrue(ModelKeys.key(.openai) == "synthetic-outer")
+            XCTAssertNil(try Keychain.read("model-key.openai", service: inner))
+        }
+    }
+}
+
 /// Shared Keychain cleanup and synthetic Codex/JWT fixture helpers for tests.
 enum TestKeychain {
+    @MainActor
+    static func withOpenAIKey(_ body: @MainActor () async throws -> Void) async throws {
+        let service = "test.openai.\(UUID().uuidString)"
+        try Keychain.write(Data("sk-test-direct-engine".utf8), account: "model-key.openai", service: service)
+        defer { XCTAssertNoThrow(try Keychain.remove("model-key.openai", service: service)) }
+        try await ModelKeys.$defaultService.withValue(service) {
+            try await body()
+        }
+    }
+
     static func deleteAll(in service: String) throws {
         let items = try Keychain.readAll(service: service)
         for item in items {

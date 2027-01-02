@@ -23,21 +23,21 @@ final class QuestionNoticeAsyncTests: XCTestCase {
     }
 
     func testMergedDirectQuestionReachesTheChatScreen() async throws {
+        try await TestKeychain.withOpenAIKey(checkMergedDirectQuestionReachesTheChatScreen)
+    }
+
+    private func checkMergedDirectQuestionReachesTheChatScreen() async throws {
         let defaults = UserDefaults.standard
         let snapshot = DefaultsSnapshot(keys: ["chatEngine", "chat.provider", "chat.model.openai", "pokiChat"])
         let language = AppLocalization.shared.preference
-        let account = "model-key.openai"
-        let oldKey = try Keychain.read(account)
         defer {
             snapshot.restore()
             AppLocalization.shared.preference = language
-            if let oldKey { try? Keychain.write(oldKey, account: account) } else { Keychain.delete(account) }
         }
         AppLocalization.shared.preference = "en"
         defaults.removeObject(forKey: "pokiChat")
         defaults.set("direct", forKey: "chatEngine")
         ModelKeys.choose(.openai, model: "gpt-6.1-terra", in: .live)
-        try Keychain.write(Data("simulator-test-key".utf8), account: account)
 
         try await ModelServerStub.withStub(additionalHosts: ["api.openai.com"], responder: { _, body in
             let request = TestJSON.decodeObjectIfPresent(body)
