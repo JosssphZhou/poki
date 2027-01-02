@@ -4149,7 +4149,7 @@ final class ChatHarnessTests: XCTestCase {
         let priorOpenAIModel = UserDefaults.standard.object(forKey: "chat.model.openai")
         defer {
             URLProtocol.unregisterClass(OpenAIResponsesStub.self)
-            OpenAIResponsesStub.clear()
+            OpenAIResponsesStub.reset()
             if let priorKey { try? Keychain.write(priorKey, account: openAIKeyAccount) }
             else { Keychain.delete(openAIKeyAccount) }
             UserDefaults.standard.set(priorEngine, forKey: "chatEngine")
@@ -4191,12 +4191,11 @@ final class ChatHarnessTests: XCTestCase {
             "output": [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": "G1 is earliest."]]]],
         ])
 
-        OpenAIResponsesStub.clear()
-        OpenAIResponsesStub.replies = [
+        OpenAIResponsesStub.reset([
             (200, "application/json", turn1),
             (200, "application/json", turn2),
             (200, "application/json", turn3),
-        ]
+        ])
         URLProtocol.registerClass(OpenAIResponsesStub.self)
 
         let automation = FakeAutomation()
@@ -4229,7 +4228,7 @@ final class ChatHarnessTests: XCTestCase {
         let priorAsks = SensesUse.shared.agentAsks
         defer {
             URLProtocol.unregisterClass(OpenAIResponsesStub.self)
-            OpenAIResponsesStub.clear()
+            OpenAIResponsesStub.reset()
             if let priorKey { try? Keychain.write(priorKey, account: openAIKeyAccount) }
             else { Keychain.delete(openAIKeyAccount) }
             UserDefaults.standard.set(priorEngine, forKey: "chatEngine")
@@ -4248,12 +4247,11 @@ final class ChatHarnessTests: XCTestCase {
         }
         let done = Self.json(["id": "resp_done", "status": "completed",
                               "output": [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": "Done."]]]]])
-        OpenAIResponsesStub.clear()
-        OpenAIResponsesStub.replies = [
+        OpenAIResponsesStub.reset([
             (200, "application/json", call("raw", "screen_history")),
             (200, "application/json", call("context", SensesContext.name)),
             (200, "application/json", done),
-        ]
+        ])
         URLProtocol.registerClass(OpenAIResponsesStub.self)
 
         let automation = FakeAutomation()
@@ -4299,7 +4297,7 @@ final class ChatHarnessTests: XCTestCase {
         let priorEnabled = HistoryCapture.shared.enabled
         defer {
             URLProtocol.unregisterClass(OpenAIResponsesStub.self)
-            OpenAIResponsesStub.clear()
+            OpenAIResponsesStub.reset()
             if let priorKey { try? Keychain.write(priorKey, account: openAIKeyAccount) }
             else { Keychain.delete(openAIKeyAccount) }
             UserDefaults.standard.set(priorEngine, forKey: "chatEngine")
@@ -4316,8 +4314,7 @@ final class ChatHarnessTests: XCTestCase {
 
         let reply = Self.json(["id": "resp_done", "status": "completed",
                                "output": [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": "Done."]]]]])
-        OpenAIResponsesStub.clear()
-        OpenAIResponsesStub.replies = Array(repeating: (200, "application/json", reply), count: 3)
+        OpenAIResponsesStub.reset(Array(repeating: (200, "application/json", reply), count: 3))
         URLProtocol.registerClass(OpenAIResponsesStub.self)
 
         let automation = FakeAutomation()
@@ -5241,15 +5238,21 @@ private final class OpenAIResponsesStub: URLProtocol {
         }
     }
 
+    typealias Reply = (status: Int, type: String, body: String)
     private static let lock = NSLock()
-    nonisolated(unsafe) static var replies: [(status: Int, type: String, body: String)] = []
+    nonisolated(unsafe) private static var generation = UUID()
+    nonisolated(unsafe) private static var queued: [Reply] = []
     nonisolated(unsafe) private static var recorded: [Sent] = []
 
+    // A protocol instance may start loading after the next fixture has reset the script.
+    private let script = OpenAIResponsesStub.lock.withLock { OpenAIResponsesStub.generation }
     static var requests: [Sent] { lock.withLock { recorded } }
+    static var replies: [Reply] { lock.withLock { queued } }
 
-    static func clear() {
+    static func reset(_ replies: [Reply] = []) {
         lock.withLock {
-            replies.removeAll()
+            generation = UUID()
+            queued = replies
             recorded.removeAll()
         }
     }
@@ -5275,12 +5278,17 @@ private final class OpenAIResponsesStub: URLProtocol {
             return
         }
         let headers = Dictionary(uniqueKeysWithValues: (request.allHTTPHeaderFields ?? [:]).map { ($0.key.lowercased(), $0.value) })
-        let next = Self.lock.withLock { () -> (status: Int, type: String, body: String) in
+        let next = Self.lock.withLock { () -> Reply? in
+            guard script == Self.generation else { return nil }
             Self.recorded.append(Sent(url: request.url, headers: headers, body: body))
-            if Self.replies.isEmpty {
+            if Self.queued.isEmpty {
                 return (200, "text/event-stream", FakeCompletions.responsesText("No more scripted turns."))
             }
-            return Self.replies.removeFirst()
+            return Self.queued.removeFirst()
+        }
+        guard let next else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+            return
         }
         finish(status: next.status, type: next.type, body: next.body)
     }
@@ -5618,5 +5626,24 @@ final class SessionScreenTransport: HTTPTransport, @unchecked Sendable {
         }
         let response: JSON = ["value": value]
         return (200, response.data())
+    }
+}
+
+final class ResponsesScriptTests: XCTestCase {
+    func testLateLoadCannotConsumeTheNextChatScript() throws {
+        defer { OpenAIResponsesStub.reset() }
+        let url = try XCTUnwrap(URL(string: "https://fixture.invalid/v1/responses"))
+        let request = URLRequest(url: url)
+        OpenAIResponsesStub.reset()
+        let late = OpenAIResponsesStub(request: request, cachedResponse: nil, client: nil)
+        OpenAIResponsesStub.reset([(200, "application/json", "next")])
+
+        late.startLoading()
+        XCTAssertTrue(OpenAIResponsesStub.requests.isEmpty)
+        XCTAssertEqual(OpenAIResponsesStub.replies.first?.body, "next")
+
+        OpenAIResponsesStub(request: request, cachedResponse: nil, client: nil).startLoading()
+        XCTAssertEqual(OpenAIResponsesStub.requests.map(\.url), [url])
+        XCTAssertTrue(OpenAIResponsesStub.replies.isEmpty)
     }
 }
