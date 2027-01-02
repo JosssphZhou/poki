@@ -955,6 +955,7 @@ fn sms_code_answer(status: u16, bytes: &[u8]) -> Result<()> {
     match status {
         200..=299 => Ok(()),
         403 => Err(Error::NeedsPerson("Apple turned away text-message codes for this sign-in. Use a code from one of your Apple devices instead. On a device signed in to this Apple Account, open Settings > [your name] > Sign-In & Security > Get Verification Code.".into())),
+        500..=599 => Err(Error::msg(format!("Apple could not verify the text-message code (HTTP {status}). Try again later."))),
         _ => Err(wrong_code_message(1)),
     }
 }
@@ -1136,6 +1137,17 @@ mod step_tests {
         wrong.insert("ec".into(), (-21669).into());
         assert!(matches!(device_code_answer(400, &answer(wrong)), Err(Error::NeedsPerson(_))));
         assert!(is_rate_limit(&device_code_answer(429, b"").unwrap_err()));
+    }
+
+    #[test]
+    fn sms_server_failures_do_not_count_as_incorrect_codes() {
+        for status in [500, 503] {
+            let err = sms_code_answer(status, b"Service unavailable").unwrap_err();
+            assert!(!is_wrong_code(&err));
+            assert!(err.to_string().contains(&format!("HTTP {status}")));
+        }
+        assert!(is_wrong_code(&sms_code_answer(400, b"").unwrap_err()));
+        assert!(is_rate_limit(&sms_code_answer(503, br#"{"securityCode":{"securityCodeCooldown":true}}"#).unwrap_err()));
     }
 
     #[test]
