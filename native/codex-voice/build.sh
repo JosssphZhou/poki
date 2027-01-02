@@ -261,6 +261,11 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$release_codegen_units"
 if [[ "$mode" == test ]]; then
     cargo +stable test "${options[@]}" --lib -p poki-codex-voice -- --nocapture
 else
+    # Cargo may replace the archive before failing or being interrupted. Never
+    # let a later rollback reuse that archive under the previous input stamp.
+    if [[ "$mode" == build && -f "$stamp_file" ]]; then
+        rm "$stamp_file"
+    fi
     cargo +stable "$mode" "${options[@]}" --target "$target" -p poki-codex-voice
     if [[ "$mode" == build && -s "$output_lib" ]]; then
         printf '%s\n' "$fingerprint" > "$stamp_file"
