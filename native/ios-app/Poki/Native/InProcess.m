@@ -1212,6 +1212,8 @@ static NSInteger PKWorkspaceAppearanceOrder(NSArray<NSData *> *current, NSArray<
     uint64_t _duoPanelGeneration, _duoPanelRevision, _duoSample, _duoPublishedSample;
     /// The generation that has answered with an element tree, and the one being checked now.
     uint64_t _readableGeneration, _provingGeneration;
+    NSUInteger _daemonScreenshotMisses;
+    uint64_t _daemonScreenshotGeneration;
     NSLock *_proofLock;
 }
 
@@ -1720,6 +1722,7 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
     NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
     uint64_t generation = _sessions.generation;
     BOOL closed = [_sessions close];
+    @synchronized (self) { _daemonScreenshotMisses = 0; }
     return @{@"closed": @(closed), @"generation": @(generation), @"seconds": @(NSProcessInfo.processInfo.systemUptime - started),
              @"detail": [_sessions closeDetail] ?: @""};
 }
@@ -2002,6 +2005,21 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
     return data.length ? data : nil;
 }
 
+- (nullable NSData *)fallbackScreenshotForScreen:(id)screen kind:(NSString *__autoreleasing *)kind {
+    NSData *picture = nil;
+    SEL quality = NSSelectorFromString(@"screenshotDataForQuality:rect:error:");
+    NSString *rect = @"{CGRect={CGPoint=dd}{CGSize=dd}}";
+    if ([screen respondsToSelector:quality] && (PKMatches([screen methodSignatureForSelector:quality], "@", @[@"Q", rect, @"^@"]) || PKMatches([screen methodSignatureForSelector:quality], "@", @[@"q", rect, @"^@"]))) {
+        picture = PKAnsweredPromptly(^id {
+            NSError *error = nil;
+            return ((NSData *(*)(id, SEL, NSUInteger, CGRect, NSError **))objc_msgSend)(screen, quality, 1, CGRectNull, &error);
+        });
+        if (picture.length && kind) *kind = @"jpeg";
+    }
+    if (!picture.length) picture = PKAnsweredPromptly(^id { return [[screen screenshot] PNGRepresentation]; });
+    return picture;
+}
+
 - (nullable NSData *)screenshot:(NSString **)code {
     return [self screenshot:code refreshViewport:YES];
 }
@@ -2092,22 +2110,33 @@ static BOOL PKSameWorkspace(PKWorkspace *a, PKWorkspace *b) {
         // picture was a 190 KB PNG at ~220 ms.)
         NSData *picture = nil;
         NSString *kind = @"png";
-        // Three misses in a row and the daemon is not asked again in this process.
-        static int daemonMisses = 0;
-        if (daemonMisses < 3) {
+        // Three misses in a row pause daemon JPEG requests for the current session generation;
+        // a new session generation resets the counter so long-lived background processes recover.
+        uint64_t daemonGeneration = generation ?: self.generation;
+        BOOL tryDaemon = NO;
+        @synchronized (self) {
+            if (_daemonScreenshotGeneration != daemonGeneration) {
+                _daemonScreenshotGeneration = daemonGeneration;
+                _daemonScreenshotMisses = 0;
+            }
+            tryDaemon = _daemonScreenshotMisses < 3;
+        }
+        if (tryDaemon) {
             picture = [self daemonJPEGForScreen:screen];
-            if (picture.length) { kind = @"daemon jpeg"; daemonMisses = 0; } else daemonMisses++;
+            @synchronized (self) {
+                if (_daemonScreenshotGeneration == daemonGeneration) {
+                    if (picture.length) {
+                        kind = @"daemon jpeg";
+                        _daemonScreenshotMisses = 0;
+                    } else {
+                        _daemonScreenshotMisses++;
+                    }
+                }
+            }
         }
-        SEL quality = NSSelectorFromString(@"screenshotDataForQuality:rect:error:");
-        NSString *rect = @"{CGRect={CGPoint=dd}{CGSize=dd}}";
-        if (!picture.length && [screen respondsToSelector:quality] && (PKMatches([screen methodSignatureForSelector:quality], "@", @[@"Q", rect, @"^@"]) || PKMatches([screen methodSignatureForSelector:quality], "@", @[@"q", rect, @"^@"]))) {
-            picture = PKAnsweredPromptly(^id {
-                NSError *error = nil;
-                return ((NSData *(*)(id, SEL, NSUInteger, CGRect, NSError **))objc_msgSend)(screen, quality, 1, CGRectNull, &error);
-            });
-            if (picture.length) kind = @"jpeg";
+        if (!picture.length) {
+            picture = [self fallbackScreenshotForScreen:screen kind:&kind];
         }
-        if (!picture.length) picture = PKAnsweredPromptly(^id { return [[screen screenshot] PNGRepresentation]; });
         if (picture.length) {
             NSLog(@"PokiInProcess timing: screenshot %d ms, %lu bytes (%@)", (int)lround((NSProcessInfo.processInfo.systemUptime - started) * 1000), (unsigned long)picture.length, kind);
             // Read the crop before exposing any pixels to PokiCore. Share the target lookup with
@@ -2671,7 +2700,7 @@ static const int PKFrontKey = -1;
             result = (PKDisplayGeometry){upright.bounds, peer, screen.nativeBounds.size, transform, orientation, panePlacementKnown, routesDisplay, self->_orientationRevision};
             return;
         }
-        result = (PKDisplayGeometry){UIScreen.mainScreen.bounds, CGRectNull, CGSizeZero, CGAffineTransformIdentity, UIInterfaceOrientationPortrait, NO, NO, self->_orientationRevision};
+        result = (PKDisplayGeometry){UIScreen.mainScreen.bounds, CGRectNull, UIScreen.mainScreen.nativeBounds.size, CGAffineTransformIdentity, UIInterfaceOrientationPortrait, NO, NO, self->_orientationRevision};
     };
     if (NSThread.isMainThread) read(); else dispatch_sync(dispatch_get_main_queue(), read);
     return result;

@@ -11,15 +11,22 @@
 @property NSData *picture;
 @property UIInterfaceOrientation rotateDuringCapture;
 @property NSUInteger received;
+@property uint64_t sessionGeneration;
+@property NSUInteger daemonCalls;
 @end
 
 @implementation PKViewportFixture
+- (instancetype)init {
+    if ((self = [super init])) { _sessionGeneration = 1; }
+    return self;
+}
+- (uint64_t)generation { return self.sessionGeneration; }
 - (PKDisplayGeometry)sceneDisplayGeometry {
     return (PKDisplayGeometry){CGRectMake(0, 0, 402, 874), CGRectNull, CGSizeZero,
                                CGAffineTransformIdentity, UIInterfaceOrientationPortrait};
 }
 - (id)current:(uint64_t *)generation outcome:(PKOutcome **)outcome {
-    *generation = 1;
+    *generation = self.sessionGeneration;
     return self;
 }
 - (void)getInterfaceOrientationWithReply:(void (^)(NSInteger, NSError *))reply {
@@ -27,8 +34,9 @@
 }
 - (id)daemonProxy { return self; }
 - (SRActionContext *)contextFor:(id)session generation:(uint64_t)generation {
+    uint64_t currentGen = self.sessionGeneration;
     return [[SRActionContext alloc] initWithOperationID:NSUUID.UUID.UUIDString currentOwner:^BOOL {
-        return session == self && generation == 1;
+        return session == self && generation == currentGen;
     }];
 }
 - (void)_XCT_synthesizeEvent:(id)event implicitConfirmationInterval:(double)interval
@@ -37,8 +45,12 @@
     completion(nil);
 }
 - (NSData *)daemonJPEGForScreen:(id)screen {
+    self.daemonCalls++;
     if (self.rotateDuringCapture) self.direction = self.rotateDuringCapture;
     return self.picture;
+}
+- (NSData *)fallbackScreenshotForScreen:(id)screen kind:(NSString *__autoreleasing *)kind {
+    return nil;
 }
 - (id)sharedFront:(NSDictionary **)info ax:(id *)client code:(NSString **)code {
     if (info) *info = @{@"pid": @123, @"bundleId": @"example.app"};
@@ -189,5 +201,34 @@
     window.frame = CGRectMake(0, 0, 874, 402);
     runner.children = @[window];
     XCTAssertEqualObjects([runner screenshot:NULL], runner.picture);
+}
+
+- (void)testDaemonScreenshotMissesResetOnNewSessionGeneration {
+    PKViewportFixture *runner = self.landscapeRunner;
+    runner.picture = nil;
+    for (int i = 0; i < 4; i++) {
+        (void)[runner screenshot:NULL];
+    }
+    XCTAssertEqual(runner.daemonCalls, 3U);
+
+    runner.sessionGeneration = 2;
+    runner.picture = [self pictureOfSize:runner.frame.size];
+    NSString *code = nil;
+    NSData *captured = [runner screenshot:&code];
+    XCTAssertEqualObjects(captured, runner.picture, @"%@", code);
+    XCTAssertEqual(runner.daemonCalls, 4U);
+
+    NSArray *swipe = @[@[[PKTouchPoint at:CGPointMake(200, 300) offset:0],
+                         [PKTouchPoint at:CGPointMake(200, 100) offset:0.2]]];
+    PKOutcome *outcome = [runner touch:swipe timeout:1 geometry:runner.displayGeometry];
+    XCTAssertEqual(outcome.delivery, PKDeliverySent);
+    XCTAssertEqual(runner.received, 1U);
+}
+
+- (void)testSceneDisplayGeometryPopulatesNonZeroNativeSize {
+    PKInProcess *runner = [PKInProcess new];
+    PKDisplayGeometry geometry = runner.displayGeometry;
+    XCTAssertGreaterThan(geometry.nativeSize.width, 0);
+    XCTAssertGreaterThan(geometry.nativeSize.height, 0);
 }
 @end
